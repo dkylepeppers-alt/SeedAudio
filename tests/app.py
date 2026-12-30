@@ -11,6 +11,7 @@ from tools import build_app
 
 SHOTS = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 KEY = "test-key-123456"
+NANO_KEY = "nano-key-654321"
 TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8")
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
@@ -52,7 +53,7 @@ class Fake:
     """SpicyAPI chat, catalog and jobs. Loses the first createTask reply to prove a retry reuses the same purchase."""
 
     def __init__(self):
-        self.calls, self.tasks, self.lose, self.slow = [], {}, True, 0
+        self.calls, self.tasks, self.lose, self.slow, self.nano_takes = [], {}, True, 0, []
 
     def __call__(self, route):
         req = route.request
@@ -62,6 +63,8 @@ class Fake:
         if url.startswith("https://media.example/"):
             assert "authorization" not in req.headers
             return route.fulfill(status=200, headers=HEADERS, body=tone(), content_type="audio/wav")
+        if url.startswith("https://nano-gpt.com/api/v1/"):
+            return self.nano(route, url.split("/api/v1", 1)[1])
         assert url.startswith("https://api.spicyapi.ai/"), url
         path = url.split(".ai", 1)[1]
         self.calls.append(path)
@@ -104,6 +107,21 @@ class Fake:
             assert path.split("job_")[1] in self.tasks
             data = {"state": "processing"} if SHOTS and time.time() < self.slow else {"state": "succeeded", "settled": True, "cost": "0.002", "output": {"assets": [{"url": "https://media.example/a"}]}}
         route.fulfill(headers=HEADERS, json={"code": 200, "data": data})
+
+
+    def nano(self, route, path):
+        """NanoGPT returns the audio itself and lists music models among its voices."""
+        self.calls.append("nano" + path)
+        if route.request.headers.get("authorization") != "Bearer " + NANO_KEY:
+            return route.fulfill(status=401, headers=HEADERS, json={"error": {"message": "Malformed API key."}})
+        if path.startswith("/audio-models"):
+            return route.fulfill(headers=HEADERS, json={"data": [
+                {"id": "bytedance/seed-tts-3.0", "pricing": {"per_thousand_chars": 0.02},
+                 "supported_parameters": {"max_chars": 10000, "voices": ["joanne_en", "adrian_en", "spencer_en", "dean_en", "tina_zh"]}},
+                {"id": "some/music", "pricing": {"per_generation": 0.1}, "supported_parameters": {}}]})
+        assert path == "/audio/speech", path
+        self.nano_takes.append(route.request.post_data_json)
+        route.fulfill(headers=HEADERS, body=tone(), content_type="audio/wav")
 
 
 def main():
@@ -343,6 +361,42 @@ def main():
         pg.locator(".wave").wait_for()
         tab("cast")
         pg.get_by_role("button", name="Joanne", exact=True).wait_for()
+
+        # NanoGPT has the same Seed voices under other IDs, so the cast carries over.
+        tap("Back")
+        heading("Signal")
+        tap("Back")
+        heading("Your books")
+        tap("Settings")
+        pg.get_by_role("button", name=re.compile("^Voices")).click()
+        pg.get_by_label("Service").select_option("nano")
+        pg.get_by_role("button", name=re.compile("^Seed Tts 3.0|^Seed TTS 3.0")).click()
+        pg.get_by_label("Your NanoGPT key").fill(NANO_KEY)
+        tap("Save")
+        heading("Choose a model")
+        assert pg.get_by_text("some/music").count() == 0
+        snap("nano-models")
+        pg.get_by_role("button", name=re.compile("seed-tts-3.0")).last.click()
+        tap("Save")
+        pg.get_by_role("button", name=re.compile("^Voices.*NanoGPT")).wait_for()
+        assert NANO_KEY not in pg.evaluate(stored)
+        tap("Close")
+        pg.locator(".shelf button").click()
+        pg.get_by_role("button", name=re.compile("^Chapter 1")).click()
+        tab("cast")
+        pg.get_by_role("button", name="Joanne", exact=True).wait_for()
+        tap("Hear Joanne")
+        pg.locator(".playing").wait_for()
+        tab("script")
+        tap("Record the chapter")
+        pg.get_by_text("About what 5 lines cost").wait_for()
+        snap("nano-price")
+        assert not fake.nano_takes
+        tap("Record")
+        pg.locator(".wave").wait_for()
+        assert len(fake.nano_takes) == 5
+        assert {"model": "bytedance/seed-tts-3.0", "voice": "joanne_en", "input": "Do you see the light?", "instructions": "Read this calmly."} in fake.nano_takes
+        tab("cast")
 
         # Dialogue styles, apostrophes, and a chapter that was directed without casting.
         assert pg.evaluate(CORE_CHECKS) == "ok"
