@@ -74,9 +74,19 @@ export const hasWord = (row, word) => pronounce(unquote(row.source), {[word]: '\
 // What a row's text and the book's list say about one word. A line's own reading wins.
 export const wordsIn = (row, map) => Object.entries({...map, ...row.say}).filter(([w]) => hasWord(row, w));
 
-export const spokenText = (row, map, tags) => {
+// `write` turns a tag into what the voice model understands. Without it the tags are left out.
+export const spokenText = (row, map, write) => {
   const s = pronounce(row.text ?? unquote(row.source), row.say ? {...map, ...row.say} : map);
-  return tags ? s : stripTags(s).trim();
+  if (!write) return stripTags(s).trim();
+  if (write.exact) return s;
+  let out = '', close = '';
+  for (const [i, x] of s.split(/(\[[a-z ]+\])/).entries()) {
+    const tag = i % 2 ? write(x) : x, [open, shut] = tag.split('…');
+    if (!(i % 2)) out += x;
+    else if (shut == null) out += tag && ` ${tag} `;
+    else if (!close) { out += ` ${open}\0`; close = shut; }
+  }
+  return (out.trimEnd() + close).replace(/\0\s*/g, '').replace(/ {2,}/g, ' ').replace(/\[(\w+)=[\w-]+\] (?=\[\1=)/g, '').trim();
 };
 
 // A deleted line stays in the script, marked `cut`, so it can be brought back where it was.
@@ -160,7 +170,7 @@ Keep these existing roles and spell their names exactly the same:
 ${known || '- none'}
 
 For each role write notes: age, register, accent, pace and attitude in one or two sentences.
-${voices.length ? `Pick a different voice_id for each role from this list, matching gender, age and accent.${stars.size ? ' The user likes the voices marked FAVORITE. Use them first wherever they suit the character.' : ''}\n${voices.map(v => (typeof v === 'string' ? v : [v.id, v.sex, v.accent, v.kind, v.note].join(' | ')) + (stars.has(v.id ?? v) ? ' | FAVORITE' : '')).join('\n')}` : 'Set voice_id to null.'}
+${voices.length ? `Pick a different voice_id for each role from this list, matching gender, age and accent.${stars.size ? ' The user likes the voices marked FAVORITE. Use them first wherever they suit the character.' : ''}\n${voices.map(v => (typeof v === 'string' ? v : [v.id, v.sex, v.accent, v.kind, v.note].filter(Boolean).join(' | ')) + (stars.has(v.id ?? v) ? ' | FAVORITE' : '')).join('\n')}` : 'Set voice_id to null.'}
 
 Reply with only this JSON:
 {"roles":[{"name":"Narrator","notes":"...","voice_id":"..."}]}

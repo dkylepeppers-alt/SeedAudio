@@ -95,6 +95,7 @@ button.face{padding:0;min-width:0;min-height:0}.face .badge{position:absolute;ri
 .line:active{transform:none;background:var(--fill)}.line .who{display:flex;align-items:center;gap:7px;font:650 14px/1.4 Figtree,sans-serif;color:oklch(var(--name) .13 var(--r))}
 .line .who.none{color:var(--bad)}.line .state{margin-left:auto;font-weight:500;color:var(--soft);display:flex;align-items:center;gap:4px}.state.bad{color:var(--bad)!important}.state svg{width:16px;height:16px}
 .cue{font:500 13px/1 Figtree,sans-serif;color:var(--soft);background:var(--fill);border-radius:8px;padding:3px 7px;margin-right:3px;white-space:nowrap;vertical-align:2px}
+.cue.off{background:none;box-shadow:inset 0 0 0 1px var(--fill);text-decoration:line-through}
 .break{text-align:center;color:var(--soft);letter-spacing:.5em;padding:12px 0 12px .5em}
 .words{font:21px/1.45 var(--serif)}
 

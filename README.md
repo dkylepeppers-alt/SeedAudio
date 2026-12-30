@@ -34,7 +34,7 @@ Change these in Settings.
 | Writer, for casting and directing | SpicyAPI or NanoGPT (Claude, GPT, Gemini and others), OpenRouter, OpenAI, Google Gemini, or any OpenAI-compatible service |
 | Voices | Any SpicyAPI or NanoGPT text-to-speech model, OpenAI, or any service with an OpenAI-compatible speech endpoint |
 
-The default voices are Seed TTS 3.0, the only ones with demos and acting cues such as `[whispering]`. A service must allow browser apps to work here.
+The default voices are Seed TTS 3.0, the only ones with demos. Acting cues such as `[whispering]` also work with ElevenLabs v3 and v4, Gemini, HeyGen, Fish Audio, MiniMax 2.8, Grok, Inworld and Voxtral 3 voices. The app writes each cue the way the chosen model expects, and leaves out any that the model cannot perform. A service must allow browser apps to work here.
 
 To cast and direct without a writer key, tap **Use a chat app** and copy the request into ChatGPT, Gemini, Claude or another chat app.
 

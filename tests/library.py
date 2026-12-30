@@ -83,7 +83,8 @@ CHECKS = r"""async ([epub, locked, docx]) => {
 DB = """const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
   const all = s => new Promise(r => { const o = d.transaction(s).objectStore(s), k = o.getAllKeys(), v = o.getAll(); v.onsuccess = () => r(k.result.map((x, i) => [x, v.result[i]])); });"""
 SNAPSHOT = "async () => { " + DB + """ return {books: Object.fromEntries(await all('books')), audio: (await all('audio')).map(x => x[0]), places: Object.fromEntries(await all('kv')).places, settings: Object.fromEntries(await all('kv')).settings}; }"""
-FILES = """async name => { const out = {}, walk = async (dir, at) => { for await (const f of dir.values()) if (f.kind === 'directory') await walk(f, at + f.name + '/'); else out[at + f.name] = (await f.getFile()).size; };
+# A file the app moves away while this looks is simply not there any more.
+FILES = """async name => { const out = {}, walk = async (dir, at) => { for await (const f of dir.values()) if (f.kind === 'directory') await walk(f, at + f.name + '/'); else try { out[at + f.name] = (await f.getFile()).size; } catch (e) { if (e.name !== 'NotFoundError') throw e; } };
   await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle(name, {create: true}), ''); return out; }"""
 
 
@@ -419,6 +420,17 @@ def main():
         row("^Storage")
         pg.get_by_text("There is nothing to clear.").wait_for()
         tap("Close")
+
+        # A tagged line recorded before other models got tags is still recorded after the update.
+        kept = pg.evaluate("async () => { " + DB + """ const P = await import('./providers.js'), v = {...P.DEFAULTS.voice, model: 'elevenlabs/v4/text-to-speech', voices: [], fields: {voice_id: true}, seen: Date.now()};
+            const [[id, b]] = await all('books'), r = b.chapters[0].rows.find(r => !r.break && !r.cut), [[, sound]] = await all('audio');
+            r.text = '[sighs]Up we go.'; const old = P.plainKey(v, b, r), key = P.takeKey(v, b, r), was = Object.fromEntries(await all('kv')).settings;
+            const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); t.objectStore('books').put(b, id); t.objectStore('audio').put(sound, old);
+            t.objectStore('kv').put({...was, voice: v}, 'settings'); await new Promise(r => { t.oncomplete = r; }); return [old, key]; }""")
+        assert kept[0] != kept[1] and kept[1] not in state()["audio"]
+        pg.reload()
+        heading("The Lamp Room")
+        assert set(kept) <= set(state()["audio"])
 
         # The sample plays with no key and no download from a provider.
         if (site / "sample.mp3").exists():

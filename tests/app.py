@@ -15,7 +15,7 @@ NANO_KEY = "nano-key-654321"
 TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8")
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
-CORE_CHECKS = r"""import('./core.js').then(C => {
+CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js')]).then(([C, P]) => {
   const lines = t => C.speeches(C.split(t)).map(r => (r.role ? 'N:' : '?:') + r.source).join('|');
   const same = (a, b) => { if (a !== b) throw Error(a + ' should be ' + b); };
   same(lines("‘Don’t go,’ said Ann. ‘It’s late.’"), "?:‘Don’t go,’|N:said Ann.|?:‘It’s late.’");
@@ -61,9 +61,30 @@ CORE_CHECKS = r"""import('./core.js').then(C => {
   const wb = {pronunciation: {Ann: 'an'}}, wr = C.speeches(C.split('The lead pipe hit Siobhan’s van.\nThey lead in 1984. Siobhan read XIV.'));
   const found = C.readWords('```\n{"word":"Siobhan","say":"shi-VAWN","why":"Irish"}\n{"id":"t1","word":"lead","say":"led"}\n{"word":"XIV","say":"/fɔr/"},\n{"word":"missing","say":"x"}\n{"word":"Ann","say":"anne"}\n{"word":"1984","say":"nineteen eighty-four","id":2}\n{"word":"van","sa');
   same(JSON.stringify(C.applyWords(wb, wr, found, w => w === '1984')), '{"added":["Siobhan","lead"],"held":["1984"]}');
-  same(wr.map(r => C.spokenText(r, wb.pronunciation, true)).join('|'), 'The led pipe hit shi-vawn’s van.|They lead in 1984. shi-vawn read XIV.');
+  same(wr.map(r => C.spokenText(r, wb.pronunciation, P.tagWriter({model: C.SEED}))).join('|'), 'The led pipe hit shi-vawn’s van.|They lead in 1984. shi-vawn read XIV.');
   same(C.readWords('NONE').length + '', '0');
   try { C.readWords('Sorry, I'); same('read', 'refused'); } catch (e) { if (!e.unreadable) throw e; }
+  // Every model gets tags in its own spelling, and none that it would read aloud.
+  const cues = {id: 't0001', role: 'Ann', source: 'x', text: '[whispering]Go  now.[sighs] [sad][tired]Please, [wheezing]Ann.', version: 1}, say = model => C.spokenText(cues, {}, P.tagWriter({model}));
+  same(say(C.SEED), cues.text);
+  same(say('bytedance/seed-tts-3.0'), cues.text);
+  same(say('Elevenlabs-V3'), '[whispers] Go now. [sighs] [sad] [tired] Please, [wheezing] Ann.');
+  same(say('elevenlabs/v4/text-to-speech'), say('elevenlabs/eleven-v4'));
+  same(say('google/gemini-3.8-flash-tts'), '<whispers> Go now. <sigh> Please, Ann.');
+  same(say('xai/grok-tts/text-to-speech'), '<whisper>Go now. [sigh] Please, Ann.</whisper>');
+  same(say('Minimax-Speech-2.8-HD'), 'Go now. (sighs) Please, Ann.');
+  same(say('voxtral-mini-tts-3-0'), 'Go now. [sigh] [emotion=tired] Please, Ann.');
+  same(say('inworld/realtime-tts-2'), '[whisper] Go now. [sigh] [sad] [tired] Please, [wheezing] Ann.');
+  same(say('openai/tts-1'), 'Go  now. Please, Ann.');
+  same(P.tagWriter({model: 'minimax/speech-02-turbo'}) + '', 'null');
+  same([...P.performed({model: 'minimax/speech-2.8-hd/text-to-speech'}, tags)].join(), '[sighs]');
+  same([...P.performed({model: 'tts-1'}, tags)].length + '', '0');
+  same(JSON.stringify(P.voiceInfo('Emily_v3.1', 'Emily (female, English)')), '{"id":"Emily_v3.1","name":"Emily","sex":"Female","accent":"English"}');
+  same(JSON.stringify(P.voiceInfo('ara', 'Ara · female · multilingual')), '{"id":"ara","name":"Ara","sex":"Female"}');
+  same(P.voiceInfo('Calm_Woman').name, 'Calm Woman');
+  const kb = {roles: [{name: 'Ann', voice_id: 'v'}], pronunciation: {}}, kv = model => ({type: 'nano', base: 'https://n', model});
+  same(P.plainKey(kv('bytedance/seed-tts-3.0'), kb, cues) + '', 'null');
+  same(JSON.parse(P.plainKey(kv('Elevenlabs-V3'), kb, cues))[1].input, 'Go  now. Please, Ann.');
   const long = 'A line of text.\n'.repeat(6000);
   same(C.sections(long).join(''), long);
   return 'ok';
@@ -120,10 +141,13 @@ class Fake:
             price = {"unit": "per_1k_tokens", "price": "0.0031875"}
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/writer/chat", "familyDisplayName": "Writer", "available": True, "startingPrice": price},
                                                                                         {"model": "x/soon/chat", "available": False, "startingPrice": price}]}})
+        if "/api/v1/models?task=text-to-audio" in path:
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/music/text-to-audio"}, *[
+                {"model": f"bytedance/seed-audio-{n}/text-to-audio", "startingPrice": {"unit": "per_second", "price": "0.004"}} for n in ("1.0", "1.5")]]}})
         if "/api/v1/models?" in path:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/plain/text-to-speech"}]}})
         if "/api/v1/models/" in path:
-            props = {"text": {}, "voice_id": {"enum": ["ann", "bob", "cid"]}}
+            props = {"text": {}, "voice_id": {"enum": ["ann", "bob", "cid"], "x-ui": {"enum_labels": {"ann": "Anneliese (female, English)"}}}}
             if "seed-speech-3.0" in path:
                 props = {"text": {}, "voice_id": {}, "instructions": {}, "output_format": {"enum": ["mp3", "wav"]}}
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"inputSchema": {"properties": props}, "startingPrice": {"unit": "per_second", "price": "0.004"}}})
@@ -561,8 +585,8 @@ def main():
         tab("cast")
         assert pg.get_by_role("button", name="Choose a voice").count() == 3
         pg.get_by_role("button", name="Choose a voice").nth(1).click()
-        pg.get_by_role("button", name=re.compile("^A ?ann$")).click()
-        tap("Use ann")
+        pg.get_by_role("button", name=re.compile("^A ?Anneliese ?Female · English$")).click()
+        tap("Use Anneliese")
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
         tap("Record this line")
