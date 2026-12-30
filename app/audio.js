@@ -43,13 +43,24 @@ export function wav(chunks) {
   return new Blob([d, ...chunks], {type: 'audio/wav'});
 }
 
-// takes: [{load: () => Promise<Blob>, gap, db}]
-export async function mix(takes, progress) {
-  const enc = new Mp3Encoder(1, RATE, 96), pcm = [], mp3 = [];
+// Loudness ten times a second, 0 to 255, for drawing the waveform.
+function levels(x) {
+  const out = [];
+  for (let i = 0; i < x.length; i += RATE / 10) {
+    let m = 0;
+    for (const v of x.subarray(i, i + RATE / 10)) m = Math.max(m, Math.abs(v));
+    out.push(m >> 7);
+  }
+  return out;
+}
+
+// takes: [{id, load: () => Promise<Blob>, gap, db}]. Cues say when each take starts and ends, in seconds.
+export async function mix(takes, progress, wantWav = false) {
+  const enc = new Mp3Encoder(1, RATE, 96), pcm = [], mp3 = [], cues = [];
   let samples = 0;
   const add = x => {
     samples += x.length;
-    pcm.push(new Blob([x]));
+    if (wantWav) pcm.push(new Blob([x]));
     for (let i = 0; i < x.length; i += 1152) {
       const b = enc.encodeBuffer(x.subarray(i, i + 1152));
       if (b.length) mp3.push(new Uint8Array(b));
@@ -57,12 +68,14 @@ export async function mix(takes, progress) {
   };
   add(new Int16Array(RATE / 2));
   for (const [i, t] of takes.entries()) {
-    add(level(await decode(await (await t.load()).arrayBuffer()), t.db));
+    const x = level(await decode(await (await t.load()).arrayBuffer()), t.db), start = samples / RATE;
+    add(x);
+    cues.push({id: t.id, start, end: samples / RATE, levels: levels(x)});
     add(new Int16Array(24 * t.gap));
     progress(i + 1);
     await new Promise(r => setTimeout(r));
   }
   add(new Int16Array(RATE / 2));
   mp3.push(new Uint8Array(enc.flush()));
-  return {mp3: new Blob(mp3, {type: 'audio/mpeg'}), wav: wav(pcm), seconds: samples / RATE};
+  return {mp3: new Blob(mp3, {type: 'audio/mpeg'}), wav: wantWav ? wav(pcm) : null, seconds: samples / RATE, cues};
 }
