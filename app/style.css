@@ -145,3 +145,4 @@ progress:indeterminate{animation:slide 1.6s linear infinite}
 .magic{position:relative}.magic textarea{padding-right:58px}.wand{position:absolute;right:5px;bottom:5px;color:var(--act)}.wand.busy svg{animation:wand 1s ease-in-out infinite alternate}@keyframes wand{from{transform:rotate(-18deg) scale(.9)}to{transform:rotate(14deg) scale(1.1)}}
 @media(prefers-reduced-motion:reduce){.wand.busy svg{animation:none;opacity:.5}}
 .cost{flex:none;padding:3px 10px;border:1px solid var(--line);border-radius:99px;font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums}.cost.plan{border-color:var(--act);color:var(--act);font-weight:600}
+#undo{background:none;color:inherit;text-decoration:underline;padding:0 12px;flex:none}
