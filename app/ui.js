@@ -17,6 +17,7 @@ function s(tag, props, ...kids) {
 }
 
 const ICONS = {
+  wand: 'M4 20L14.500 9.500M12.500 7.500l4 4M17 3v4M15 5h4M19.500 12.500v3M18 14h3M8 4v3M6.500 5.500h3',
   star: 'M12 4l2.400 5 5.500.700-4 3.800 1 5.500L12 16.300 7.100 19l1-5.500-4-3.800 5.500-.700z',
   play: '!M8 5.500v13a.8.8 0 0 0 1.2.7l10.5-6.500a.8.8 0 0 0 0-1.400L9.2 4.800A.8.8 0 0 0 8 5.500z',
   pause: '!M7.5 5h2.500a.8.8 0 0 1 .8.8v12.400a.8.8 0 0 1-.8.8H7.500a.8.8 0 0 1-.8-.8V5.800a.8.8 0 0 1 .8-.8zM14 5h2.500a.8.8 0 0 1 .8.8v12.400a.8.8 0 0 1-.8.8H14a.8.8 0 0 1-.8-.8V5.800A.8.8 0 0 1 14 5z',
@@ -126,18 +127,18 @@ export function menu(title, items) {
   const d = sheet(title);
   d.fill(title, h('div', {className: 'group'}, items.filter(Boolean).map(([label, small, fn, className]) => listRow(null, label, small, () => { d.shut(); fn(); }, null, className))));
 }
-// Search box over a long list, for voices and models.
+// Search box over a long list, for voices and models. A filter is a word to look for, or [label, test].
 export function searchList(items, match, view, hint, filters = []) {
   let only = null;
   const list = h('div', {className: 'group'}), rest = h('p', {className: 'soft'}), find = h('input', {type: 'search', placeholder: hint, ariaLabel: hint, autocapitalize: 'none', oninput: show});
-  const chips = h('div', {className: 'chips'}, filters.map(f => btn(f, e => {
+  const chips = h('div', {className: 'chips'}, filters.map(f => btn([f].flat()[0], e => {
     only = only === f ? null : f;
-    for (const c of chips.children) c.setAttribute('aria-pressed', c.textContent === only);
+    [...chips.children].forEach((c, i) => c.setAttribute('aria-pressed', filters[i] === only));
     show();
   }, 'chip')));
   function show() {
-    const words = `${find.value} ${only || ''}`.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = items.filter(v => { const m = match(v).toLowerCase(), all = m.split(/[\s,;./:_-]+/); return words.every(w => all.some(x => x.startsWith(w)) || w.length > 5 && m.includes(w)); });
+    const words = `${find.value} ${typeof only === 'string' ? only : ''}`.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = items.filter(v => { if (Array.isArray(only) && !only[1](v)) return false; const m = match(v).toLowerCase(), all = m.split(/[\s,;./:_-]+/); return words.every(w => all.some(x => x.startsWith(w)) || w.length > 5 && m.includes(w)); });
     list.replaceChildren(...hits.slice(0, 90).map(view));
     list.hidden = !hits.length;
     rest.textContent = hits.length > 90 ? `Search to see ${hits.length - 90} more.` : hits.length ? '' : 'Nothing matches.';

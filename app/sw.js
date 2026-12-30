@@ -22,3 +22,7 @@ self.addEventListener('fetch', e => {
     return await (await caches.open(SHELL)).match(e.request, {ignoreSearch: true}) || fetch(e.request);
   })());
 });
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({type: 'window'}).then(c => c[0] ? c[0].focus() : self.clients.openWindow('./')));
+});

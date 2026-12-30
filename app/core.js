@@ -317,6 +317,26 @@ export function applyDirection(batch, got, tags) {
   return {notes: [], missing, lost};
 }
 
+// The wand on one line: turns a rough note, or nothing, into a full direction.
+export function polishPrompt(book, rows, row, speaker, words, note) {
+  const [before, after] = around(rows, [row], 8, 4), role = book.roles.find(r => r.name === speaker);
+  return `You are directing one line of a full-cast audiobook. Write the best delivery instruction for it.
+
+Speaker: ${speaker || 'unknown'}${role?.notes ? ` (${role.notes})` : ''}
+${note ? `The user's note for this line: ${JSON.stringify(note)}\nKeep everything the note asks for, even where it departs from the obvious reading. Make it clearer, more specific and easier to act on.` : 'There is no note yet. Work out the delivery from the scene.'}
+
+Write one to three plain sentences under 400 characters. Say how it should sound: voice, pace, volume, emotion, where it changes, and what the speaker wants from the listener. The line is recorded on its own, so include the speaker's basic voice and accent. Do not quote the line or use square brackets.
+
+Reply with only this JSON:
+{"id":"${row.id}","instructions":"..."}
+
+${DATA}
+${before}<line>
+${JSON.stringify({id: row.id, line: words})}
+</line>
+${after}`;
+}
+
 // Optional second look at the tags alone. The words and directions stay as they are.
 export const RETAG = 30;
 const spokenBase = r => r.text != null ? stripTags(r.text) : unquote(r.source);

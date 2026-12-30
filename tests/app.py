@@ -89,6 +89,8 @@ class Fake:
     def __init__(self):
         self.calls, self.tasks, self.lose, self.slow, self.nano_takes = [], {}, True, 0, []
         self.chapter, self.asked, self.cast_prompt = False, [], ""
+        self.hold, self.held, self.drop, self.fail = False, [], 0, True
+        self.stall, self.retagged, self.lists = None, [], 0
 
     def __call__(self, route):
         req = route.request
@@ -114,12 +116,22 @@ class Fake:
             if "seed-speech-3.0" in path:
                 props = {"text": {}, "voice_id": {}, "instructions": {}, "output_format": {"enum": ["mp3", "wav"]}}
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"inputSchema": {"properties": props}}})
+        if path.endswith("/chat/completions") and self.drop:
+            self.drop -= 1
+            return route.abort()
+        if path.endswith("/chat/completions") and self.stall:
+            self.stall -= 1
+        elif path.endswith("/chat/completions") and (self.hold or self.stall == 0):
+            return self.held.append(route)
         if path.endswith("/chat/completions"):
             prompt = req.post_data_json["messages"][0]["content"]
             ids = [json.loads(x) for x in re.findall(r'^\{"id":"t\d+",.*"line".*$', prompt, re.M)]
             say = lambda text: route.fulfill(headers=HEADERS, json={"choices": [{"message": {"content": text}}]})
             if self.chapter:
                 return self.long(ids, prompt, say)
+            if "one line of a full-cast" in prompt:
+                self.polish = prompt
+                return say('{"id":"t0002","instructions":"Low and urgent, [quiet]almost pleading."}')
             if "tagging editor" in prompt:
                 assert '"line": "[quiet]Almost,"' in prompt or '"line":"[quiet]Almost,"' in prompt
                 return say("\n".join(json.dumps({"id": x["id"], "tags": [{"tag": "sighs", "before": "almost"}] if "Almost" in x["line"]
@@ -150,6 +162,9 @@ class Fake:
         elif path.endswith("/createTask"):
             idem, body = req.headers["idempotency-key"], req.post_data_json
             assert body["expectedCost"] == "0.002" and body["quoteId"] == "q"
+            if self.fail and "Almost" in body["input"]["text"]:
+                self.fail = False
+                return route.fulfill(status=500, headers=HEADERS, json={"msg": "Try later"})
             assert self.tasks.setdefault(idem, body) == body
             if self.lose:
                 self.lose = False
@@ -170,6 +185,8 @@ class Fake:
             return say("NONE")
         kind = "speakers" if "marking up" in prompt else "tags" if "tagging editor" in prompt else "directions"
         self.asked.append((kind, len(ids)))
+        if kind == "tags":
+            self.retagged += [x["id"] for x in ids]
         if len(self.asked) == 1:
             return say("I would be glad to help with your chapter!")
         rows = ['{"id":"%s","role":"%s"}' % (x["id"], "Ann" if "Ann" in x["line"] else "Bo" if "“" in x["line"] else "Narrator") if kind == "speakers"
@@ -188,6 +205,13 @@ class Fake:
                 {"id": "bytedance/seed-tts-3.0", "pricing": {"per_thousand_chars": 0.02},
                  "supported_parameters": {"max_chars": 10000, "voices": ["joanne_en", "adrian_en", "spencer_en", "dean_en", "tina_zh"]}},
                 {"id": "some/music", "pricing": {"per_generation": 0.1}, "supported_parameters": {}}]})
+        if path.startswith("/models"):
+            self.lists += 1
+            if self.lists == 1:
+                return route.abort()
+            model = lambda i, plan, by=1, price=1.25: {"id": f"x/model-{i}", "name": f"Model {i}", "subscription": {"included": plan, "inputTokenMultiplier": by},
+                                                       "pricing": {"prompt": price, "completion": price and 20}}
+            return route.fulfill(headers=HEADERS, json={"data": [model(0, True), model(1, True, 2), model(2, False), model(3, False, 1, None), *[model(i, False) for i in range(4, 12)]]})
         assert path == "/audio/speech", path
         self.nano_takes.append(route.request.post_data_json)
         route.fulfill(headers=HEADERS, body=tone(), content_type="audio/wav")
@@ -207,6 +231,7 @@ def main():
         ctx.route(re.compile("^https://"), fake)
         pg = ctx.new_page()
         pg.set_default_timeout(6000)
+        pg.on("dialog", lambda d: d.accept())
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and "Content Security" in m.text else None)
         shot = 0
@@ -226,10 +251,20 @@ def main():
             pg.get_by_role("button", name=name, exact=True).last.click()
 
         def message(text):
-            pg.locator("#message", has_text=text).wait_for()
+            try:
+                pg.locator("#message", has_text=text).wait_for()
+            except Exception as e:
+                raise AssertionError(f"Expected {text!r}, saw {pg.locator('#message').text_content()!r}") from e
 
         def tab(name):
             pg.locator(f'[data-tab="{name}"]').click()
+
+        def until(ready):
+            for _ in range(120):
+                if ready():
+                    return
+                pg.wait_for_timeout(50)
+            raise AssertionError(pg.locator("#stage").inner_text() + pg.locator("#message").text_content())
 
         def heading(text):
             pg.get_by_role("heading", name=text, exact=True).wait_for()
@@ -259,11 +294,25 @@ def main():
         heading("Chapter 1")
         snap("setup")
 
-        # One tap casts and directs.
+        # One tap casts and directs. A dropped connection is retried, and the phone closing the app loses nothing.
+        fake.hold = True
         tap("Prepare with AI")
+        heading("Finding your characters")
+        pg.locator("#steps li").nth(3).wait_for()
+        assert pg.locator("#steps .current").inner_text() == "Finding your characters"
+        assert pg.evaluate("getComputedStyle(document.querySelector('#steps .current')).backgroundColor") == "rgba(0, 0, 0, 0)"
+        assert pg.evaluate("navigator.mediaSession.metadata.title") == "Finding your characters"
+        snap("working")
+        until(lambda: fake.held)
+        pg.reload()
+        heading("Pick up where you left off?")
+        snap("resume")
+        fake.hold, fake.drop = False, 1
+        fake.held.clear()
+        tap("Continue")
         message("Found Keeper, Pilot. Check: 2 tricky words respelled, see Pronunciation; 1 tag did not fit")
         heading("Meet your cast")
-        assert sum("chat/completions" in c for c in fake.calls) == 4, fake.calls
+        assert sum("chat/completions" in c for c in fake.calls) == 6, fake.calls
         tap("Dismiss")
         snap("cast")
         tap("Hear Joanne")
@@ -327,6 +376,23 @@ def main():
         tap("Close")
         pg.locator(".line", has_text="Do you see the light?").click()
         snap("line")
+        # The wand works from your note, can be undone, and never writes tags into the direction.
+        pg.get_by_label("How to say it").fill("more urgent")
+        pg.evaluate("const p = Audio.prototype.play; window.sounds = new Set(); HTMLMediaElement.prototype.play = function () { sounds.add(this); return p.call(this); }; 0")
+        fake.hold = True
+        tap("Improve this direction")
+        until(lambda: fake.held)
+        assert pg.evaluate("[...sounds].filter(a => a.loop && !a.paused).length") == 1
+        fake.hold = False
+        fake(fake.held.pop())
+        pg.get_by_text("Improved.").wait_for()
+        assert pg.evaluate("[...sounds].filter(a => !a.paused).length") == 0
+        assert '"more urgent"' in fake.polish and "Speaker: Keeper (Calm over a marine radio.)" in fake.polish
+        assert pg.get_by_label("How to say it").input_value() == "Low and urgent, almost pleading."
+        snap("wand")
+        tap("Undo")
+        assert pg.get_by_label("How to say it").input_value() == "more urgent"
+        pg.get_by_label("How to say it").fill("Read this calmly.")
         tap("Close")
 
         # Nothing is bought until the price is accepted.
@@ -488,8 +554,21 @@ def main():
         pg.get_by_role("button", name=re.compile("^Voices.*Seed TTS 3.0 on NanoGPT")).wait_for()
         pg.get_by_role("button", name=re.compile("^NanoGPT key ?Saved")).wait_for()
         snap("nano-key")
-        # Back to SpicyAPI for writing, and the key is shown next to the service.
+        # Writer models show what a subscription covers. The list survives a dropped connection.
         pg.get_by_role("button", name=re.compile("^Writer")).click()
+        pg.get_by_role("button", name=re.compile("^Gemini 3.8 Flash")).click()
+        heading("Choose a model")
+        assert fake.lists == 2
+        assert sorted(set(pg.locator(".cost").all_inner_texts())) == ["$1.25 · $20.00", "Paid", "Plan", "Plan ×2"]
+        snap("plan")
+        pg.get_by_role("button", name="Plan", exact=True).click()
+        assert pg.locator(".cost").all_inner_texts() == ["Plan", "Plan ×2"]
+        pg.get_by_role("button", name="Paid", exact=True).click()
+        assert pg.locator(".cost").count() == 10 and pg.locator(".cost.plan").count() == 0
+        pg.get_by_role("button", name="Plan", exact=True).click()
+        pg.get_by_role("button", name=re.compile("^Model 1 ?x.model-1 ?Plan")).click()
+        pg.get_by_role("button", name=re.compile("^Model 1 ?x.model-1")).wait_for()
+        # Back to SpicyAPI for writing, and the key is shown next to the service.
         pg.get_by_role("button", name=re.compile("^NanoGPT key ?Saved")).last.wait_for()
         pg.get_by_label("Service").select_option("spicy")
         tap("Save")
@@ -536,8 +615,30 @@ def main():
         story = "\n\n".join(f"“Ann speaks line number {i}, clearly.”\n\n“Then comes line number {i}.”\n\nThey waited." for i in range(60))
         pg.get_by_label("Text", exact=True).fill(story)
         tap("Continue")
-        fake.chapter = True
+        fake.chapter = fake.hold = True
         tap("Prepare with AI")
+        # The app stays usable while it works, and the job stays with its own chapter.
+        tap("Keep using the app")
+        pg.locator("#job", has_text="Finding your characters").wait_for()
+        tap("Back")
+        heading("Signal")
+        pg.get_by_text(re.compile("^Finding your characters")).nth(1).wait_for()
+        snap("browse")
+        pg.get_by_role("button", name=re.compile("^Chapter 1")).click()
+        tab("script")
+        pg.locator(".line", has_text="Do you see the light?").click()
+        message("You can change this once “Chapter 2” is finished.")
+        snap("busy")
+        fake.hold = False
+        until(lambda: fake.held)
+        fake(fake.held.pop())
+        message("Chapter 2: Found Ann, Bo.")
+        assert pg.locator("#job").is_hidden()
+        heading("The script")
+        assert pg.locator(".line").count() == 5
+        tap("Back")
+        heading("Signal")
+        pg.get_by_role("button", name=re.compile("^Chapter 2")).click()
         pg.locator("#stage").wait_for(state="hidden", timeout=20000)
         assert "joanne_en" in fake.cast_prompt and len(re.findall(r"\| FAVORITE$", fake.cast_prompt, re.M)) == 1
         rows = pg.evaluate("""async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
@@ -554,6 +655,70 @@ def main():
         tab("script")
         heading("The script")
         snap("long")
+
+        # Closing the app halfway through a tag pass loses nothing: finished lines are not redone, and undo covers both halves.
+        stored_rows = """async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
+            const b = await new Promise(r => { const q = d.transaction('books').objectStore('books').getAll(); q.onsuccess = () => r(q.result); });
+            const cut = await new Promise(r => { const q = d.transaction('kv').objectStore('kv').get('unfinished'); q.onsuccess = () => r(q.result); });
+            return [b[0].chapters[1].rows.map(r => r.text), Object.values(cut?.done || {}).flat()]; }"""
+        texts = pg.evaluate(stored_rows)[0]
+
+        def interrupted():
+            until(lambda: fake.held)
+            pg.reload()
+            heading("Pick up where you left off?")
+            fake.hold, fake.stall = False, None
+            fake.held.clear()
+            tap("Continue")
+
+        fake.stall = 3
+        pg.get_by_role("button", name=re.compile("^Tags")).click()
+        tap("Redo all tags")
+        until(lambda: fake.held)
+        done = pg.evaluate(stored_rows)[1]
+        assert 20 < len(done) < 100, len(done)
+        fake.retagged = []
+        interrupted()
+        quiet = sum("[quiet]" in t for t in texts)
+        message(f"{quiet} lines changed, {quiet} tags fewer.")
+        assert not set(done) & set(fake.retagged) and set(done) | set(fake.retagged) == {r["id"] for r in rows}
+        pg.get_by_role("button", name=re.compile("^Tags")).click()
+        tap("Undo the last tag pass")
+        message("Tags put back.")
+        assert pg.evaluate(stored_rows) == [texts, []]
+
+        # The same goes for redoing the direction, casting again and a short sample.
+        fake.stall = 2
+        tap("More")
+        pg.get_by_role("button", name=re.compile("^Direct the script again")).click()
+        pg.get_by_role("button", name=re.compile("^Only the performance")).click()
+        until(lambda: fake.held)
+        done = pg.evaluate(stored_rows)[1]
+        asked = len(fake.asked)
+        interrupted()
+        message("Script ready.")
+        redone = sum(n for kind, n in fake.asked[asked:] if kind == "directions")
+        assert done and 180 - len(done) <= redone, (len(done), redone)
+        assert not any(kind == "speakers" for kind, n in fake.asked[asked:])
+        fake.hold = True
+        tap("More")
+        pg.get_by_role("button", name=re.compile("^Look for characters again")).click()
+        interrupted()
+        message("No new characters in this chapter.")
+        pg.evaluate("""async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
+            const s = d.transaction('books', 'readwrite').objectStore('books'), b = await new Promise(r => { const q = s.getAll(); q.onsuccess = () => r(q.result[0]); });
+            for (const [i, v] of ['joanne_en', 'adrian_en', 'spencer_en', 'dean_en', 'tina_zh'].entries()) if (b.roles[i]) b.roles[i].voice_id = v;
+            await new Promise(r => { s.put(b, b.id).onsuccess = r; }); }""")
+        pg.reload()
+        tab("listen")
+        tap("Record a short sample")
+        pg.get_by_text("About what 7 lines cost").wait_for()
+        pg.reload()
+        heading("Pick up where you left off?")
+        tap("Continue")
+        pg.get_by_text("About what 7 lines cost").wait_for()
+        tap("Cancel")
+        message("Nothing was bought.")
         tab("cast")
 
         # The installed app still opens with no connection.
