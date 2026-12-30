@@ -52,6 +52,12 @@ CORE_CHECKS = r"""import('./core.js').then(C => {
   same(C.readLines('[{"role":"Ann","id":"t0004"}]').get('t0004').role, 'Ann');
   same(C.readCast('{"roles":[{"name":"Ann","notes":"Old "salt".","voice_id":"x"},{"name":"Bo","no').roles.map(r => r.name + r.voice_id).join(), 'Annx');
   try { C.readLines('I cannot help with that.'); same('read', 'refused'); } catch (e) { if (!e.unreadable || !e.message.includes('I cannot help')) throw e; }
+  const wb = {pronunciation: {Ann: 'an'}}, wr = C.speeches(C.split('The lead pipe hit Siobhan’s van.\nThey lead in 1984. Siobhan read XIV.'));
+  const found = C.readWords('```\n{"word":"Siobhan","say":"shi-VAWN","why":"Irish"}\n{"id":"t1","word":"lead","say":"led"}\n{"word":"XIV","say":"/fɔr/"},\n{"word":"missing","say":"x"}\n{"word":"Ann","say":"anne"}\n{"word":"1984","say":"nineteen eighty-four","id":2}\n{"word":"van","sa');
+  same(JSON.stringify(C.applyWords(wb, wr, found, w => w === '1984')), '{"added":["Siobhan","lead"],"held":["1984"]}');
+  same(wr.map(r => C.spokenText(r, wb.pronunciation, true)).join('|'), 'The led pipe hit shi-vawn’s van.|They lead in 1984. shi-vawn read XIV.');
+  same(C.readWords('NONE').length + '', '0');
+  try { C.readWords('Sorry, I'); same('read', 'refused'); } catch (e) { if (!e.unreadable) throw e; }
   const long = 'A line of text.\n'.repeat(6000);
   same(C.sections(long).join(''), long);
   return 'ok';
@@ -108,12 +114,14 @@ class Fake:
             say = lambda text: route.fulfill(headers=HEADERS, json={"choices": [{"message": {"content": text}}]})
             if self.chapter:
                 return self.long(ids, prompt, say)
+            if "Find the words" in prompt:
+                return say('{"word":"VHF","say":"V H F","why":"radio initials"}\n{"word":"nowhere","say":"no wear"}\n{"word":"light","say":"LITE","why":"a lamp","id":"t2"}')
             if "You are casting" in prompt:
                 self.cast_prompt = prompt
                 assert TEXT.strip() in prompt
                 out = {"roles": [{"name": "Narrator", "notes": "Unhurried and observant.", "voice_id": "audiobookjeremy"},
                                  {"name": "Keeper", "notes": "Calm over a marine radio.", "voice_id": "joanne"},
-                                 {"name": "Pilot", "notes": "Tired, relieved.", "voice_id": "bruce"}], "pronunciation": {"VHF": "V H F"}}
+                                 {"name": "Pilot", "notes": "Tired, relieved.", "voice_id": "bruce"}]}
             else:
                 who = {"“Do you see the light?”": "Keeper", "“Almost,”": "Pilot"}
                 if "marking up" in prompt:
@@ -148,6 +156,8 @@ class Fake:
         if "You are casting" in prompt:
             self.cast_prompt = prompt
             return say('{"roles":[{"name":"Narrator","notes":"Calm."},{"name":"Ann","notes":"Says "now" a lot.","voice_id":"joanne_en"},{"name":"Bo","notes":"Gru')
+        if "Find the words" in prompt:
+            return say("NONE")
         kind = "speakers" if "marking up" in prompt else "directions"
         self.asked.append((kind, len(ids)))
         if len(self.asked) == 1:
@@ -240,9 +250,9 @@ def main():
 
         # One tap casts and directs.
         tap("Prepare with AI")
-        message("Found Keeper, Pilot. Check: 1 tag did not fit")
+        message("Found Keeper, Pilot. Check: 2 tricky words respelled, see Pronunciation; 1 tag did not fit")
         heading("Meet your cast")
-        assert sum("chat/completions" in c for c in fake.calls) == 3, fake.calls
+        assert sum("chat/completions" in c for c in fake.calls) == 4, fake.calls
         tap("Dismiss")
         snap("cast")
         tap("Hear Joanne")
@@ -271,6 +281,26 @@ def main():
         tap("See the script")
         heading("The script")
         snap("script")
+        tap("Pronunciation · 2 words")
+        pg.get_by_role("button", name=re.compile("VHF → V H F ?radio initials · 1 line here")).wait_for()
+        snap("words")
+        pg.get_by_role("button", name=re.compile("light → lite ?a lamp · Only line 2")).click()
+        snap("word")
+        pg.get_by_label("Said as").fill("lyte")  # Trying a word keeps the edit.
+        tap("Try it in a line")
+        pg.get_by_text("Said as: light → lyte").wait_for()
+        snap("said-as")
+        tap("Close")
+        tap("Pronunciation · 2 words")
+        pg.get_by_role("button", name=re.compile("light → lyte")).click()
+        tap("Remove")
+        tap("Add a word")
+        pg.get_by_label("Written as").fill("fog")
+        pg.get_by_label("Said as").fill("fawg")
+        tap("Save")
+        pg.get_by_role("button", name=re.compile("fog → fawg")).click()
+        tap("Remove")
+        tap("Close")
         pg.locator(".line", has_text="Do you see the light?").click()
         snap("line")
         tap("Close")

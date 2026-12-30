@@ -192,7 +192,7 @@ const bookMenu = () => menu(book.title, [
       onclick: async () => { book.cover = i; await saveBook(); d.shut(); draw(); }}, art({...book, cover: i}))));
     d.fill('Choose a cover', grid);
   }],
-  ['Pronunciation', 'How names and odd words are said', editWords],
+  ['Pronunciation', 'How names, initials and odd words are said', editWords],
   ['Save a backup', 'Text, cast and script of all your books', backup],
   ['Settings', 'AI services, API keys and backups', openSettings],
   ['Delete book', '', async () => {
@@ -367,8 +367,44 @@ const perform = (job, all) => {
   return eachPart(job, 'Directing the performance', lines().filter(r => r.role && (all || C.needsDirection(r))), C.DIRECTIONS,
     part => C.directPrompt(b, rows, part, tagSet()), (part, got) => C.applyDirection(part, got, tagSet()));
 };
+// Respells what a voice would misread. Words already heard in a recording are left for you to change.
+const usedInRecording = b => (word, row) => row ? recorded(row) : b.chapters.some(c => C.speeches(c.rows).some(r => C.hasWord(r, word) && recorded(r)));
+const wordNotes = held => held.length ? [`${[...new Set(held)].slice(0, 4).join(', ')} left as is, already recorded. Change ${held.length > 1 ? 'them' : 'it'} in Pronunciation`] : [];
+async function findWords(job) {
+  const b = book, c = chapter, parts = C.batches(c.rows, C.WORDS), added = [], held = [];
+  for (const [i, part] of parts.entries()) {
+    if (job.stopped) return {added, held};
+    stage('Checking tricky words', 'Names, initials, numbers and odd spellings', i / parts.length);
+    for (let tries = 1; ; tries++) {
+      try {
+        const got = C.applyWords(b, part, C.readWords(await askWriter(C.wordPrompt(b, part))), usedInRecording(b));
+        added.push(...got.added); held.push(...got.held);
+        break;
+      } catch (e) { if (!e.unreadable || tries === 3) throw e; }
+    }
+    await S.put('books', b.id, b);
+  }
+  c.words = true;
+  await S.put('books', b.id, b);
+  return {added, held};
+}
+const autoWords = async () => {
+  if (await work('Checking tricky words', async job => {
+    const {added, held} = await findWords(job);
+    return (job.stopped ? 'Stopped. ' : '') + (added.length ? `Found ${count(added.length, 'tricky word')}.` : 'No new tricky words.') + notesText(wordNotes(held));
+  })) editWords();
+};
 async function directNow(job, redo = '') {
   const c = chapter, notes = [];
+  if (!redo && !c.words) {
+    // A problem here should not hold up the rest of the script.
+    try {
+      const {added, held} = await findWords(job);
+      if (added.length) notes.push(`${count(added.length, 'tricky word')} respelled, see Pronunciation`);
+      notes.push(...wordNotes(held));
+    } catch (e) { if (!e.unreadable) throw e; notes.push('tricky words were not checked, try again in Pronunciation'); }
+  }
+  if (job.stopped) return notes;
   if (redo !== 'performance') notes.push(...await findSpeakers(job, redo === 'both'));
   if (!job.stopped) notes.push(...await perform(job, !!redo));
   const left = C.speeches(c.rows).filter(r => !r.role || !r.instructions).length;
@@ -396,11 +432,11 @@ function pasteSheet(kind) {
   // Only what is still to do, or everything when the script is already finished.
   const left = test => { const x = all.filter(test); return x.length || all.some(r => C.needsSpeaker(r) || C.needsDirection(r)) ? x : all; };
   const who = left(C.needsSpeaker), how = left(r => !r.role || !r.instructions);
-  const parts = cast ? [null] : [...C.batches(who, C.SPEAKERS).map(part => ({part, who: true})), ...C.batches(how, C.DIRECTIONS).map(part => ({part}))];
+  const parts = cast ? [null] : [...chapter.words ? [] : C.batches(all, C.WORDS).map(part => ({part, words: true})), ...C.batches(who, C.SPEAKERS).map(part => ({part, who: true})), ...C.batches(how, C.DIRECTIONS).map(part => ({part}))];
   const d = sheet('');
   function step(i) {
-    const {part, who} = parts[i] || {};
-    const prompt = cast ? C.castPrompt(b, chapter.source, voiceChoices(), starredIds()) : who ? C.speakerPrompt(b, chapter.rows, part) : C.directPrompt(b, chapter.rows, part, tagSet());
+    const {part, who, words} = parts[i] || {};
+    const prompt = cast ? C.castPrompt(b, chapter.source, voiceChoices(), starredIds()) : words ? C.wordPrompt(b, part) : who ? C.speakerPrompt(b, chapter.rows, part) : C.directPrompt(b, chapter.rows, part, tagSet());
     const area = h('textarea', {rows: 6, placeholder: 'Paste the whole reply here'}), msg = h('p', {className: 'bad', role: 'alert'});
     const copy = btn('Copy the request', async () => {
       try { await navigator.clipboard.writeText(prompt); copy.textContent = 'Copied ✓'; }
@@ -414,7 +450,10 @@ function pasteSheet(kind) {
         try {
           let done;
           if (cast) done = useCast(b, chapter, C.readCast(area.value));
-          else {
+          else if (words) {
+            C.applyWords(b, part, C.readWords(area.value), usedInRecording(b));
+            if (!parts[i + 1]?.words) chapter.words = true;
+          } else {
             const got = C.readLines(area.value);
             if (!part.some(r => got.has(r.id))) throw Error('This reply is for different lines.');
             const x = who ? C.applySpeakers(b, part, got) : C.applyDirection(part, got, tagSet());
@@ -442,7 +481,7 @@ const chapterMenu = () => menu(chapter.name, [
     ['Only the performance', 'Keeps who says what. Replaces directions, pauses and tags.', () => autoDirect('performance')],
     ['Speakers and performance', 'Starts over, including lines you changed', () => autoDirect('both')]])],
   isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', '', () => pasteSheet('cast')], ['Direct the script', '', () => pasteSheet('direct')]])],
-  ['Pronunciation', 'How names and odd words are said', editWords],
+  ['Pronunciation', 'How names, initials and odd words are said', editWords],
   ['Rename chapter', '', async () => { const t = await askText('Chapter name', chapter.name); if (t) { chapter.name = t; await saveBook(); draw(); } }],
   ['Settings', 'AI services, API keys and backups', openSettings],
   ['Delete chapter', '', async () => {
@@ -482,14 +521,51 @@ function castView() {
     })),
     btn('Someone missing?', () => menu('Someone missing?', [['Look again with AI', 'Keeps the cast you have', autoCast], ['Add them myself', '', () => editRole()]]), 'quiet wide')]};
 }
+// Everything with a special pronunciation: book-wide words, then readings that belong to one line.
+function wordList() {
+  const here = route.view === 'chapter' ? lines() : [], rows = book.chapters.flatMap(c => C.speeches(c.rows));
+  const wide = Object.entries(book.pronunciation).map(([word, say]) => ({word, say, why: book.why?.[word], rows: here.filter(r => C.hasWord(r, word)), all: rows.filter(r => C.hasWord(r, word))}));
+  return [...wide, ...here.flatMap(row => Object.entries(row.say || {}).map(([word, say]) => ({word, say, why: row.why?.[word], row, rows: [row], all: [row]})))];
+}
 function editWords() {
-  const area = h('textarea', {rows: 7, autocapitalize: 'none', placeholder: 'VHF = V H F\nSiobhan = Shivawn',
-    value: Object.entries(book.pronunciation).map(([k, v]) => `${k} = ${v}`).join('\n')});
-  const d = sheet('Pronunciation', h('p', {className: 'soft'}, 'One per line: how it is written = how to say it. Applies to the whole book.'), area, btn('Save', async () => {
-    book.pronunciation = Object.fromEntries(area.value.split('\n').map(l => l.split('=')).filter(p => p.length > 1 && p[0].trim() && p.slice(1).join('=').trim())
-      .map(([k, ...v]) => [k.trim(), v.join('=').trim()]));
-    await saveBook(); d.shut(); draw();
-  }, 'main'));
+  const d = sheet('Pronunciation'), inChapter = route.view === 'chapter';
+  function fill() {
+    const list = wordList();
+    d.fill('Pronunciation', h('p', {className: 'soft'}, list.length ? 'Tap a word to change how it is said.' : 'Names, initials, numbers and words like “lead” that a voice could get wrong.'),
+      list.length > 0 && h('div', {className: 'group'}, list.map(x => listRow(null, `${x.word} → ${x.say}`,
+        [x.why, x.row ? `Only line ${lines().indexOf(x.row) + 1}` : inChapter ? x.rows.length ? count(x.rows.length, 'line') + ' here' : 'Not in this chapter' : count(x.all.length, 'line')].filter(Boolean).join(' · '), () => editWord(x, fill)))),
+      inChapter && btn(chapter.words ? 'Check for tricky words again' : 'Find tricky words with AI', () => { d.shut(); autoWords(); }, 'main', 'spark'),
+      btn('Add a word', () => editWord(null, fill), 'wide', 'plus'));
+  }
+  fill();
+}
+function editWord(x, done) {
+  const word = h('input', {value: x?.word || '', autocomplete: 'off', autocapitalize: 'none', placeholder: 'Siobhan'}), say = h('input', {value: x?.say || '', autocomplete: 'off', autocapitalize: 'none', placeholder: 'shivawn'});
+  const msg = h('p', {className: 'bad', role: 'alert'}), used = x ? x.all.filter(recorded).length : 0;
+  const drop = () => {
+    if (x.row) { delete x.row.say[x.word]; if (!Object.keys(x.row.say).length) delete x.row.say; }
+    else delete book.pronunciation[x.word];
+  };
+  const finish = async () => { await saveBook(); d.shut(); draw(); done(); };
+  const d = sheet(x ? x.word : 'Add a word', x?.why && h('p', {className: 'soft'}, x.why), field('Written as', word), field('Said as', say),
+    h('p', {className: 'soft'}, 'Spell it the way it sounds, in small letters. For initials, put spaces between them: V H F.'),
+    used > 0 && h('p', {className: 'soft'}, `${count(used, 'recorded line')} will need recording again if you change this.`), msg,
+    btn('Save', async () => { if (await keepWord()) await finish(); }, 'main'),
+    x?.rows.length > 0 && btn('Try it in a line', async () => {
+      if (!await keepWord()) return;
+      await finish();
+      document.querySelectorAll('dialog').forEach(e => e.shut?.());
+      openLine(x.rows[0]);
+    }, 'wide', 'play'),
+    x && btn('Remove', async () => { drop(); await finish(); }, 'quiet wide bad'));
+  async function keepWord() {
+    const w = word.value.trim(), t = say.value.trim();
+    if (!w || !t) { msg.textContent = 'Fill in both boxes.'; return false; }
+    if (x) drop();
+    if (x?.row) { x.row.say = {...x.row.say, [w]: t}; if (x.why) x.row.why = {...x.row.why, [w]: x.why}; }
+    else { book.pronunciation[w] = t; if (x?.why) book.why = {...book.why, [w]: x.why}; }
+    return true;
+  }
 }
 function editRole(r) {
   const name = h('input', {value: r?.name || '', autocomplete: 'off'}), notes = h('textarea', {rows: 4, value: r?.notes || ''}), msg = h('p', {className: 'bad', role: 'alert'});
@@ -554,10 +630,11 @@ function pickVoice(role) {
 // ---------- script ----------
 const show = text => text.split(/(\[[a-z ]+\])/).map((x, i) => i % 2 ? h('span', {className: 'cue'}, x.slice(1, -1)) : x);
 function scriptView() {
-  const all = lines(), ready = all.filter(r => r.role && r.instructions).length, done = ready === all.length;
+  const all = lines(), ready = all.filter(r => r.role && r.instructions).length, done = ready === all.length, tricky = wordList().filter(x => x.rows.length).length;
   let last;
   return {action: done ? recordAction() : [ready ? 'Continue directing' : 'Direct with AI', () => autoDirect(), 'spark'], body: [
-    h('div', {className: 'head'}, h('h1', {}, 'The script'), h('p', {className: 'soft'}, done ? 'Tap any line to change who says it and how.' : `${ready} of ${count(all.length, 'line')} ready.`)),
+    h('div', {className: 'head'}, h('h1', {}, 'The script'), h('p', {className: 'soft'}, done ? 'Tap any line to change who says it and how.' : `${ready} of ${count(all.length, 'line')} ready.`),
+      btn(tricky ? `Pronunciation · ${count(tricky, 'word')}` : 'Check pronunciation', editWords, 'quiet')),
     h('div', {className: 'page'}, chapter.rows.map(r => {
       if (r.break) { last = null; return h('p', {className: 'break'}, '•••'); }
       const state = r.error ? ['Problem', 'bad'] : recorded(r) ? ['', 'check'] : !r.role || !r.instructions ? ['To direct', ''] : null, again = last === r.role && !state;
@@ -569,7 +646,7 @@ function scriptView() {
 }
 async function openLine(r) {
   const key = r.role && P.takeKey(settings.voice, book, r), blob = key && await S.get('audio', key);
-  const all = lines(), at = all.indexOf(r);
+  const all = lines(), at = all.indexOf(r), said = C.wordsIn(r, book.pronunciation);
   let who = r.role;
   const people = h('div', {className: 'chips', role: 'group', ariaLabel: 'Speaker'}, book.roles.map(x => h('button', {type: 'button', className: 'chip', ariaPressed: String(x.name === who), onclick: e => {
     who = x.name;
@@ -600,7 +677,7 @@ async function openLine(r) {
         try { const buf = await f.arrayBuffer(); await A.decode(buf.slice(0)); await keep(r, key, buf); await saveBook(); d.shut(); draw(); }
         catch (x) { d.shut(); say(x.message, true); }
       })),
-    people, field('Words', words), field('How to say it', how),
+    people, field('Words', words), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), field('How to say it', how),
     h('details', {}, h('summary', {}, 'Pause and volume'), gapField, dbField),
     h('div', {className: 'row'}, blob && btn('Play', e => hear(url, e.currentTarget), 'even', 'play'),
       btn(blob ? 'Record again' : 'Record this line', async () => {
