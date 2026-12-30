@@ -288,6 +288,25 @@ def main():
                                                         {"after": ids["It creaked."], "name": "Stair creaks", "make": "One old wooden stair creaks"}])
         pg.get_by_role("button", name=re.compile("^Wind in an old lighthouse|, Sea$")).last.click()
         tap("Let AI choose")
+        # Guidance is optional. The wand sharpens it, Undo brings your own words back, and it is remembered.
+        guide = pg.get_by_label("Guidance for the AI (optional)")
+        assert guide.input_value() == ""
+        guide.fill("windy, no music")
+        tap("Improve this guidance")
+        pg.get_by_text("Improved.").wait_for()
+        assert "windy, no music" in fake.polish and "choose background sound" in fake.polish and "She climbed the old stair slowly." in fake.polish
+        assert guide.input_value() == "Keep the lamp room windy and lonely. No music."
+        snap("sound-guidance")
+        tap("Undo")
+        until(lambda: next(iter(state()["books"].values()))["chapters"][0]["guide"]["sounds"] == "windy, no music")
+        tap("Improve this guidance")
+        pg.get_by_text("Improved.").wait_for()
+        tap("Start")
+        heading("Suggested sounds")
+        assert "sound designer" in fake.prompts[-1] and "Keep the lamp room windy and lonely." in fake.prompts[-1]
+        tap("Ask again")
+        assert guide.input_value() == "Keep the lamp room windy and lonely. No music."
+        tap("Start")
         heading("Suggested sounds")
         assert pg.locator("dialog .item").count() == 4
         pg.locator("dialog .item", has_text="Slow steps").click()

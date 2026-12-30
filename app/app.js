@@ -133,15 +133,15 @@ const lookup = fn => steady(patient(fn), null, 3);
 // The interrupted job being picked up again, for the next call to work().
 let picking = null;
 const keepPlace = job => job.saved && S.put('kv', 'unfinished', job.saved);
-// Optional wishes for the AI, remembered with the chapter. What you wrote for the whole preparation carries over to each step.
-const guideOf = (c, kind) => (c.guide?.[kind] ?? c.guide?.prepare ?? '').trim();
+// Optional wishes for the AI, remembered with the chapter. What you wrote for the whole preparation carries over to each of its steps.
+const guideOf = (c, kind) => (c.guide?.[kind] ?? (kind === 'sounds' ? '' : c.guide?.prepare) ?? '').trim();
 const HINTS = {prepare: 'Mara is Scottish and dry. Keep the narrator warm and slow. Go easy on the tags.', cast: 'The guard and the captain are the same person. Make the villain sound older.',
-  words: 'Saoirse is said “seer-sha”. Leave the place names alone.', direct: 'More tension in the storm scene. Let Ann sound tired.', tags: 'More breaths and pauses, no laughing.'};
+  words: 'Saoirse is said “seer-sha”. Leave the place names alone.', direct: 'More tension in the storm scene. Let Ann sound tired.', tags: 'More breaths and pauses, no laughing.', sounds: 'A lonely, windy feel. No music. Leave the last scene silent.'};
 function guideField(kind) {
-  const c = chapter, note = h('textarea', {rows: 3, maxLength: 2000, value: guideOf(c, kind), placeholder: 'For example: ' + HINTS[kind]});
+  const b = book, c = chapter, note = h('textarea', {rows: 3, maxLength: 2000, value: guideOf(c, kind), placeholder: 'For example: ' + HINTS[kind]});
   note.oninput = () => { c.guide = {...c.guide, [kind]: note.value}; };
-  note.onchange = saveBook;
-  return field('Guidance for the AI (optional)', note);
+  note.onchange = () => S.put('books', b.id, b);
+  return magic('Guidance for the AI (optional)', note, 'Improve this guidance', was => C.guidePrompt(b, c, kind, was));
 }
 // A last word before an AI job starts.
 function brief(kind, title, text, run) {
@@ -1170,8 +1170,10 @@ function magic(label, input, name, request) {
       const got = C.readLines(await askWriter(request(was.trim()), null)).values().next().value;
       const better = C.stripTags(String(got.instructions || '')).trim().slice(0, 1000);
       if (!better) throw Error('Nothing useful came back. Try again.');
-      input.value = better;
-      note.replaceChildren('Improved. ', btn('Undo', () => { input.value = was; note.hidden = true; }, 'quiet'));
+      // Changes count the same as typing.
+      const put = x => { input.value = x; for (const e of ['input', 'change']) input.dispatchEvent(new Event(e)); };
+      put(better);
+      note.replaceChildren('Improved. ', btn('Undo', () => { put(was); note.hidden = true; }, 'quiet'));
     } catch (e) { note.textContent = e.message; }
     stopHum();
     wand.classList.remove('busy');
@@ -1456,16 +1458,17 @@ async function describeSound(effect, use) {
   show();
 }
 // AI reads the chapter and suggests sounds. The list is kept with the chapter until you add or dismiss it.
-async function suggestSounds() {
-  if (locked(true)) return;
-  if (!chapter.ideas?.length) await work('Choosing sounds', async ({book: b, chapter: c}) => {
+const briefSounds = () => brief('sounds', 'Let AI choose', 'AI reads the chapter and suggests backgrounds and a few effects. You pick which ones to add, and see the price first.', chooseSounds);
+const suggestSounds = () => chapter.ideas?.length ? !locked(true) && ideaSheet() : briefSounds();
+async function chooseSounds() {
+  const job = await work('Choosing sounds', async ({book: b, chapter: c, guide}) => {
     stage('Choosing sounds', `Reading ${c.name}`);
-    const list = scenes(c), got = C.readSounds(await askWriter(C.soundPrompt(list, B.BEDS, B.EFFECTS)), list, B.BEDS, B.EFFECTS);
+    const list = scenes(c), got = C.readSounds(await askWriter(C.guided(C.soundPrompt(list, B.BEDS, B.EFFECTS), guide)), list, B.BEDS, B.EFFECTS);
     if (!got.length) return 'AI would leave this chapter quiet.';
     c.ideas = got;
     await S.put('books', b.id, b);
-  });
-  if (chapter?.ideas?.length) ideaSheet();
+  }, {resume: {kind: 'sounds'}});
+  if (job && chapter === job.chapter && chapter.ideas?.length) ideaSheet();
 }
 async function ideaSheet() {
   const c = chapter, list = scenes(c), at = new Map(c.rows.map(r => [r.id, r])), ideas = c.ideas.filter(x => at.has(x.id) && !at.get(x.id).cut), on = new Set(ideas), d = sheet('Suggested sounds');
@@ -1485,7 +1488,7 @@ async function ideaSheet() {
   }
   d.fill('Suggested sounds', h('p', {className: 'soft'}, 'Untick anything you do not want. You can change each one later.'),
     h('div', {className: 'group'}, ideas.map(x => { const box = h('input', {type: 'checkbox', checked: true, onchange: () => { if (box.checked) on.add(x); else on.delete(x); paint(); }}); return h('label', {className: 'item switch'}, box, h('span', {className: 'grow'}, x.name, h('small', {}, [places(x), x.make || 'Comes with the app'].join(' · ')))); })), sum,
-    btn('Dismiss these', async () => { delete c.ideas; await saveBook(); d.shut(); }, 'quiet wide'), h('div', {className: 'foot'}, go));
+    btn('Ask again', () => { d.shut(); briefSounds(); }, 'quiet wide'), btn('Dismiss these', async () => { delete c.ideas; await saveBook(); d.shut(); }, 'quiet wide'), h('div', {className: 'foot'}, go));
   paint();
   if (ideas.some(x => x.make)) {
     sum.textContent = 'Looking up the price';
@@ -2220,7 +2223,7 @@ try {
     const rows = id => lines().filter(r => id.includes(r.id));
     if (['tags', 'line'].includes(cut.kind)) await go('script');
     picking = cut;
-    await ({cast: autoCast, words: autoWords, tags: () => tagPass(rows(cut.ids), cut.fresh), record: () => recordAndMix(cut.sample ? sampleOf() : lines()), line: () => record(rows([cut.id])),
+    await ({cast: autoCast, words: autoWords, sounds: chooseSounds, tags: () => tagPass(rows(cut.ids), cut.fresh), record: () => recordAndMix(cut.sample ? sampleOf() : lines()), line: () => record(rows([cut.id])),
       direct: () => autoDirect(cut.redo), prepare: () => isCast(c) ? autoDirect() : prepare()})[cut.kind]();
   }
 } catch (e) { say('The app could not start: ' + e.message, true); }
