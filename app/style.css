@@ -144,3 +144,4 @@ progress:indeterminate{animation:slide 1.6s linear infinite}
 #job b,#job small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#job .grow{min-width:0}#job small{color:inherit;opacity:.75}#job-part{font-weight:600;font-variant-numeric:tabular-nums}#job progress{position:absolute;inset:auto 0 0;width:100%;height:4px}
 .magic{position:relative}.magic textarea{padding-right:58px}.wand{position:absolute;right:5px;bottom:5px;color:var(--act)}.wand.busy svg{animation:wand 1s ease-in-out infinite alternate}@keyframes wand{from{transform:rotate(-18deg) scale(.9)}to{transform:rotate(14deg) scale(1.1)}}
 @media(prefers-reduced-motion:reduce){.wand.busy svg{animation:none;opacity:.5}}
+.cost{flex:none;padding:3px 10px;border:1px solid var(--line);border-radius:99px;font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums}.cost.plan{border-color:var(--act);color:var(--act);font-weight:600}

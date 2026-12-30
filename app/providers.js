@@ -74,8 +74,15 @@ export async function chat(w, key, prompt) {
   return text;
 }
 export async function writerModels(w, key) {
-  const list = (await (await request(w.base + '/models', {key})).json()).data || [];
-  return list.filter(m => !m.task || m.task === 'chat').map(m => m.id).sort();
+  const nano = w.type === 'nano', list = (await (await request(w.base + (nano ? '/models?detailed=true' : '/models'), {key})).json()).data || [];
+  return byId(list.filter(m => !m.task || m.task === 'chat').map(m => nano ? {id: m.id, name: m.name, ...nanoCost(m)} : {id: m.id}));
+}
+const byId = list => list.sort((a, b) => a.id < b.id ? -1 : 1);
+const dollars = n => '$' + n.toFixed(n && n < .1 ? 3 : 2);
+// NanoGPT says which models its subscription covers, and what the others cost per million tokens in and out.
+function nanoCost({subscription: s, pricing: p}) {
+  if (s?.included) return {plan: true, cost: s.inputTokenMultiplier > 1 ? `Plan ×${s.inputTokenMultiplier}` : 'Plan'};
+  return {plan: false, cost: p?.prompt > 0 && p.completion > 0 ? `${dollars(p.prompt)} · ${dollars(p.completion)}` : 'Paid'};
 }
 // NanoGPT lists music and effects next to speech. Keep speech models that have voices and fit our longest line.
 async function nanoVoices(v, key) {
@@ -83,10 +90,10 @@ async function nanoVoices(v, key) {
   return list.filter(m => m.supported_parameters?.voices?.length && !m.pricing?.per_generation && (m.supported_parameters.max_chars || 1000) >= 1000);
 }
 export async function voiceModels(v, key) {
-  if (v.type === 'nano') return (await nanoVoices(v, key)).map(m => m.id).sort();
-  if (v.type !== 'spicy') return (await writerModels(v, key)).filter(m => /tts|speech|voice|audio/i.test(m));
+  if (v.type === 'nano') return byId((await nanoVoices(v, key)).map(m => ({id: m.id, name: m.name, cost: m.pricing?.per_thousand_chars ? dollars(m.pricing.per_thousand_chars) : ''})));
+  if (v.type !== 'spicy') return (await writerModels(v, key)).filter(m => /tts|speech|voice|audio/i.test(m.id));
   const x = await (await request(v.base + '/models?task=text-to-speech&limit=100', {key})).json();
-  return x.data.items.map(m => m.model);
+  return x.data.items.map(m => ({id: m.model}));
 }
 // SpicyAPI and NanoGPT publish what each model accepts, including its voices.
 export async function describe(v, key) {

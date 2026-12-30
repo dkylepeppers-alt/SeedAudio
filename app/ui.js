@@ -127,18 +127,18 @@ export function menu(title, items) {
   const d = sheet(title);
   d.fill(title, h('div', {className: 'group'}, items.filter(Boolean).map(([label, small, fn, className]) => listRow(null, label, small, () => { d.shut(); fn(); }, null, className))));
 }
-// Search box over a long list, for voices and models.
+// Search box over a long list, for voices and models. A filter is a word to look for, or [label, test].
 export function searchList(items, match, view, hint, filters = []) {
   let only = null;
   const list = h('div', {className: 'group'}), rest = h('p', {className: 'soft'}), find = h('input', {type: 'search', placeholder: hint, ariaLabel: hint, autocapitalize: 'none', oninput: show});
-  const chips = h('div', {className: 'chips'}, filters.map(f => btn(f, e => {
+  const chips = h('div', {className: 'chips'}, filters.map(f => btn([f].flat()[0], e => {
     only = only === f ? null : f;
-    for (const c of chips.children) c.setAttribute('aria-pressed', c.textContent === only);
+    [...chips.children].forEach((c, i) => c.setAttribute('aria-pressed', filters[i] === only));
     show();
   }, 'chip')));
   function show() {
-    const words = `${find.value} ${only || ''}`.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = items.filter(v => { const m = match(v).toLowerCase(), all = m.split(/[\s,;./:_-]+/); return words.every(w => all.some(x => x.startsWith(w)) || w.length > 5 && m.includes(w)); });
+    const words = `${find.value} ${typeof only === 'string' ? only : ''}`.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = items.filter(v => { if (Array.isArray(only) && !only[1](v)) return false; const m = match(v).toLowerCase(), all = m.split(/[\s,;./:_-]+/); return words.every(w => all.some(x => x.startsWith(w)) || w.length > 5 && m.includes(w)); });
     list.replaceChildren(...hits.slice(0, 90).map(view));
     list.hidden = !hits.length;
     rest.textContent = hits.length > 90 ? `Search to see ${hits.length - 90} more.` : hits.length ? '' : 'Nothing matches.';
