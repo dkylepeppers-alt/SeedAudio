@@ -81,7 +81,7 @@ For Chapter 2, use init books/Book/02 with the new source. The existing book cas
 
 | Item | Use |
 | --- | --- |
-| README.md | Overview, requirements and command list |
+| README.md | Overview and phone app guide |
 | AGENTS.md | Operating instructions for a model with project access |
 | MODEL-HANDOFF.md | Self-contained directing guide, skill text, tag reference, sample plan and voice catalog for text-only models |
 | Casting.html | Offline casting, shortlist and backup tool |

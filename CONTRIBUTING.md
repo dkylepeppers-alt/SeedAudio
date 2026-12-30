@@ -13,6 +13,19 @@ The tests use generated tones and simulated API responses. They need no key and 
 
 `python tests/smoke.py` runs the core test with no packages installed.
 
+## The phone app
+
+`app/` is plain HTML, CSS and JavaScript with no bundler. `tools/build_app.py` adds the voice demos, voice catalog and tag list, then writes `_site/`.
+
+```bash
+uv run python tools/build_app.py
+uv run python -m http.server -d _site
+```
+
+Open <http://localhost:8000>. `uv run python tests/app.py shots` runs the full flow and saves phone-sized screenshots in an existing `shots` folder. Merges to `main` publish the app through GitHub Pages.
+
+`app/vendor/lamejs.js` is [@breezystack/lamejs](https://www.npmjs.com/package/@breezystack/lamejs) 1.2.7, copied unchanged.
+
 ## Before you change something
 
 - **`tools/engine.py`**: approving a pilot records this file's hash. Any edit, even formatting, makes the runner reject pilots approved earlier.

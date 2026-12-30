@@ -36,13 +36,14 @@ def test_smoke():
     run("tests/smoke.py")
 
 
-def test_browser():
+@pytest.mark.parametrize("script", ["tests/browser.py", "tests/app.py"])
+def test_in_browser(script):
     sync_api = pytest.importorskip("playwright.sync_api")
     if not os.getenv("CHROMIUM"):
         with sync_api.sync_playwright() as p:
             if not Path(p.chromium.executable_path).exists():
                 pytest.skip("Chromium is not installed. Run: uv run playwright install chromium")
-    run("tests/browser.py")
+    run(script)
 
 
 @pytest.mark.parametrize("name", HANDOFF_PARTS)
