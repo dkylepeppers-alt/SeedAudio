@@ -1,0 +1,14 @@
+interface:
+  display_name: Seed TTS 3.0 Script Writer
+  short_description: Write delivery instructions and tagged Seed TTS scripts
+  default_prompt: Use $seed-tts-script-writer to adapt my scene for SpicyAPI with
+    separate editable delivery instructions and tagged text for each take.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

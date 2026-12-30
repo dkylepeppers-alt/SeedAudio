@@ -1,0 +1,11 @@
+{
+  "pilot": ["t02","t03","t04"],
+  "takes": [
+    {"id":"t01","role":"Narrator","source":"The VHF radio clicked twice.","instructions":"Read quietly. Give the two clicks a little weight.","gap_ms":265},
+    {"id":"t02","role":"Keeper","source":"“Do you see the light?”","instructions":"A calm radio check. Lift the last word just slightly.","gap_ms":220},
+    {"id":"t03","role":"Pilot","source":"“Almost,”","text":"[quiet]Almost,","instructions":"A tired reply into a headset, with the first hint of relief.","gap_ms":75,"gain_db":-1},
+    {"id":"t04","role":"Narrator","source":"came the reply.","instructions":"Pick up the sentence lightly and let it settle.","gap_ms":150},
+    {"break":"*","gap_ms":1050},
+    {"id":"t05","role":"Narrator","source":"Out beyond the pier, the fog lifted.","instructions":"Open up the pace as the view clears. Land gently on lifted.","gap_ms":350}
+  ]
+}

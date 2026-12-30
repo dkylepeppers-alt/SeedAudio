@@ -1,0 +1,7 @@
+{
+  "project": "New book",
+  "model": "bytedance/seed-speech-3.0/text-to-speech",
+  "roles": [
+    {"name":"Narrator","notes":"Choose register, accent, pace and point of view.","voice_id":null,"picks":[]}
+  ]
+}
