@@ -52,6 +52,12 @@ CORE_CHECKS = r"""import('./core.js').then(C => {
   same(C.readLines('[{"role":"Ann","id":"t0004"}]').get('t0004').role, 'Ann');
   same(C.readCast('{"roles":[{"name":"Ann","notes":"Old "salt".","voice_id":"x"},{"name":"Bo","no').roles.map(r => r.name + r.voice_id).join(), 'Annx');
   try { C.readLines('I cannot help with that.'); same('read', 'refused'); } catch (e) { if (!e.unreadable || !e.message.includes('I cannot help')) throw e; }
+  const tr = {id: 't0001', role: 'Ann', source: '“Go. Now, please.”', text: '[angry]Go. Right now, please.'};
+  const retag = (fresh, reply) => { C.applyTags([tr], C.readLines(reply), tags, fresh); return tr.text; };
+  same(retag(false, '{"id":"t1","tags":[{"tag":"whispering","before":"Go"},{"tag":"sighs","before":"right now"}]}'), '[angry]Go. [sighs]Right now, please.');
+  same(retag(true, '{"id":"t1","tags":[{"tag":"whispering","before":"Go"}]}'), '[whispering]Go. Right now, please.');
+  same(C.applyTags([tr], C.readLines('{"id":"t1","tags":[{"tag":"si'), tags, true).missing.length + tr.text, '1[whispering]Go. Right now, please.');
+  same(retag(true, '{"id":"t1","tags":[]}'), 'Go. Right now, please.');
   const wb = {pronunciation: {Ann: 'an'}}, wr = C.speeches(C.split('The lead pipe hit Siobhan’s van.\nThey lead in 1984. Siobhan read XIV.'));
   const found = C.readWords('```\n{"word":"Siobhan","say":"shi-VAWN","why":"Irish"}\n{"id":"t1","word":"lead","say":"led"}\n{"word":"XIV","say":"/fɔr/"},\n{"word":"missing","say":"x"}\n{"word":"Ann","say":"anne"}\n{"word":"1984","say":"nineteen eighty-four","id":2}\n{"word":"van","sa');
   same(JSON.stringify(C.applyWords(wb, wr, found, w => w === '1984')), '{"added":["Siobhan","lead"],"held":["1984"]}');
@@ -114,6 +120,10 @@ class Fake:
             say = lambda text: route.fulfill(headers=HEADERS, json={"choices": [{"message": {"content": text}}]})
             if self.chapter:
                 return self.long(ids, prompt, say)
+            if "tagging editor" in prompt:
+                assert '"line": "[quiet]Almost,"' in prompt or '"line":"[quiet]Almost,"' in prompt
+                return say("\n".join(json.dumps({"id": x["id"], "tags": [{"tag": "sighs", "before": "almost"}] if "Almost" in x["line"]
+                           else [{"tag": "sighs", "before": "see the light"}] if "light" in x["line"] else []}) for x in ids))
             if "Find the words" in prompt:
                 return say('{"word":"VHF","say":"V H F","why":"radio initials"}\n{"word":"nowhere","say":"no wear"}\n{"word":"light","say":"LITE","why":"a lamp","id":"t2"}')
             if "You are casting" in prompt:
@@ -158,11 +168,12 @@ class Fake:
             return say('{"roles":[{"name":"Narrator","notes":"Calm."},{"name":"Ann","notes":"Says "now" a lot.","voice_id":"joanne_en"},{"name":"Bo","notes":"Gru')
         if "Find the words" in prompt:
             return say("NONE")
-        kind = "speakers" if "marking up" in prompt else "directions"
+        kind = "speakers" if "marking up" in prompt else "tags" if "tagging editor" in prompt else "directions"
         self.asked.append((kind, len(ids)))
         if len(self.asked) == 1:
             return say("I would be glad to help with your chapter!")
         rows = ['{"id":"%s","role":"%s"}' % (x["id"], "Ann" if "Ann" in x["line"] else "Bo" if "“" in x["line"] else "Narrator") if kind == "speakers"
+                else '{"id":"%s","tags":[{"tag":"sighs","before":"END"}]}' % x["id"] if kind == "tags"
                 else '{"id":"%s","instructions":"Say "it" softly.","gap_ms":150,"tags":[{"tag":"quiet","before":"line number"}]}' % x["id"] for x in ids]
         text = "\n".join(rows[1:] if len(rows) > 5 else rows)
         say(text[:int(len(text) * 0.7)] if len(rows) > 20 else text)
@@ -300,6 +311,19 @@ def main():
         tap("Save")
         pg.get_by_role("button", name=re.compile("fog → fawg")).click()
         tap("Remove")
+        tap("Close")
+        # The optional tagging pass adds to what is there, never on top of it, and can be undone.
+        tap("Tags · 1")
+        snap("tags")
+        tap("Add more tags")
+        message("1 line changed, 1 more tag. Undo it under Tags.")
+        assert pg.locator(".line", has_text="Do you").text_content().endswith("“Do you sighssee the light?”")
+        assert pg.locator(".line", has_text="Almost").locator(".cue").count() == 1
+        tap("Tags · 2")
+        tap("Undo the last tag pass")
+        message("Tags put back.")
+        tap("Tags · 1")
+        pg.get_by_label("Always do a second pass").check()
         tap("Close")
         pg.locator(".line", has_text="Do you see the light?").click()
         snap("line")
@@ -524,8 +548,9 @@ def main():
         assert len(rows) == 180 and all(r["role"] and r["instructions"] == 'Say "it" softly.' for r in rows)
         assert [r["role"] for r in rows[:3]] == ["Ann", "Bo", "Narrator"]
         assert all(re.sub(r"\[[a-z ]+\]", "", r.get("text", r["source"].strip("“”"))) == r["source"].strip("“”") for r in rows)
-        assert rows[0]["text"] == "Ann speaks [quiet]line number 0, clearly."
-        assert len(fake.asked) < 40, fake.asked
+        assert rows[0]["text"] == "Ann speaks [quiet]line number 0, clearly.[sighs]"
+        assert ("tags", 30) in fake.asked and all(r["text"].count("[sighs]") == 1 for r in rows)
+        assert len(fake.asked) < 60, fake.asked
         tab("script")
         heading("The script")
         snap("long")

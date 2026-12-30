@@ -408,8 +408,51 @@ async function directNow(job, redo = '') {
   if (redo !== 'performance') notes.push(...await findSpeakers(job, redo === 'both'));
   if (!job.stopped) notes.push(...await perform(job, !!redo));
   const left = C.speeches(c.rows).filter(r => !r.role || !r.instructions).length;
+  if (settings.retag && tagSet().size && !left && !job.stopped) {
+    const more = await retag(job, C.speeches(c.rows).filter(r => !recorded(r)), false);
+    notes.push(...more.notes);
+  }
   if (left && !job.stopped) notes.push(`${count(left, 'line')} still to direct, tap Continue directing`);
   return notes;
+}
+// The optional tagging pass. What it changed is remembered, so it can be undone.
+async function retag(job, rows, fresh) {
+  const b = book, c = chapter, was = new Map(rows.map(r => [r, r.text])), total = () => rows.reduce((n, r) => n + C.tagCount(r), 0), start = total();
+  let notes;
+  try {
+    notes = await eachPart(job, 'Second pass on the tags', rows, C.RETAG, part => C.tagPrompt(b, c.rows, part, tagSet(), fresh), (part, got) => C.applyTags(part, got, tagSet(), fresh));
+  } finally {
+    const changed = rows.filter(r => r.text !== was.get(r));
+    if (changed.length) c.retagged = changed.map(r => [r.id, was.get(r) ?? null, r.text ?? null]);
+    await S.put('books', b.id, b);
+  }
+  return {notes, added: total() - start, lines: rows.filter(r => r.text !== was.get(r)).length};
+}
+function tagSheet() {
+  const all = lines(), n = all.reduce((x, r) => x + C.tagCount(r), 0), done = all.filter(recorded).length;
+  const include = h('input', {type: 'checkbox'}), always = h('input', {type: 'checkbox', checked: !!settings.retag, onchange: async () => { settings.retag = always.checked; await S.put('kv', 'settings', settings); }});
+  const line = (input, title, small) => h('label', {className: 'item switch'}, input, h('span', {className: 'grow'}, title, h('small', {}, small)));
+  const run = fresh => () => {
+    const rows = all.filter(r => include.checked || !recorded(r));
+    if (!rows.length) { msg.textContent = 'Every line is already recorded. Turn on “Include recorded lines” to change them.'; return; }
+    d.shut();
+    work('Second pass on the tags', async job => {
+      const x = await retag(job, rows, fresh);
+      return (job.stopped ? 'Stopped. ' : '') + (x.lines ? `${count(x.lines, 'line')} changed, ${x.added < 0 ? count(-x.added, 'tag') + ' fewer' : count(x.added, 'more tag')}. Undo it under Tags.` : 'The tags are fine as they are.') + notesText(x.notes);
+    });
+  };
+  const msg = h('p', {className: 'bad', role: 'alert'});
+  const d = sheet('Tags', h('p', {className: 'soft'}, `${n ? `This chapter has ${count(n, 'tag')}.` : 'This chapter has no tags yet.'} A second pass goes over the script again for tags only: sighs, laughs, whispers and changes of tone. Words and directions stay the same.`), msg,
+    btn('Add more tags', run(false), 'main', 'spark'), btn('Redo all tags', run(true), 'wide'),
+    chapter.retagged?.length > 0 && btn('Undo the last tag pass', async () => {
+      const byId = new Map(all.map(r => [r.id, r]));
+      // Lines edited since then keep the edit.
+      for (const [id, was, now] of chapter.retagged) { const r = byId.get(id); if (r && (r.text ?? null) === now) { if (was == null) delete r.text; else r.text = was; } }
+      delete chapter.retagged;
+      await saveBook(); d.shut(); draw(); say('Tags put back.');
+    }, 'wide'),
+    h('div', {className: 'group'}, done > 0 && line(include, 'Include recorded lines', `${count(done, 'line')} would need recording again if changed`),
+      line(always, 'Always do a second pass', 'Adds it to Prepare with AI and Direct the script')));
 }
 // One tap from text to a cast and a directed script.
 const prepare = () => work('Finding your characters', async job => {
@@ -428,15 +471,16 @@ const autoDirect = redo => work('Directing the performance', async job => {
 const tagSet = () => P.usesTags(settings.voice) ? tags : new Set();
 
 function pasteSheet(kind) {
-  const cast = kind === 'cast', b = book, all = lines();
+  const cast = kind === 'cast', retagging = kind === 'tags', b = book, all = lines();
   // Only what is still to do, or everything when the script is already finished.
   const left = test => { const x = all.filter(test); return x.length || all.some(r => C.needsSpeaker(r) || C.needsDirection(r)) ? x : all; };
   const who = left(C.needsSpeaker), how = left(r => !r.role || !r.instructions);
-  const parts = cast ? [null] : [...chapter.words ? [] : C.batches(all, C.WORDS).map(part => ({part, words: true})), ...C.batches(who, C.SPEAKERS).map(part => ({part, who: true})), ...C.batches(how, C.DIRECTIONS).map(part => ({part}))];
+  const parts = cast ? [null] : retagging ? C.batches(all.filter(r => !recorded(r)), C.RETAG).map(part => ({part})) : [...chapter.words ? [] : C.batches(all, C.WORDS).map(part => ({part, words: true})), ...C.batches(who, C.SPEAKERS).map(part => ({part, who: true})), ...C.batches(how, C.DIRECTIONS).map(part => ({part}))];
+  if (!parts.length) return say('Every line is already recorded.');
   const d = sheet('');
   function step(i) {
     const {part, who, words} = parts[i] || {};
-    const prompt = cast ? C.castPrompt(b, chapter.source, voiceChoices(), starredIds()) : words ? C.wordPrompt(b, part) : who ? C.speakerPrompt(b, chapter.rows, part) : C.directPrompt(b, chapter.rows, part, tagSet());
+    const prompt = cast ? C.castPrompt(b, chapter.source, voiceChoices(), starredIds()) : retagging ? C.tagPrompt(b, chapter.rows, part, tagSet(), false) : words ? C.wordPrompt(b, part) : who ? C.speakerPrompt(b, chapter.rows, part) : C.directPrompt(b, chapter.rows, part, tagSet());
     const area = h('textarea', {rows: 6, placeholder: 'Paste the whole reply here'}), msg = h('p', {className: 'bad', role: 'alert'});
     const copy = btn('Copy the request', async () => {
       try { await navigator.clipboard.writeText(prompt); copy.textContent = 'Copied ✓'; }
@@ -456,7 +500,7 @@ function pasteSheet(kind) {
           } else {
             const got = C.readLines(area.value);
             if (!part.some(r => got.has(r.id))) throw Error('This reply is for different lines.');
-            const x = who ? C.applySpeakers(b, part, got) : C.applyDirection(part, got, tagSet());
+            const x = retagging ? C.applyTags(part, got, tagSet(), false) : who ? C.applySpeakers(b, part, got) : C.applyDirection(part, got, tagSet());
             const open = lines().filter(r => !r.role || !r.instructions).length;
             done = (open ? `${count(open, 'line')} still to direct.` : 'Script ready.') + notesText([...x.notes, ...lostTags(x.lost)]);
           }
@@ -480,7 +524,7 @@ const chapterMenu = () => menu(chapter.name, [
   isCast(chapter) && ['Direct the script again', 'Your words stay the same', () => menu('Direct the script again', [
     ['Only the performance', 'Keeps who says what. Replaces directions, pauses and tags.', () => autoDirect('performance')],
     ['Speakers and performance', 'Starts over, including lines you changed', () => autoDirect('both')]])],
-  isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', '', () => pasteSheet('cast')], ['Direct the script', '', () => pasteSheet('direct')]])],
+  isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', '', () => pasteSheet('cast')], ['Direct the script', '', () => pasteSheet('direct')], tagSet().size > 0 && ['Second pass on the tags', 'Adds tags, keeps the ones you have', () => pasteSheet('tags')]])],
   ['Pronunciation', 'How names, initials and odd words are said', editWords],
   ['Rename chapter', '', async () => { const t = await askText('Chapter name', chapter.name); if (t) { chapter.name = t; await saveBook(); draw(); } }],
   ['Settings', 'AI services, API keys and backups', openSettings],
@@ -630,11 +674,12 @@ function pickVoice(role) {
 // ---------- script ----------
 const show = text => text.split(/(\[[a-z ]+\])/).map((x, i) => i % 2 ? h('span', {className: 'cue'}, x.slice(1, -1)) : x);
 function scriptView() {
-  const all = lines(), ready = all.filter(r => r.role && r.instructions).length, done = ready === all.length, tricky = wordList().filter(x => x.rows.length).length;
+  const all = lines(), ready = all.filter(r => r.role && r.instructions).length, done = ready === all.length, tricky = wordList().filter(x => x.rows.length).length, tagged = all.reduce((n, r) => n + C.tagCount(r), 0);
   let last;
   return {action: done ? recordAction() : [ready ? 'Continue directing' : 'Direct with AI', () => autoDirect(), 'spark'], body: [
     h('div', {className: 'head'}, h('h1', {}, 'The script'), h('p', {className: 'soft'}, done ? 'Tap any line to change who says it and how.' : `${ready} of ${count(all.length, 'line')} ready.`),
-      btn(tricky ? `Pronunciation · ${count(tricky, 'word')}` : 'Check pronunciation', editWords, 'quiet')),
+      h('div', {className: 'tools'}, btn(tricky ? `Pronunciation · ${count(tricky, 'word')}` : 'Check pronunciation', editWords, 'chip'),
+        done && tagSet().size > 0 && btn(tagged ? `Tags · ${tagged}` : 'Add tags', tagSheet, 'chip'))),
     h('div', {className: 'page'}, chapter.rows.map(r => {
       if (r.break) { last = null; return h('p', {className: 'break'}, '•••'); }
       const state = r.error ? ['Problem', 'bad'] : recorded(r) ? ['', 'check'] : !r.role || !r.instructions ? ['To direct', ''] : null, again = last === r.role && !state;

@@ -106,7 +106,7 @@ function looseObject(s) {
   const value = new RegExp(`"(${KEYS})"\\s*:\\s*(?:"([\\s\\S]*?)"\\s*(?=,\\s*"(?:${KEYS})"\\s*:|,?\\s*\\})|(-?\\d+(?:\\.\\d+)?)(?=\\s*[,}]))`, 'g');
   for (const [, k, text, number] of s.matchAll(value)) out[k] ??= text != null ? text.replace(/\\n|\n/g, ' ').replace(/\\"/g, '"') : Number(number);
   const tags = [...s.matchAll(/"tag"\s*:\s*"([^"]*)"\s*,\s*"before"\s*:\s*"(.*?)"\s*\}/g)].map(m => ({tag: m[1], before: m[2]}));
-  if (tags.length) out.tags = tags;
+  if (tags.length || /"tags"\s*:\s*\[\s*\]/.test(s)) out.tags = tags;
   return out;
 }
 // Every usable entry in a reply. One broken or cut-off entry never costs the others.
@@ -271,8 +271,9 @@ ${after}`;
 
 const wordList = s => [...s.matchAll(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu)].map(m => ({at: m.index, end: m.index + m[0].length, is: m[0].toLowerCase().replace(/’/g, "'")}));
 // Puts tags into the original words. Returns the tagged text and how many tags had no place to go.
-export function placeTags(source, wanted, tags) {
-  const base = unquote(source), words = wordList(base), spots = [];
+// `kept` holds tags that stay, as [position, tag]. A new tag never lands on top of one.
+export function placeTags(source, wanted, tags, kept = null) {
+  const base = kept ? source : unquote(source), words = wordList(base), spots = [];
   let lost = 0, next = 0;
   for (const x of wanted) {
     const tag = '[' + String(x?.tag ?? x).toLowerCase().replace(/[[\]]/g, '').trim() + ']', before = String(x?.before ?? '').trim();
@@ -291,7 +292,7 @@ export function placeTags(source, wanted, tags) {
     spots.push([at, tag]);
   }
   let out = base;
-  const used = new Set(spots.map(s => s.join()));
+  const used = new Set([...kept || [], ...spots.filter(s => !kept?.some(k => k[0] === s[0]))].map(s => s.join()));
   const list = [...used].map(s => [parseInt(s), s.slice(s.indexOf(',') + 1)]).sort((a, b) => a[0] - b[0]).reverse();
   for (const [at, tag] of list) out = out.slice(0, at) + tag + out.slice(at);
   return {text: out, lost};
@@ -312,6 +313,54 @@ export function applyDirection(batch, got, tags) {
     const placed = placeTags(row.source, Array.isArray(x.tags) ? x.tags : typeof x.text === 'string' ? tagsIn(x.text) : [], tags);
     lost += placed.lost;
     if (placed.text !== unquote(row.source)) row.text = placed.text;
+  }
+  return {notes: [], missing, lost};
+}
+
+// Optional second look at the tags alone. The words and directions stay as they are.
+export const RETAG = 30;
+const spokenBase = r => r.text != null ? stripTags(r.text) : unquote(r.source);
+function tagSpots(text) {
+  let cut = 0;
+  return [...text.matchAll(TAG)].map(m => { const at = m.index - cut; cut += m[0].length; return [at, m[0]]; });
+}
+export const tagCount = r => r.text != null ? tagSpots(r.text).length : 0;
+
+export function tagPrompt(book, rows, batch, tags, fresh) {
+  const [before, after] = around(rows, batch, 6, 3), cast = new Set(batch.map(r => r.role));
+  return `You are the tagging editor of a full-cast audiobook. The words, speakers and directions are final. ${fresh ? 'Choose the audio tags for every line inside <lines> from scratch.' : 'The lines inside <lines> had a first round of tags. Find the moments it missed and add tags there. The tags already in a line stay, so do not repeat them.'}
+
+Characters:
+${book.roles.filter(r => cast.has(r.name)).map(r => `- ${r.name}: ${r.notes}`).join('\n')}
+
+Listen to the scene in your head, line by line:
+- Where would the actor audibly breathe, laugh, sigh, gasp, falter or swallow? Those sounds happen once, at the exact spot.
+- Where does the delivery turn in the middle of a line, such as from firm to shaking? A style tag lasts until the end of the line, so put it where the turn happens.
+- Is a whole line whispered, shouted or cried? Tag its start.
+- Tags must agree with the line's direction and with what has just happened. Build across a scene instead of repeating one tag.
+- Charged dialogue can take one or two tags in a line. Calm dialogue and narration mostly need none. Never put two tags in one spot.
+
+For each line give "tags", a list that may be empty. "tag" is one of the allowed tags. "before" copies the two to four words that come right after the tag, or is "END" for a sound after the last word.
+Allowed tags: ${[...tags].map(t => t.slice(1, -1)).join(', ')}
+
+Reply with one JSON object per line and nothing else. Include every id:
+{"id":"${batch[0].id}","tags":[{"tag":"sighs","before":"I know"}]}
+
+${DATA}
+${before}<lines>
+${batch.map(r => JSON.stringify({id: r.id, speaker: r.role, direction: r.instructions, line: fresh ? spokenBase(r) : r.text ?? unquote(r.source)})).join('\n')}
+</lines>
+${after}`;
+}
+export function applyTags(batch, got, tags, fresh) {
+  const missing = [];
+  let lost = 0;
+  for (const row of batch) {
+    const x = got.get(row.id);
+    if (!Array.isArray(x?.tags)) { missing.push(row); continue; }
+    const base = spokenBase(row), placed = placeTags(base, x.tags, tags, fresh || row.text == null ? [] : tagSpots(row.text));
+    lost += placed.lost;
+    if (placed.text !== unquote(row.source)) row.text = placed.text; else delete row.text;
   }
   return {notes: [], missing, lost};
 }
