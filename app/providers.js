@@ -42,16 +42,22 @@ class HttpError extends Error {
     Object.assign(this, {status, code, fatal: [401, 402, 403, 404].includes(status)});
   }
 }
+// A phone that sleeps or switches network drops requests. Those are worth trying again, other errors are not.
+let slept = 0;
+document.addEventListener('visibilitychange', () => { slept = Date.now(); });
+export const dropped = e => !!e.network || e instanceof TypeError || e.name === 'AbortError';
+
 async function request(url, {key, body, headers = {}, timeout = 60000}) {
-  const host = new URL(url).host;
+  const host = new URL(url).host, began = Date.now();
   let r;
   try {
     r = await fetch(url, {method: body ? 'POST' : 'GET', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(timeout),
       headers: {...(key && {Authorization: 'Bearer ' + key}), ...(body && {'Content-Type': 'application/json'}), ...headers},
       body: body && JSON.stringify(body)});
   } catch (e) {
-    throw Error(e.name === 'TimeoutError' ? `${host} took too long. Try again.`
-      : `Could not reach ${host}. Check your connection. If it works elsewhere, this provider may not allow browser apps.`);
+    const late = e.name === 'TimeoutError';
+    throw Object.assign(Error(late ? `${host} took too long. Try again.`
+      : `Could not reach ${host}. Check your connection. If it works elsewhere, this provider may not allow browser apps.`), {network: !late || slept > began});
   }
   if (!r.ok) {
     const x = await r.json().catch(() => ({}));

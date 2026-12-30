@@ -26,37 +26,136 @@ function say(text, bad = false) {
   $('message').textContent = text || '';
   if (text && !bad && !text.includes('Check:')) hideTimer = setTimeout(() => say(''), 5000);
 }
-function stage(title, note = '', part = null) {
+// Shows where the running job is. `done` of `total` counts lines, or whatever `unit` says.
+function stage(title, note = '', done = null, total = 0, unit = 'line') {
+  const job = working;
+  if (!job) return;
+  if (job.title !== title) {
+    Object.assign(job, {title, began: Date.now()});
+    if (!job.steps.includes(title)) job.steps.push(title);
+    $('steps').replaceChildren(...job.steps.length > 1 ? job.steps.map((s, i) => { const at = job.steps.indexOf(title); return h('li', {className: i < at ? 'done' : i === at ? 'current' : ''}, i < at ? icon('check') : h('i'), s); }) : []);
+  }
+  Object.assign(job, {note, done, total, unit});
+  tell(job);
+  live(job);
+}
+function tell(job) {
+  const {title, note, done, total, unit} = job, part = total ? done / total : null, spent = (Date.now() - job.began) / 1000, left = part && spent > 6 ? spent / part - spent : 0;
+  const eta = left > 90 ? `about ${Math.round(left / 60)} min left` : left > 5 ? 'about a minute left' : '';
+  const wait = job.asking ? Math.round((Date.now() - job.asking) / 1000) : 0;
   $('stage-title').textContent = title;
   $('stage-note').textContent = note;
-  if (part == null) $('bar').removeAttribute('value'); else $('bar').value = part;
+  for (const b of [$('bar'), $('job-bar')]) if (part == null) b.removeAttribute('value'); else b.value = part;
+  if (job.stopped) job.hint = 'Stopping. Finishing what is already under way.';
+  $('stage-count').textContent = job.hint || [total && `${Math.min(done, total)} of ${count(total, unit)}`, eta, wait > 4 && `${modelName(settings.writer.model)} has been thinking for ${wait} s`].filter(Boolean).join(' · ') || 'Getting started';
+  $('job-title').textContent = title;
+  $('job-note').textContent = job.hint || [job.chapter?.name, eta].filter(Boolean).join(' · ');
+  $('job-part').textContent = part == null ? '' : Math.floor(part * 100) + '%';
+  document.title = (part == null ? '' : Math.floor(part * 100) + '% · ') + title;
+  if (navigator.mediaSession && player.paused) {
+    const text = [title, part != null && Math.floor(part * 100) + '%'].filter(Boolean).join(' ');
+    if (job.shown !== text) { job.shown = text; navigator.mediaSession.metadata = new MediaMetadata({title: text, artist: job.chapter?.name || 'Audiobook Studio', artwork: [{src: 'icon-512.png', sizes: '512x512', type: 'image/png'}]}); }
+  }
 }
-// One job at a time, here and in other tabs. Keeps the screen on so the phone does not pause it.
-async function work(title, fn) {
-  if (working) return false;
-  const job = working = {stopped: false};
+// While you browse, the open screen follows the job. Never under a finger or during a scroll.
+let touched = 0, drawn = 0;
+for (const e of ['scroll', 'pointerdown', 'pointerup']) addEventListener(e, () => { touched = Date.now(); }, {passive: true});
+function live(job) {
+  const now = Date.now();
+  if (!job.small || route.view === 'new' || now - touched < 1500 || now - drawn < 1500 || !voice.paused || !player.paused || document.querySelector('dialog')) return;
+  drawn = now;
+  draw();
+}
+function shrink(job, small) {
+  job.small = small;
+  $('stage').hidden = small;
+  $('job').hidden = !small;
+  document.querySelectorAll('header,main,#dock').forEach(e => { e.inert = !small; });
+  if (small) draw();
+}
+// Phones pause a page once you leave it, unless it is playing sound. This tone is far too quiet and low to hear.
+const hum = new Audio();
+function startHum() {
+  if (!hum.src) {
+    const rate = 8000, n = rate * 10, b = new DataView(new ArrayBuffer(44 + n * 2)), word = (at, t) => [...t].forEach((c, i) => b.setUint8(at + i, c.charCodeAt(0)));
+    word(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); word(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+    b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); word(36, 'data'); b.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) b.setInt16(44 + i * 2, Math.round(40 * Math.sin(2 * Math.PI * 40 * i / rate)), true);
+    hum.src = URL.createObjectURL(new Blob([b], {type: 'audio/wav'}));
+    hum.loop = true;
+  }
+  hum.play().catch(() => {});
+}
+async function notify(title, body) {
+  if (!document.hidden || window.Notification?.permission !== 'granted') return;
+  const reg = await navigator.serviceWorker?.getRegistration();
+  reg?.showNotification(title, {body, tag: 'job', icon: 'icon-512.png'}).catch(() => {});
+}
+const watching = job => chapter === job.chapter && !job.small;
+// Things a running job relies on stay as they are until it is done.
+function locked(any = false) {
+  if (!working || !any && working.book !== book) return false;
+  say(`You can change this once “${working.chapter?.name || 'the current job'}” is finished.`);
+  return true;
+}
+// Waits for the connection to come back, or for a moment, whichever is first.
+const pause = ms => new Promise(ok => {
+  const go = () => { clearTimeout(t); removeEventListener('online', go); document.removeEventListener('visibilitychange', go); ok(); }, t = setTimeout(go, ms);
+  addEventListener('online', go); document.addEventListener('visibilitychange', go);
+});
+async function steady(fn, job = working) {
+  for (let tries = 1; ; tries++) {
+    try { const x = await fn(); if (job) job.hint = ''; return x; }
+    catch (e) {
+      const lost = P.dropped(e), busy = e.busy;
+      if (job?.stopped || !lost && !busy || tries > (busy || e.link ? 2 : 5)) { if (job) job.hint = ''; throw e; }
+      if (job) { job.hint = lost ? 'Connection lost. Trying again.' : 'The service is busy. Trying again.'; tell(job); }
+      await pause(busy ? tries * 4000 : Math.min(1000 * 2 ** (tries - 1), 10000));
+    }
+  }
+}
+// One job at a time, here and in other tabs. It belongs to the chapter it started on, whatever is on screen.
+async function work(title, fn, {steps = [title], resume = ''} = {}) {
+  if (working) { locked(true); return false; }
+  const job = working = {stopped: false, small: false, steps: steps.filter(Boolean), book, chapter};
   let lock, end = ['', false], fine = false;
+  // Sound from another app can silence the tone, so it starts again when you come back.
+  const awake = async () => { if (!document.hidden && hum.paused) hum.play().catch(() => {}); if (!document.hidden && (!lock || lock.released)) lock = await navigator.wakeLock?.request('screen').catch(() => null); };
   voice.pause(); player.pause(); say('');
+  startHum();
+  if (navigator.mediaSession) for (const x of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto']) navigator.mediaSession.setActionHandler(x, null);
   stage(title);
   $('stage-art').replaceChildren(book ? art(book) : '');
   $('stop').hidden = false;
-  $('stage').hidden = false;
-  document.querySelectorAll('header,main,#dock').forEach(e => { e.inert = true; });
+  $('tell').hidden = window.Notification?.permission !== 'default';
+  shrink(job, false);
+  const tick = setInterval(() => tell(job), 1000);
+  document.addEventListener('visibilitychange', awake);
   try {
     await navigator.locks.request('studio-work', {ifAvailable: true}, async held => {
       if (!held) throw Error('The app is already working in another tab.');
-      lock = await navigator.wakeLock?.request('screen').catch(() => null);
+      if (resume) await S.put('kv', 'unfinished', {resume, title, book: job.book.id, chapter: job.chapter.id});
+      await awake();
       end = [await fn(job) || '', false];
       fine = !job.stopped;
     });
   } catch (e) { end = [e.name === 'NotAllowedError' ? 'Unlock was cancelled.' : e.message, true]; }
+  clearInterval(tick);
+  document.removeEventListener('visibilitychange', awake);
+  if (resume) await S.del('kv', 'unfinished');
+  hum.pause();
   lock?.release().catch(() => {});
+  if (navigator.mediaSession) navigator.mediaSession.metadata = null;
+  if (!player.paused) showPlayer();
   working = null;
   document.querySelectorAll('header,main,#dock').forEach(e => { e.inert = false; });
-  draw();
-  $('stage').hidden = true;
-  say(...end);
-  return fine;
+  // A half-typed chapter keeps its cursor.
+  if (route.view !== 'new') draw(); else document.title = 'Audiobook Studio';
+  $('stage').hidden = $('job').hidden = true;
+  const away = job.chapter && !watching(job), name = job.chapter?.name;
+  notify(end[1] ? 'Something needs a look' : `${name || 'Your book'} is ready`, end[0] || 'Tap to open it.');
+  say(away ? `${name}: ${end[0] || 'finished.'}` : end[0], end[1]);
+  return fine && job;
 }
 
 // ---------- shared helpers ----------
@@ -144,7 +243,7 @@ const openBook = b => { b.opened = Date.now(); S.put('books', b.id, b); return n
 const openChapter = (c, replace) => nav({view: 'chapter', book: book.id, chapter: c.id, tab: recordedCount(c) ? 'listen' : 'cast'}, replace);
 const go = tab => nav({...route, tab}, true);
 addEventListener('popstate', e => {
-  if (working) return history.pushState(route, '');
+  if (working && !working.small) { history.pushState(route, ''); return shrink(working, true); }
   open(e.state || {view: 'library', depth: 0});
 });
 $('back').onclick = () => {
@@ -155,6 +254,7 @@ $('back').onclick = () => {
 // ---------- library ----------
 const recordedCount = c => C.speeches(c.rows).filter(r => r.role && have.has(P.takeKey(settings.voice, books.find(b => b.chapters.includes(c)), r))).length;
 function chapterState(c) {
+  if (working?.chapter === c) return [`${working.title}${working.total ? ` · ${Math.floor(100 * working.done / working.total)}%` : ''}`, 'half'];
   const n = recordedCount(c), all = C.speeches(c.rows).length;
   if (!isCast(c)) return ['Not prepared yet', ''];
   if (all && n === all) return ['Ready to listen', 'full'];
@@ -181,7 +281,7 @@ function bookView() {
     h('div', {className: 'book'}, c, h('h1', {}, book.title), book.roles.length > 1 && faces()),
     book.chapters.length ? h('div', {className: 'group'}, book.chapters.map(c => {
       const [text, dot] = chapterState(c);
-      return listRow(h('span', {className: 'dot ' + dot}), c.name, `${text} · ${length(c.source)}`, () => openChapter(c));
+      return listRow(h('span', {className: 'dot ' + dot}), c.name, working?.chapter === c ? text : `${text} · ${length(c.source)}`, () => openChapter(c));
     })) : h('p', {className: 'soft'}, 'No chapters yet.')]};
 }
 const faces = () => h('div', {className: 'faces'}, book.roles.slice(0, 7).map(r => face(r.name, true)));
@@ -196,6 +296,7 @@ const bookMenu = () => menu(book.title, [
   ['Save a backup', 'Text, cast and script of all your books', backup],
   ['Settings', 'AI services, API keys and backups', openSettings],
   ['Delete book', '', async () => {
+    if (locked()) return;
     if (!await ask(`Delete “${book.title}”?`, 'Delete book', 'Its chapters, script and recordings will be gone for good.', null, 'main')) return;
     for (const c of book.chapters) await dropAudio(book, c);
     await S.del('books', book.id);
@@ -213,6 +314,7 @@ async function dropAudio(b, c) {
 }
 const backup = () => saveFile(new Blob([JSON.stringify({app: 'audiobook-studio', books, stars: settings.stars || []})], {type: 'application/json'}), 'Audiobook backup.json');
 async function restore(f) {
+  if (locked(true)) return;
   let x;
   try { x = JSON.parse(await f.text()); } catch { x = {}; }
   if (x.app !== 'audiobook-studio' || !Array.isArray(x.books)) return say('That is not a backup from this app.', true);
@@ -275,14 +377,15 @@ function newView() {
 }
 
 // ---------- writer AI, directly or through any chat app ----------
-async function askWriter(prompt) {
+// The wand passes no job, so it never mixes with one running in another book.
+async function askWriter(prompt, job = working) {
   const w = settings.writer;
   const key = await needKey(w.base);
+  if (job) job.asking = Date.now();
   // Busy services usually recover within seconds, so a long chapter should not stop for one.
-  for (const wait of [3, 10, 0]) {
-    try { return await P.chat(w, key, prompt); }
-    catch (e) { if (!wait || e.status !== 429 && !(e.status >= 500)) throw e; await new Promise(r => setTimeout(r, wait * 1000)); }
-  }
+  try {
+    return await steady(() => P.chat(w, key, prompt).catch(e => { throw Object.assign(e, {busy: e.status === 429 || e.status >= 500}); }), job);
+  } finally { if (job) job.asking = 0; }
 }
 const voiceChoices = () => demoList().length ? demoList() : settings.voice.voices || [];
 // Stars follow a voice between services that share it. Other voices are remembered with their model.
@@ -311,8 +414,8 @@ function useCast(b, c, reply) {
     : b.roles.length > 1 ? 'No new characters in this chapter.' : 'No speaking characters found, so the Narrator reads it all.')
     + (silent ? ` ${silent} still need${silent > 1 ? '' : 's'} a voice.` : '') + notesText(notes);
 }
-async function castNow() {
-  const b = book, c = chapter, parts = C.sections(c.source), all = {roles: [], pronunciation: {}};
+async function castNow(job) {
+  const {book: b, chapter: c} = job, parts = C.sections(c.source), all = {roles: [], pronunciation: {}};
   for (const [i, part] of parts.entries()) {
     stage('Finding your characters', parts.length > 1 ? `Reading part ${i + 1} of ${parts.length}` : `Reading ${c.name}`);
     // Later parts see who was found so far, so nobody is cast twice.
@@ -334,11 +437,11 @@ async function castNow() {
 const lostTags = n => n ? [`${count(n, 'tag')} did not fit and ${n > 1 ? 'were' : 'was'} left out`] : [];
 // Works through lines in small parts. Lines missing from a reply are asked for again, in smaller parts.
 async function eachPart(job, title, rows, size, prompt, apply) {
-  const b = book, notes = [], queue = C.batches(rows, size).map(part => ({part, tries: 1}));
+  const b = job.book, notes = [], queue = C.batches(rows, size).map(part => ({part, tries: 1}));
   let done = 0, fails = 0, lost = 0;
   while (queue.length && !job.stopped) {
     const {part, tries} = queue.shift();
-    stage(title, part.find(C.isSpeech)?.source || part[0].source, done / rows.length);
+    stage(title, part.find(C.isSpeech)?.source || part[0].source, done, rows.length);
     let missing = part, error = null;
     try {
       const got = apply(part, C.readLines(await askWriter(prompt(part))));
@@ -358,23 +461,23 @@ async function eachPart(job, title, rows, size, prompt, apply) {
   return [...notes, ...lostTags(lost)];
 }
 const findSpeakers = (job, all) => {
-  const b = book, rows = chapter.rows;
-  return eachPart(job, 'Working out who says what', lines().filter(r => all || C.needsSpeaker(r)), C.SPEAKERS,
+  const b = job.book, rows = job.chapter.rows;
+  return eachPart(job, 'Working out who says what', C.speeches(rows).filter(r => all || C.needsSpeaker(r)), C.SPEAKERS,
     part => C.speakerPrompt(b, rows, part), (part, got) => C.applySpeakers(b, part, got));
 };
 const perform = (job, all) => {
-  const b = book, rows = chapter.rows;
-  return eachPart(job, 'Directing the performance', lines().filter(r => r.role && (all || C.needsDirection(r))), C.DIRECTIONS,
+  const b = job.book, rows = job.chapter.rows;
+  return eachPart(job, 'Directing the performance', C.speeches(rows).filter(r => r.role && (all || C.needsDirection(r))), C.DIRECTIONS,
     part => C.directPrompt(b, rows, part, tagSet()), (part, got) => C.applyDirection(part, got, tagSet()));
 };
 // Respells what a voice would misread. Words already heard in a recording are left for you to change.
-const usedInRecording = b => (word, row) => row ? recorded(row) : b.chapters.some(c => C.speeches(c.rows).some(r => C.hasWord(r, word) && recorded(r)));
+const usedInRecording = b => (word, row) => row ? recordedIn(b, row) : b.chapters.some(c => C.speeches(c.rows).some(r => C.hasWord(r, word) && recordedIn(b, r)));
 const wordNotes = held => held.length ? [`${[...new Set(held)].slice(0, 4).join(', ')} left as is, already recorded. Change ${held.length > 1 ? 'them' : 'it'} in Pronunciation`] : [];
 async function findWords(job) {
-  const b = book, c = chapter, parts = C.batches(c.rows, C.WORDS), added = [], held = [];
+  const {book: b, chapter: c} = job, parts = C.batches(c.rows, C.WORDS), rows = C.speeches(c.rows).length, added = [], held = [];
   for (const [i, part] of parts.entries()) {
     if (job.stopped) return {added, held};
-    stage('Checking tricky words', 'Names, initials, numbers and odd spellings', i / parts.length);
+    stage('Checking tricky words', 'Names, initials, numbers and odd spellings', i * C.WORDS, rows);
     for (let tries = 1; ; tries++) {
       try {
         const got = C.applyWords(b, part, C.readWords(await askWriter(C.wordPrompt(b, part))), usedInRecording(b));
@@ -389,13 +492,14 @@ async function findWords(job) {
   return {added, held};
 }
 const autoWords = async () => {
-  if (await work('Checking tricky words', async job => {
+  const ran = await work('Checking tricky words', async job => {
     const {added, held} = await findWords(job);
     return (job.stopped ? 'Stopped. ' : '') + (added.length ? `Found ${count(added.length, 'tricky word')}.` : 'No new tricky words.') + notesText(wordNotes(held));
-  })) editWords();
+  });
+  if (ran && watching(ran)) editWords();
 };
 async function directNow(job, redo = '') {
-  const c = chapter, notes = [];
+  const c = job.chapter, notes = [];
   if (!redo && !c.words) {
     // A problem here should not hold up the rest of the script.
     try {
@@ -409,7 +513,7 @@ async function directNow(job, redo = '') {
   if (!job.stopped) notes.push(...await perform(job, !!redo));
   const left = C.speeches(c.rows).filter(r => !r.role || !r.instructions).length;
   if (settings.retag && tagSet().size && !left && !job.stopped) {
-    const more = await retag(job, C.speeches(c.rows).filter(r => !recorded(r)), false);
+    const more = await retag(job, C.speeches(c.rows).filter(r => !recordedIn(job.book, r)), false);
     notes.push(...more.notes);
   }
   if (left && !job.stopped) notes.push(`${count(left, 'line')} still to direct, tap Continue directing`);
@@ -417,7 +521,7 @@ async function directNow(job, redo = '') {
 }
 // The optional tagging pass. What it changed is remembered, so it can be undone.
 async function retag(job, rows, fresh) {
-  const b = book, c = chapter, was = new Map(rows.map(r => [r, r.text])), total = () => rows.reduce((n, r) => n + C.tagCount(r), 0), start = total();
+  const {book: b, chapter: c} = job, was = new Map(rows.map(r => [r, r.text])), total = () => rows.reduce((n, r) => n + C.tagCount(r), 0), start = total();
   let notes;
   try {
     notes = await eachPart(job, 'Second pass on the tags', rows, C.RETAG, part => C.tagPrompt(b, c.rows, part, tagSet(), fresh), (part, got) => C.applyTags(part, got, tagSet(), fresh));
@@ -429,6 +533,7 @@ async function retag(job, rows, fresh) {
   return {notes, added: total() - start, lines: rows.filter(r => r.text !== was.get(r)).length};
 }
 function tagSheet() {
+  if (locked()) return;
   const all = lines(), n = all.reduce((x, r) => x + C.tagCount(r), 0), done = all.filter(recorded).length;
   const include = h('input', {type: 'checkbox'}), always = h('input', {type: 'checkbox', checked: !!settings.retag, onchange: async () => { settings.retag = always.checked; await S.put('kv', 'settings', settings); }});
   const line = (input, title, small) => h('label', {className: 'item switch'}, input, h('span', {className: 'grow'}, title, h('small', {}, small)));
@@ -455,22 +560,27 @@ function tagSheet() {
       line(always, 'Always do a second pass', 'Adds it to Prepare with AI and Direct the script')));
 }
 // One tap from text to a cast and a directed script.
+const STEPS = ['Checking tricky words', 'Working out who says what', 'Directing the performance'], secondPass = () => settings.retag && tagSet().size > 0 && 'Second pass on the tags';
 const prepare = () => work('Finding your characters', async job => {
-  const found = await castNow();
-  await go('cast');
+  const found = await castNow(job);
+  if (chapter === job.chapter) await go('cast');
   if (job.stopped) return 'Stopped. Your cast is saved.';
   const notes = await directNow(job);
   return job.stopped ? 'Stopped. Finished parts are saved.' : found + notesText(notes).replace('Check:', found.includes('Check:') ? 'Also:' : 'Check:');
-});
+}, {steps: ['Finding your characters', ...STEPS, secondPass()], resume: 'prepare'});
 const autoCast = () => work('Finding your characters', castNow);
-const autoDirect = redo => work('Directing the performance', async job => {
-  if (!isCast(chapter)) await castNow();
-  const notes = await directNow(job, redo);
-  return job.stopped ? 'Stopped. Finished parts are saved.' : 'Script ready.' + notesText(notes);
-});
+const autoDirect = redo => {
+  const uncast = !isCast(chapter);
+  return work(uncast ? 'Finding your characters' : redo === 'performance' ? STEPS[2] : redo || chapter.words ? STEPS[1] : STEPS[0], async job => {
+    if (uncast) await castNow(job);
+    const notes = await directNow(job, redo);
+    return job.stopped ? 'Stopped. Finished parts are saved.' : 'Script ready.' + notesText(notes);
+  }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], STEPS[2], secondPass()], resume: redo ? '' : 'direct'});
+};
 const tagSet = () => P.usesTags(settings.voice) ? tags : new Set();
 
 function pasteSheet(kind) {
+  if (locked()) return;
   const cast = kind === 'cast', retagging = kind === 'tags', b = book, all = lines();
   // Only what is still to do, or everything when the script is already finished.
   const left = test => { const x = all.filter(test); return x.length || all.some(r => C.needsSpeaker(r) || C.needsDirection(r)) ? x : all; };
@@ -517,7 +627,8 @@ function pasteSheet(kind) {
 
 // ---------- a chapter ----------
 const lines = () => C.speeches(chapter.rows);
-const recorded = r => !!r.role && have.has(P.takeKey(settings.voice, book, r));
+const recordedIn = (b, r) => !!r.role && have.has(P.takeKey(settings.voice, b, r));
+const recorded = r => recordedIn(book, r);
 const chapterMenu = () => menu(chapter.name, [
   ['Read the original text', count(wordsIn(chapter.source), 'word'), () => sheet(chapter.name, h('div', {className: 'full'}, chapter.source))],
   isCast(chapter) && ['Look for characters again', 'Keeps the cast you have', autoCast],
@@ -529,6 +640,7 @@ const chapterMenu = () => menu(chapter.name, [
   ['Rename chapter', '', async () => { const t = await askText('Chapter name', chapter.name); if (t) { chapter.name = t; await saveBook(); draw(); } }],
   ['Settings', 'AI services, API keys and backups', openSettings],
   ['Delete chapter', '', async () => {
+    if (locked()) return;
     if (!await ask(`Delete “${chapter.name}”?`, 'Delete chapter', 'Its script and recordings will be gone for good.')) return;
     await dropAudio(book, chapter);
     book.chapters = book.chapters.filter(c => c !== chapter);
@@ -572,6 +684,7 @@ function wordList() {
   return [...wide, ...here.flatMap(row => Object.entries(row.say || {}).map(([word, say]) => ({word, say, why: row.why?.[word], row, rows: [row], all: [row]})))];
 }
 function editWords() {
+  if (locked()) return;
   const d = sheet('Pronunciation'), inChapter = route.view === 'chapter';
   function fill() {
     const list = wordList();
@@ -612,6 +725,7 @@ function editWord(x, done) {
   }
 }
 function editRole(r) {
+  if (locked()) return;
   const name = h('input', {value: r?.name || '', autocomplete: 'off'}), notes = h('textarea', {rows: 4, value: r?.notes || ''}), msg = h('p', {className: 'bad', role: 'alert'});
   const d = sheet(r ? 'Edit character' : 'Add a character', field('Name', name), field('How they sound', notes), msg,
     btn('Save', async () => {
@@ -631,6 +745,7 @@ function editRole(r) {
     }, 'quiet wide bad'));
 }
 function pickVoice(role) {
+  if (locked()) return;
   const ids = settings.voice.voices || [];
   const known = demoList(), named = new Set(known.map(d => d.id)), items = [...known, ...ids.filter(id => !named.has(id)).map(id => ({id, name: id}))];
   // The voice in use comes first, then starred ones.
@@ -690,6 +805,7 @@ function scriptView() {
     }))]};
 }
 async function openLine(r) {
+  if (locked()) return;
   const key = r.role && P.takeKey(settings.voice, book, r), blob = key && await S.get('audio', key);
   const all = lines(), at = all.indexOf(r), said = C.wordsIn(r, book.pronunciation);
   let who = r.role;
@@ -714,6 +830,23 @@ async function openLine(r) {
     r.gain_db = +db.value;
     if (JSON.stringify(r) !== before) { delete r.error; await saveBook(); draw(); }
   };
+  const magicNote = h('p', {className: 'soft', role: 'status', hidden: true});
+  const wand = iconBtn('wand', 'Improve this direction', async () => {
+    const was = how.value;
+    wand.disabled = how.readOnly = true;
+    wand.classList.add('busy');
+    magicNote.hidden = false;
+    magicNote.textContent = was.trim() ? 'Improving your direction' : 'Writing a direction';
+    try {
+      const got = C.readLines(await askWriter(C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), was.trim()), null)).values().next().value;
+      const better = C.stripTags(String(got.instructions || '')).trim().slice(0, 1000);
+      if (!better) throw Error('No direction came back. Try again.');
+      how.value = better;
+      magicNote.replaceChildren('Improved. ', btn('Undo', () => { how.value = was; magicNote.hidden = true; }, 'quiet'));
+    } catch (e) { magicNote.textContent = e.message; }
+    wand.classList.remove('busy');
+    wand.disabled = how.readOnly = false;
+  }, 'icon wand');
   const url = blob && URL.createObjectURL(blob);
   const d = sheet(`Line ${at + 1} of ${all.length}`,
     r.error && h('p', {className: 'bad'}, r.error),
@@ -722,7 +855,7 @@ async function openLine(r) {
         try { const buf = await f.arrayBuffer(); await A.decode(buf.slice(0)); await keep(r, key, buf); await saveBook(); d.shut(); draw(); }
         catch (x) { d.shut(); say(x.message, true); }
       })),
-    people, field('Words', words), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), field('How to say it', how),
+    people, field('Words', words), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), h('div', {className: 'magic'}, field('How to say it', how), wand), magicNote,
     h('details', {}, h('summary', {}, 'Pause and volume'), gapField, dbField),
     h('div', {className: 'row'}, blob && btn('Play', e => hear(url, e.currentTarget), 'even', 'play'),
       btn(blob ? 'Record again' : 'Record this line', async () => {
@@ -732,7 +865,8 @@ async function openLine(r) {
         const dead = ['failed', 'expired', 'cancelled', 'canceled'].includes(job?.state) || job?.pending && Date.now() - job.at > 23 * 3600e3;
         if (have.has(now) || dead) { r.version++; await saveBook(); }
         d.shut();
-        if (await record([r]) && recorded(r)) openLine(r);
+        const ran = await record([r]);
+        if (ran && watching(ran) && recorded(r)) openLine(r);
       }, blob ? 'even' : 'main')),
     h('div', {className: 'row'}, btn('Previous', async () => { d.shut(); openLine(all[at - 1]); }, 'quiet even'), btn('Next', async () => { d.shut(); openLine(all[at + 1]); }, 'quiet even')));
   const [prev, next] = [...d.querySelectorAll('.quiet.even')];
@@ -751,9 +885,9 @@ async function each(list, n, fn) {
   await Promise.all(Array.from({length: n}, async () => { while (queue.length) await fn(queue.shift()); }));
 }
 // `after` runs on the same working screen, so recording flows straight into the finished chapter.
-const record = (rows, after) => work('Getting the price', async job => {
+const record = (rows, after, sample) => work('Getting the price', async job => {
   const stopWith = text => { job.stopped = true; return text; };
-  const v = settings.voice, b = book, bad = C.problems(b, rows);
+  const v = settings.voice, b = job.book, bad = C.problems(b, rows);
   if (bad.length) throw Error('Before recording: ' + bad.slice(0, 4).join('; ').replace(/\bt0*(\d+)/g, 'line $1') + (bad.length > 4 ? '…' : '') + '.');
   const key = await needKey(v.base);
   const todo = [], seen = new Set();
@@ -761,29 +895,31 @@ const record = (rows, after) => work('Getting the price', async job => {
     const k = P.takeKey(v, b, r);
     if (!have.has(k) && !seen.has(k)) { seen.add(k); todo.push({r, k, req: P.takeRequest(v, b, r), job: await S.get('jobs', k) || {}}); }
   }
-  if (!todo.length) return after ? await after() : 'These lines are already recorded.';
+  if (!todo.length) return after ? await after(job) : 'These lines are already recorded.';
   const store = t => j => S.put('jobs', t.k, j);
   if (v.type === 'spicy') {
     let n = 0;
     await each(todo, 3, async t => {
       if (job.stopped) return;
-      t.max = await P.quote(v, key, t.req, t.job, store(t));
-      stage('Getting the price', `${++n} of ${count(todo.length, 'line')}`, n / todo.length);
+      t.max = await steady(() => P.quote(v, key, t.req, t.job, store(t)));
+      stage('Getting the price', 'Nothing is bought until you say so.', ++n, todo.length);
     });
     if (job.stopped) return stopWith('Stopped. Nothing was bought.');
+    notify('Ready to record', 'The price is in. Tap to check it.');
     const total = todo.reduce((s, t) => s + t.max, 0);
-    if (total && !await ask(todo.length > 1 ? 'Ready to record?' : 'Record this line?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `The most ${serviceName(v.base)} will charge for ${count(todo.length, 'line')}. Keep the app open while it records.`)])) return stopWith('Nothing was bought.');
+    if (total && !await ask(todo.length > 1 ? 'Ready to record?' : 'Record this line?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `The most ${serviceName(v.base)} will charge for ${count(todo.length, 'line')}. It keeps going while you do other things.`)])) return stopWith('Nothing was bought.');
   } else if (v.rate) {
     const total = todo.reduce((s, t) => s + P.estimate(v, t.req), 0);
-    if (!await ask('Ready to record?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `About what ${count(todo.length, 'line')} cost at ${serviceName(v.base)}’s listed price. Keep the app open while it records.`)])) return stopWith('Nothing was bought.');
-  } else if (!await ask(`Record ${count(todo.length, 'line')}?`, 'Record', `${serviceName(v.base)} bills you at its own rates and gives no price here. Keep the app open while it records.`)) return stopWith('Nothing was bought.');
+    if (!await ask('Ready to record?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `About what ${count(todo.length, 'line')} cost at ${serviceName(v.base)}’s listed price. It keeps going while you do other things.`)])) return stopWith('Nothing was bought.');
+  } else if (!await ask(`Record ${count(todo.length, 'line')}?`, 'Record', `${serviceName(v.base)} bills you at its own rates and gives no price here. It keeps going while you do other things.`)) return stopWith('Nothing was bought.');
   let done = 0, failed = 0, fatal = null;
-  const title = () => todo.length > 1 ? `Recording ${Math.min(done + failed + 1, todo.length)} of ${todo.length}` : 'Recording';
-  stage(title(), todo[0].r.source, 0);
+  stage('Recording', `${todo[0].r.role}: ${todo[0].r.source}`, 0, todo.length);
   await each(todo, 3, async t => {
     if (job.stopped || fatal) return;
     try {
-      const buf = await P.render(v, key, t.req, t.job, store(t), t.max);
+      const get = () => P.render(v, key, t.req, t.job, store(t), t.max);
+      // SpicyAPI picks a dropped line up again without a second charge. Others would bill it twice.
+      const buf = await (v.type === 'spicy' ? steady(get) : get());
       await A.decode(buf.slice(0));
       await keep(t.r, t.k, buf);
       done++;
@@ -793,38 +929,44 @@ const record = (rows, after) => work('Getting the price', async job => {
       if (e.link) t.r.link = e.link;
       if (e.fatal) fatal = e;
     }
-    if (!job.stopped) stage(title(), `${t.r.role}: ${t.r.source}`, (done + failed) / todo.length);
+    if (!job.stopped) stage('Recording', `${t.r.role}: ${t.r.source}`, done + failed, todo.length);
   });
   await S.put('books', b.id, b);
   if (fatal) throw fatal;
   if (job.stopped) return `Stopped with ${done} recorded. Tap record to continue.`;
   if (failed) throw Error(`${done} recorded, ${failed} had a problem. Tap record to try again, or open the marked lines in Script.`);
-  return after ? await after() : '';
-});
+  return after ? await after(job) : '';
+}, {steps: ['Getting the price', 'Recording', after && 'Putting it together'], resume: after && !sample ? 'record' : ''});
 
 // ---------- the finished chapter ----------
 // A mix is out of date once any take, pause or volume in it changes.
-const mixOf = rows => rows.map(r => [P.takeKey(settings.voice, book, r), r.gap_ms, r.gain_db].join()).reduce((n, t) => { for (let i = 0; i < t.length; i++) n = Math.imul(n ^ t.charCodeAt(i), 16777619); return n >>> 0; }, 2166136261) + ' ' + rows.length;
+const mixOf = (rows, b = book) => rows.map(r => [P.takeKey(settings.voice, b, r), r.gap_ms, r.gain_db].join()).reduce((n, t) => { for (let i = 0; i < t.length; i++) n = Math.imul(n ^ t.charCodeAt(i), 16777619); return n >>> 0; }, 2166136261) + ' ' + rows.length;
 const sampleOf = () => lines().slice(0, 8);
-function mixTakes(rows, title, wantWav) {
+function mixTakes({book: b, chapter: c}, rows, title, wantWav) {
   const v = settings.voice, takes = [];
-  for (const [i, r] of chapter.rows.entries()) {
+  for (const [i, r] of c.rows.entries()) {
     if (r.break || !rows.includes(r)) continue;
-    const next = chapter.rows[i + 1], k = P.takeKey(v, book, r);
+    const next = c.rows[i + 1], k = P.takeKey(v, b, r);
     takes.push({id: r.id, load: () => S.get('audio', k), gap: next?.break ? next.gap_ms : r.gap_ms,
       db: (r.gain_db || 0) - (/\[whispering\]/.test(r.text || '') ? 2.2 : 0)});
   }
-  stage(title, chapter.name, 0);
-  return A.mix(takes, n => stage(title, chapter.name, n / takes.length), wantWav);
+  stage(title, c.name, 0, takes.length);
+  return A.mix(takes, n => stage(title, c.name, n, takes.length), wantWav);
 }
-async function buildMix(rows) {
-  const c = chapter, sig = mixOf(rows), {mp3, seconds, cues} = await mixTakes(rows, 'Putting it together');
-  mixed = {id: c.id, sig, sample: rows.length < lines().length, mp3, seconds, cues};
-  await S.put('audio', 'mix ' + c.id, mixed);
+async function buildMix(job, rows) {
+  const {book: b, chapter: c} = job, sig = mixOf(rows, b), {mp3, seconds, cues} = await mixTakes(job, rows, 'Putting it together');
+  const mix = {id: c.id, sig, sample: rows.length < C.speeches(c.rows).length, mp3, seconds, cues};
+  if (chapter === c) mixed = mix;
+  await S.put('audio', 'mix ' + c.id, mix);
 }
-const makeMix = async rows => { if (await work('Putting it together', () => buildMix(rows))) togglePlay(); };
+// Playback only starts by itself if you stayed to wait for it.
+const playIfWaiting = job => { if (job && watching(job) && !document.hidden) togglePlay(); };
+const makeMix = async rows => playIfWaiting(await work('Putting it together', async job => { await buildMix(job, rows); if (!watching(job)) return 'Ready to listen.'; }));
 async function recordAndMix(rows) {
-  if (await record(rows, async () => { await buildMix(rows); await go('listen'); })) togglePlay();
+  playIfWaiting(await record(rows, async job => {
+    await buildMix(job, rows);
+    if (watching(job)) await go('listen'); else return 'Ready to listen.';
+  }, rows.length < lines().length));
 }
 function recordAction() {
   const all = lines(), n = all.filter(recorded).length, sample = sampleOf();
@@ -843,10 +985,12 @@ let playing = null, onTick = () => {}, speed = 1;
 function loadPlayer() {
   if (playing?.mix === mixed) return;
   if (playing) URL.revokeObjectURL(playing.url);
-  playing = {mix: mixed, url: URL.createObjectURL(mixed.mp3)};
+  playing = {mix: mixed, url: URL.createObjectURL(mixed.mp3), title: chapter.name, by: book.title};
   player.src = playing.url;
-  if (navigator.mediaSession) {
-    navigator.mediaSession.metadata = new MediaMetadata({title: chapter.name, artist: book.title, artwork: [{src: 'icon-512.png', sizes: '512x512', type: 'image/png'}]});
+}
+function showPlayer() {
+  if (navigator.mediaSession && playing) {
+    navigator.mediaSession.metadata = new MediaMetadata({title: playing.title, artist: playing.by, artwork: [{src: 'icon-512.png', sizes: '512x512', type: 'image/png'}]});
     for (const [name, fn] of [['play', () => player.play()], ['pause', () => player.pause()], ['seekbackward', () => skip(-15)], ['seekforward', () => skip(15)], ['seekto', e => seek(e.seekTime)]]) navigator.mediaSession.setActionHandler(name, fn);
   }
 }
@@ -860,6 +1004,7 @@ function togglePlay() {
   if (player.paused) player.play().catch(() => {}); else player.pause();
 }
 for (const e of ['timeupdate', 'play', 'pause', 'ended']) player.addEventListener(e, () => onTick());
+player.addEventListener('play', showPlayer);
 
 function playerView(mix) {
   loadPlayer();
@@ -913,7 +1058,7 @@ function exportMenu() {
     ['Save MP3', 'Best for listening', () => saveFile(mixed.mp3, name + '.mp3')],
     ['Save WAV', 'Full quality, for editing. Much larger.', async () => {
       const rows = mixed.sample ? sampleOf() : lines();
-      work('Making the WAV', async () => { saveFile((await mixTakes(rows, 'Making the WAV', true)).wav, name + '.wav'); });
+      work('Making the WAV', async job => { saveFile((await mixTakes(job, rows, 'Making the WAV', true)).wav, name + '.wav'); });
     }]]);
 }
 function listenView() {
@@ -954,7 +1099,7 @@ async function openSettings() {
         hosts.map(b => keyRow(b, guard(msg, async () => { const had = keyFor(b); if (!await askKey(b)) return; fill(); if (!had) offerService(b, fill); }))),
         canLock && h('label', {className: 'item switch'}, lock, h('span', {className: 'grow'}, 'Ask for my fingerprint', h('small', {}, 'Or your screen lock, before keys are used')))),
       h('p', {className: 'soft'}, 'Keys are encrypted on this phone and never included in backups.'),
-      Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); fill(); } }, 'quiet wide bad'),
+      Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (!locked(true) && await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); fill(); } }, 'quiet wide bad'),
       h('h2', {}, 'Your books'), h('p', {className: 'soft'}, 'Books are kept on this phone only. Save a backup now and then.'),
       h('div', {className: 'row'}, btn('Save backup', backup, 'even'), filePick('Restore', '.json,application/json', f => { d.shut(); restore(f); })));
   }
@@ -975,6 +1120,7 @@ function offerService(base, done) {
     ['Only for voices', modelName(P.SUGGESTED.voice[type]), use('voice')], ['Not now', 'The key stays saved', () => {}]]);
 }
 async function useService(kind, cfg) {
+  if (working) throw Error('Wait for the current job to finish before switching.');
   const voice = kind === 'voice';
   if (voice && ['spicy', 'nano'].includes(cfg.type)) Object.assign(cfg, await P.describe(cfg, await needKey(cfg.base)));
   else {
@@ -1042,7 +1188,7 @@ function draw() {
   document.body.dataset.view = v.view || route.view;
   document.querySelector('meta[name=theme-color]').content = v.view === 'welcome' ? '#2b2350' : dark ? '#15131c' : '#ffffff';
   $('title').textContent = v.title || '';
-  document.title = book ? `${book.title} · Audiobook Studio` : 'Audiobook Studio';
+  if (!working) document.title = book ? `${book.title} · Audiobook Studio` : 'Audiobook Studio';
   $('more').replaceChildren(icon(v.more ? 'more' : 'gear'));
   $('more').ariaLabel = v.more ? 'More' : 'Settings';
   $('more').onclick = v.more || openSettings;
@@ -1058,8 +1204,11 @@ function draw() {
 $('back').append(icon('back'));
 $('dismiss').append(icon('close'));
 for (const b of $('tabs').children) { b.prepend(icon(b.dataset.tab)); b.onclick = () => { if (b.dataset.tab !== route.tab) go(b.dataset.tab); }; }
-$('stop').onclick = () => { if (working) { working.stopped = true; $('stop').hidden = true; stage('Stopping', 'Finishing what is already under way'); } };
+$('stop').onclick = () => { if (working) { working.stopped = true; $('stop').hidden = true; tell(working); } };
 $('dismiss').onclick = () => say('');
+$('shrink').onclick = () => { if (working) shrink(working, true); };
+$('job').onclick = () => { if (working) shrink(working, false); };
+$('tell').onclick = async () => { await Notification.requestPermission(); $('tell').hidden = Notification.permission !== 'default'; };
 addEventListener('beforeunload', e => { if (working) e.preventDefault(); });
 
 try {
@@ -1074,4 +1223,12 @@ try {
   history.replaceState(to, '');
   await open(to);
   navigator.serviceWorker?.register('sw.js').catch(() => {});
+  // The phone closed the app in the middle of something.
+  const cut = await S.get('kv', 'unfinished'), b = cut && books.find(x => x.id === cut.book), c = b?.chapters.find(x => x.id === cut.chapter);
+  if (cut) await S.del('kv', 'unfinished');
+  if (c && await ask('Pick up where you left off?', 'Continue', `“${c.name}” was interrupted. Everything finished so far is saved.`)) {
+    book = b;
+    await openChapter(c, true);
+    if (cut.resume === 'record') await recordAndMix(lines()); else await (isCast(c) ? autoDirect() : prepare());
+  }
 } catch (e) { say('The app could not start: ' + e.message, true); }
