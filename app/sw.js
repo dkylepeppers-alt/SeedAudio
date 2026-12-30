@@ -2,7 +2,7 @@
 const SHELL = 'shell-__VERSION__', DEMOS = 'demos';
 self.addEventListener('install', e => {
   self.skipWaiting();
-  e.waitUntil(caches.open(SHELL).then(c => c.addAll(__FILES__)));
+  e.waitUntil(caches.open(SHELL).then(c => c.addAll(__FILES__.map(f => new Request(f, {cache: 'reload'})))));
 });
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith('shell-') && k !== SHELL) await caches.delete(k);

@@ -555,7 +555,7 @@ function openService(kind, done) {
   async function apply() {
     if (!cfg.base.startsWith('https://') || !P.hostOf(cfg.base)) throw Error('Enter an https:// address.');
     if (!cfg.model) throw Error('Choose a model.');
-    if (voice && cfg.type === 'spicy') Object.assign(cfg, await P.describe(cfg));
+    if (voice && cfg.type === 'spicy') Object.assign(cfg, await P.describe(cfg, await needKey(cfg.base)));
     else if (voice) Object.assign(cfg, {fields: null, voices: cfg.type === 'openai' ? ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'] : []});
     if (voice) await swapVoices(settings.voice, cfg);
     settings[kind] = cfg;
@@ -573,8 +573,7 @@ function openService(kind, done) {
     const choose = btn(cfg.model || 'Choose a model', async () => {
       msg.textContent = ''; choose.disabled = true;
       try {
-        if (cfg.type !== 'spicy') await needKey(cfg.base);
-        const list = await (voice ? P.voiceModels : P.writerModels)(cfg, keyFor(cfg.base));
+        const list = await (voice ? P.voiceModels : P.writerModels)(cfg, await needKey(cfg.base));
         const m = sheet('Choose a model');
         m.fill('Choose a model', searchList(list, x => x, x => btn(x, () => { cfg.model = x; m.shut(); fill(); }, 'wide left plain' + (x === cfg.model ? ' chosen' : '')), 'Search, such as claude'));
       } catch (e) { msg.textContent = e.message; }

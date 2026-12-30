@@ -61,12 +61,12 @@ export async function writerModels(w, key) {
 }
 export async function voiceModels(v, key) {
   if (v.type !== 'spicy') return (await writerModels(v, key)).filter(m => /tts|speech|voice|audio/i.test(m));
-  const x = await (await request(v.base + '/models?task=text-to-speech&limit=100', {})).json();
+  const x = await (await request(v.base + '/models?task=text-to-speech&limit=100', {key})).json();
   return x.data.items.map(m => m.model);
 }
 // SpicyAPI publishes what each model accepts, including its voices.
-export async function describe(v) {
-  const x = await (await request(`${v.base}/models/${v.model}`, {})).json(), p = x.data.inputSchema.properties;
+export async function describe(v, key) {
+  const x = await (await request(`${v.base}/models/${v.model}`, {key})).json(), p = x.data.inputSchema.properties;
   return {voices: p.voice_id?.enum || [], fields: {voice_id: !!p.voice_id, instructions: !!p.instructions, wav: !!p.output_format?.enum?.includes('wav')}};
 }
 
