@@ -333,6 +333,25 @@ def main():
         message("3 sounds added.")
         assert len(fake.tasks) == before + 2
         c = next(iter(state()["books"].values()))["chapters"][0]
+        # Everything made is easy to find: in the chapter's sound screen, with effects, and in one list.
+        pg.get_by_role("button", name=re.compile("Night shore")).last.click()
+        pg.get_by_role("heading", name="After a line").wait_for()
+        pg.locator("dialog .item", has_text="Stair creaks").wait_for()
+        snap("chapter-sounds")
+        row("^Your sounds")
+        heading("Your sounds")
+        listed = lambda names: until(lambda: pg.locator("dialog .item b").all_inner_texts() == names, f"Your sounds should list {names}")
+        listed(["Night shore", "Wind in an old lighthouse", "Stair creaks"])
+        pg.locator("dialog .item", has_text="Night shore").click()
+        pg.locator("dialog .face.playing").wait_for()
+        snap("your-sounds")
+        pg.get_by_label("Options for Stair creaks").click()
+        row("^Rename")
+        pg.get_by_label("Name of the sound").fill("Old stair")
+        pg.get_by_label("Name of the sound").press("Enter")
+        pg.locator("dialog .item", has_text="Old stair").wait_for()
+        tap("Close")
+        pg.locator("dialog").wait_for(state="detached")
         assert "ideas" not in c and [r["fx"]["name"] for r in c["rows"] if r.get("fx")] == ["Stair creaks"]
         assert sorted(x.get("name") or x["kind"] for x in c["scenes"].values()) == ["Night shore", "rain"]
         tab("script")
@@ -391,6 +410,7 @@ def main():
         files = pg.evaluate(FILES, "Audiobooks")
         takes = [k for k in state()["audio"] if not k.startswith("mix ")]
         assert sum("/Recordings/" in f for f in files) == len(takes)
+        assert sum(f.startswith("Your sounds/") for f in files) == 3 and any(f.startswith("Your sounds/Old stair.") for f in files), files
         assert "The Lamp Room/01 The Stair.mp3" in files and "The Lamp Room/02 The Glass.mp3" in files and not any("/03" in f for f in files), files
         tap("Arrange")
         grip = pg.get_by_label("Move The Glass")
@@ -412,7 +432,7 @@ def main():
         # Everything comes back from the folder after the browser's data is gone.
         tap("Settings") if pg.get_by_role("button", name="Settings", exact=True).count() else None
         before = state()
-        pg.evaluate("async () => { " + DB + """ const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); for (const s of ['books', 'audio']) t.objectStore(s).clear(); for (const k of ['keep', 'places']) t.objectStore('kv').delete(k); await new Promise(r => { t.oncomplete = r; }); }""")
+        pg.evaluate("async () => { " + DB + """ const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); for (const s of ['books', 'audio']) t.objectStore(s).clear(); for (const k of ['keep', 'places', 'sounds']) t.objectStore('kv').delete(k); await new Promise(r => { t.oncomplete = r; }); }""")
         pg.goto(f"http://localhost:{server.server_port}/?again")
         heading("Your story, performed by a full cast")
         tap("Restore backup")
@@ -420,6 +440,19 @@ def main():
         message(f"Backup restored, with {len(takes)} recordings.")
         after = state()
         assert after["books"] == before["books"] and sorted(after["audio"]) == sorted(takes)
+        snap("library-sounds")
+        pg.get_by_role("button", name=re.compile("^Your sounds")).click()
+        listed(["Night shore", "Wind in an old lighthouse", "Old stair"])
+        # A deleted sound leaves the chapters that used it.
+        pg.get_by_label("Options for Old stair").click()
+        row("^Delete")
+        tap("Delete sound")
+        until(lambda: pg.locator("dialog .item", has_text="Old stair").count() == 0)
+        assert not [r for b in state()["books"].values() for c in b["chapters"] for r in c["rows"] if r.get("fx")]
+        tap("Close")
+        before, gone = state(), [k for k in takes if k not in state()["audio"]]
+        assert len(gone) == 1
+        takes.remove(gone[0])
         pg.locator(".shelf button").click()
         row("^The Stair")
         tap("Put the chapter together")

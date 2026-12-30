@@ -5,7 +5,7 @@ import {zip, unzip} from './zip.js';
 const DIR = 'Audiobook Studio backup';
 export const canFolder = () => typeof window.showDirectoryPicker === 'function';
 // mode: '', 'folder' or 'downloads'. takes: recordings already saved. files: finished chapters already saved, by chapter.
-const FRESH = {mode: '', handle: null, takes: [], files: {}, books: '', index: 0, at: 0, part: 0, later: 0};
+const FRESH = {mode: '', handle: null, takes: [], files: {}, sounds: {}, books: '', index: 0, at: 0, part: 0, later: 0};
 export const state = {...FRESH, paused: false, gone: false, busy: false, error: ''};
 let source, notice = () => {}, timer = 0, dirty = false, running = null;
 
@@ -19,7 +19,8 @@ async function nameOf(key) {
   }
   return names.get(key);
 }
-const kindOf = async blob => { const b = new Uint8Array(await blob.slice(0, 4).arrayBuffer()); return b[0] === 0x52 && b[1] === 0x49 ? '.wav' : b[0] === 0xff || b[0] === 0x49 ? '.mp3' : '.audio'; };
+const TYPES = {'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a', 'audio/aac': '.aac', 'audio/ogg': '.ogg', 'audio/flac': '.flac', 'audio/webm': '.webm'};
+export const kindOf = async blob => { const b = new Uint8Array(await blob.slice(0, 4).arrayBuffer()); return b[0] === 0x52 && b[1] === 0x49 ? '.wav' : b[0] === 0xff || b[0] === 0x49 ? '.mp3' : TYPES[blob.type] || '.audio'; };
 const safe = s => s.replace(/[\\/:*?"<>|\p{Cc}]+/gu, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 90).trim() || 'Untitled';
 const json = x => new Blob([JSON.stringify(x)], {type: 'application/json'});
 const inspect = async () => {
@@ -46,6 +47,23 @@ const listing = async root => {
   return out;
 };
 
+// Your sounds as files you can find by name. A renamed or deleted one takes its old file with it.
+async function soundFiles(root) {
+  const want = {}, taken = new Set();
+  for (const {file, name} of source.sounds()) {
+    const blob = await S.get('audio', file);
+    if (!blob) continue;
+    const base = safe(name), end = await kindOf(blob);
+    let as = base + end;
+    for (let n = 2; taken.has(as.toLowerCase()); n++) as = `${base} ${n}${end}`;
+    taken.add(as.toLowerCase());
+    want[file] = as;
+  }
+  const was = state.sounds, keep = new Set(Object.values(want));
+  for (const [file, as] of Object.entries(want)) if (was[file] !== as) await write(root, ['Your sounds', as], await S.get('audio', file));
+  for (const as of Object.values(was)) if (!keep.has(as)) await erase(root, ['Your sounds', as]);
+  state.sounds = want;
+}
 async function toFolder() {
   const root = state.handle, {keys, map} = await inspect(), had = new Set(state.takes), now = new Set(Object.keys(map));
   const data = source.books();
@@ -64,9 +82,10 @@ async function toFolder() {
     if (!(++fresh % 10)) { await write(root, [DIR, 'recordings.json'], json(map)); await remember(); }
   }
   const old = [...had].filter(n => !now.has(n));
-  if (old.length) for (const n of old) { for (const end of ['.wav', '.mp3', '.audio']) await erase(root, [DIR, 'Recordings', n + end]); had.delete(n); }
+  if (old.length) for (const n of old) { for (const end of ['.wav', '.mp3', '.audio', ...new Set(Object.values(TYPES))]) await erase(root, [DIR, 'Recordings', n + end]); had.delete(n); }
   state.takes = [...had];
   if (fresh || old.length || state.index !== keys.length) { await write(root, [DIR, 'recordings.json'], json(map)); state.index = keys.length; }
+  await soundFiles(root);
   for (const f of await source.finished()) {
     const path = [safe(f.book), safe(f.name) + '.mp3'], was = state.files[f.id];
     if (was?.sig === f.sig && was.path.join('/') === path.join('/')) continue;
