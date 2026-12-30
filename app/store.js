@@ -8,12 +8,12 @@ const db = () => opening ??= new Promise((ok, no) => {
 });
 // Automatic saving listens here for anything worth keeping.
 export const changes = new EventTarget();
-async function run(store, mode, fn) {
+async function run(store, mode, fn, key) {
   const tx = (await db()).transaction(store, mode);
   const req = fn(tx.objectStore(store));
   return new Promise((ok, no) => {
     tx.oncomplete = () => {
-      if (mode === 'readwrite' && (store === 'books' || store === 'audio')) changes.dispatchEvent(new Event('change'));
+      if (mode === 'readwrite' && (store !== 'kv' && store !== 'jobs' || ['sounds', 'settings'].includes(key))) changes.dispatchEvent(new Event('change'));
       ok(req.result);
     };
     tx.onerror = tx.onabort = () => no(tx.error);
@@ -22,7 +22,7 @@ async function run(store, mode, fn) {
 export const get = (s, k) => run(s, 'readonly', o => o.get(k));
 export const all = s => run(s, 'readonly', o => o.getAll());
 export const keysOf = s => run(s, 'readonly', o => o.getAllKeys());
-export const put = (s, k, v) => run(s, 'readwrite', o => o.put(v, k));
+export const put = (s, k, v) => run(s, 'readwrite', o => o.put(v, k), k);
 export const del = (s, k) => run(s, 'readwrite', o => o.delete(k));
 
 const text = new TextEncoder();

@@ -402,6 +402,87 @@ def main():
         snap("cost")
         tap("Close")
 
+        # Whatever changes recorded lines says so first, and there is a way back that costs nothing.
+        chapter = lambda: state()["books"][book["id"]]["chapters"][1]
+        said = lambda: [(r["role"], r["instructions"], r.get("text"), r["version"]) for r in chapter()["rows"] if not r.get("break")]
+        undo = lambda: pg.locator("#undo").click()
+        calls = len(fake.tasks)
+        pg.get_by_role("button", name=re.compile("^The Glass")).click()
+        pg.locator(".wave").wait_for()
+        script = said()
+        tap("More")
+        row("^Direct the script again")
+        row("^Only the performance")
+        pg.get_by_text("recorded lines would need recording again.").wait_for()
+        snap("again")
+        tap("Start")
+        message("Script ready.")
+        assert said() != script
+        tab("listen")
+        tap("Hear it as it was before")
+        heading("Before your changes")
+        tap("Play")
+        pg.locator("dialog .playing").wait_for()
+        snap("before")
+        tap("Close")
+        tap("More")
+        row("^Direct the script again")
+        row("^Switch to the version before")
+        message("The other version of the script is back.")
+        assert said() == script
+        pg.locator(".wave").wait_for()
+        undo()
+        until(lambda: said() != script)
+        until(lambda: pg.locator("#undo").is_visible())
+        undo()
+        until(lambda: said() == script)
+        # A renamed character keeps their takes, a removed one can come back, and so can a voice.
+        tab("cast")
+        pg.get_by_label("Edit Sea").click()
+        pg.get_by_label("Name").fill("Ocean")
+        tap("Save")
+        pg.get_by_role("heading", name="Ocean").wait_for()
+        names = {t["role"] for r in chapter()["rows"] for t in r.get("takes", [])} | {x["role"] for x in chapter()["redone"]}
+        assert "Ocean" in names and "Sea" not in names, names
+        pg.get_by_label("Edit Ocean").click()
+        tap("Remove character")
+        tap("Remove")
+        message("Ocean removed.")
+        assert None in [x[0] for x in said()]
+        undo()
+        pg.get_by_role("heading", name="Ocean").wait_for()
+        pg.get_by_label("Edit Ocean").click()
+        pg.get_by_label("Name").fill("Sea")
+        tap("Save")
+        until(lambda: said() == script)
+        pg.locator(".role", has_text="Narrator").locator(".voice").click()
+        pg.locator("dialog .pair .item", has_text="Harriet").first.click()
+        tap("Use Harriet")
+        pg.get_by_text("recorded lines would need recording again").wait_for()
+        snap("new-voice")
+        tap("Change the voice")
+        message("Narrator has a new voice.")
+        assert state()["books"][book["id"]]["roles"][0]["voice_id"] != "joanne"
+        undo()
+        until(lambda: state()["books"][book["id"]]["roles"][0]["voice_id"] == "joanne")
+        tab("listen")
+        pg.locator(".wave").wait_for()
+        assert len(fake.tasks) == calls, "Nothing here may buy anything"
+        # Text you have not added yet is kept per book.
+        tap("Back")
+        tap("Add a chapter")
+        pg.get_by_label("Text", exact=True).fill("Half a chapter.")
+        tap("Back")
+        tap("Back")
+        tap("New book")
+        pg.get_by_label("Text", exact=True).fill("Another beginning.")
+        tap("Back")
+        pg.locator(".shelf button").click()
+        tap("Add a chapter")
+        assert pg.get_by_label("Text", exact=True).input_value() == "Half a chapter."
+        tap("Back")
+        heading("The Lamp Room")
+
         # A folder that keeps itself up to date.
         pg.get_by_text("Keep your recordings safe").wait_for()
         snap("keep")
@@ -412,6 +493,17 @@ def main():
         assert sum("/Recordings/" in f for f in files) == len(takes)
         assert sum(f.startswith("Your sounds/") for f in files) == 3 and any(f.startswith("Your sounds/Old stair.") for f in files), files
         assert "The Lamp Room/01 The Stair.mp3" in files and "The Lamp Room/02 The Glass.mp3" in files and not any("/03" in f for f in files), files
+        # A new name reaches the folder by itself.
+        tap("Back")
+        pg.get_by_role("button", name=re.compile("^Your sounds")).click()
+        pg.get_by_label("Options for Old stair").click()
+        row("^Rename")
+        pg.get_by_label("Name of the sound").fill("Older stair")
+        tap("Save")
+        until(lambda: any(f.startswith("Your sounds/Older stair.") for f in pg.evaluate(FILES, "Audiobooks")), "The new name did not reach the folder")
+        assert not any(f.startswith("Your sounds/Old stair.") for f in pg.evaluate(FILES, "Audiobooks"))
+        tap("Close")
+        pg.locator(".shelf button").click()
         tap("Arrange")
         grip = pg.get_by_label("Move The Glass")
         grip.focus()
@@ -432,22 +524,23 @@ def main():
         # Everything comes back from the folder after the browser's data is gone.
         tap("Settings") if pg.get_by_role("button", name="Settings", exact=True).count() else None
         before = state()
-        pg.evaluate("async () => { " + DB + """ const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); for (const s of ['books', 'audio']) t.objectStore(s).clear(); for (const k of ['keep', 'places', 'sounds']) t.objectStore('kv').delete(k); await new Promise(r => { t.oncomplete = r; }); }""")
+        pg.evaluate("async () => { " + DB + """ const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); for (const s of ['books', 'audio']) t.objectStore(s).clear(); for (const k of ['keep', 'places', 'sounds']) t.objectStore('kv').delete(k); const s = t.objectStore('kv'), q = s.get('settings'); q.onsuccess = () => { q.result.voice = {...q.result.voice, model: 'other/text-to-speech'}; s.put(q.result, 'settings'); }; await new Promise(r => { t.oncomplete = r; }); }""")
         pg.goto(f"http://localhost:{server.server_port}/?again")
         heading("Your story, performed by a full cast")
         tap("Restore backup")
         row("^From a folder")
         message(f"Backup restored, with {len(takes)} recordings.")
         after = state()
+        assert after["settings"]["voice"]["model"] == before["settings"]["voice"]["model"], "The voice model the recordings belong to comes back"
         assert after["books"] == before["books"] and sorted(after["audio"]) == sorted(takes)
         snap("library-sounds")
         pg.get_by_role("button", name=re.compile("^Your sounds")).click()
-        listed(["Night shore", "Wind in an old lighthouse", "Old stair"])
+        listed(["Night shore", "Wind in an old lighthouse", "Older stair"])
         # A deleted sound leaves the chapters that used it.
-        pg.get_by_label("Options for Old stair").click()
+        pg.get_by_label("Options for Older stair").click()
         row("^Delete")
         tap("Delete sound")
-        until(lambda: pg.locator("dialog .item", has_text="Old stair").count() == 0)
+        until(lambda: pg.locator("dialog .item", has_text="Older stair").count() == 0)
         assert not [r for b in state()["books"].values() for c in b["chapters"] for r in c["rows"] if r.get("fx")]
         tap("Close")
         before, gone = state(), [k for k in takes if k not in state()["audio"]]
