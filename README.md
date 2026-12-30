@@ -8,10 +8,10 @@ Turn your writing into a full-cast audiobook from your phone.
 
 ## How it works
 
-1. **Text:** paste a chapter or open a text file.
-2. **Cast:** an AI finds the characters and suggests voices. Play the demos and change any you like.
-3. **Script:** the AI marks who says each line and how. Your words stay the same. Tap a line to edit it.
-4. **Listen:** record a short sample, then the whole chapter. You see the price first. Save an MP3 or WAV.
+1. **Add your text:** tap **Start a book** and paste a chapter, or open a text file.
+2. **Prepare with AI:** one tap finds the characters, gives each a voice and directs every line. Your words never change. A chat app such as ChatGPT or Claude can do this step instead.
+3. **Cast and Script:** hear each voice, change any of them, and tap a line to change who says it and how.
+4. **Listen:** record a short sample, then the whole chapter. You see the price first. The finished chapter opens in the player, where you can save or share it.
 
 If a recording is interrupted, record again. Finished lines are kept, and submitted ones are picked up without paying twice.
 

@@ -1,5 +1,5 @@
 """Phone app end to end in Chromium. Every provider is simulated. Run: python tests/app.py [screenshot folder]"""
-import array, functools, http.server, io, json, math, os, re, sys, tempfile, threading, wave
+import array, functools, http.server, io, json, math, os, re, sys, tempfile, threading, time, wave
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -52,7 +52,7 @@ class Fake:
     """SpicyAPI chat, catalog and jobs. Loses the first createTask reply to prove a retry reuses the same purchase."""
 
     def __init__(self):
-        self.calls, self.tasks, self.lose = [], {}, True
+        self.calls, self.tasks, self.lose, self.slow = [], {}, True, 0
 
     def __call__(self, route):
         req = route.request
@@ -73,6 +73,8 @@ class Fake:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/plain/text-to-speech"}]}})
         if "/api/v1/models/" in path:
             props = {"text": {}, "voice_id": {"enum": ["ann", "bob", "cid"]}}
+            if "seed-speech-3.0" in path:
+                props = {"text": {}, "voice_id": {}, "instructions": {}, "output_format": {"enum": ["mp3", "wav"]}}
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"inputSchema": {"properties": props}}})
         if path.endswith("/chat/completions"):
             prompt = req.post_data_json["messages"][0]["content"]
@@ -100,7 +102,7 @@ class Fake:
             data = {"taskId": "job_" + idem}
         else:
             assert path.split("job_")[1] in self.tasks
-            data = {"state": "succeeded", "settled": True, "cost": "0.002", "output": {"assets": [{"url": "https://media.example/a"}]}}
+            data = {"state": "processing"} if SHOTS and time.time() < self.slow else {"state": "succeeded", "settled": True, "cost": "0.002", "output": {"assets": [{"url": "https://media.example/a"}]}}
         route.fulfill(headers=HEADERS, json={"code": 200, "data": data})
 
 
@@ -130,7 +132,7 @@ def main():
             assert not small, f"{name} has small tap targets: {small}"
             if SHOTS:
                 shot += 1
-                pg.wait_for_timeout(250)
+                pg.wait_for_timeout(450)
                 pg.screenshot(path=str(SHOTS / f"{shot:02}-{name}.png"))
 
         def tap(name):
@@ -139,90 +141,159 @@ def main():
         def message(text):
             pg.locator("#message", has_text=text).wait_for()
 
+        def tab(name):
+            pg.locator(f'[data-tab="{name}"]').click()
+
+        def heading(text):
+            pg.get_by_role("heading", name=text, exact=True).wait_for()
+
         pg.goto(home)
-        snap("start")
+        heading("Your story, performed by a full cast")
+        snap("welcome")
         # Browsing models before any key is saved asks for the key first.
         tap("Settings")
         pg.get_by_role("button", name=re.compile("^Writer")).click()
-        tap("google/gemini-3.8-flash/chat")
+        pg.get_by_role("button", name=re.compile("^Gemini 3.8 Flash")).click()
         snap("key")
         pg.get_by_label("Your SpicyAPI key").fill(KEY)
         tap("Save")
-        tap("x/writer/chat")
+        pg.get_by_role("button", name=re.compile("^Writer.*x.writer.chat")).click()
         tap("Save")
-        pg.get_by_role("button", name=re.compile("^Writer.*x.writer.chat")).wait_for()
+        pg.get_by_role("button", name=re.compile("^Writer.*Casts and directs: Writer on SpicyAPI")).wait_for()
         tap("Close")
+        tap("Start a book")
         pg.get_by_label("Book title").fill("Signal")
         pg.get_by_label("Text", exact=True).fill(TEXT)
+        pg.wait_for_timeout(100)
+        pg.reload()  # A half-finished chapter survives the app being closed.
+        assert pg.get_by_label("Text", exact=True).input_value() == TEXT
+        snap("text")
         tap("Continue")
-        snap("cast-empty")
-        # Choosing the narrator by hand must not skip the search for characters.
-        tap("Choose a voice")
-        pg.get_by_placeholder("Search").fill("spencer")
-        pg.get_by_role("button", name=re.compile("^Spencer")).click()
-        tap("Find characters with AI")
+        heading("Chapter 1")
+        snap("setup")
+
+        # One tap casts and directs.
+        tap("Prepare with AI")
         message("Found Keeper, Pilot.")
-        assert pg.get_by_role("button", name="Spencer", exact=True).count() == 1
+        heading("Meet your cast")
+        assert sum("chat/completions" in c for c in fake.calls) == 2
+        tap("Dismiss")
         snap("cast")
         tap("Hear Joanne")
-        tap("Joanne")
-        pg.get_by_placeholder("Search").fill("british female")
-        assert pg.locator(".item").count() == 3
+        pg.locator(".playing").wait_for()
+        pg.get_by_role("button", name="Joanne", exact=True).click()
+        tap("Female")
+        tap("British")
+        pg.get_by_role("button", name=re.compile("^H ?Harriet")).click()
         snap("voices")
+        tap("Use Harriet")
+        pg.get_by_role("button", name="Harriet", exact=True).click()
+        pg.get_by_placeholder("Search voices").fill("joanne")
+        pg.get_by_role("button", name=re.compile("^J ?Joanne")).click()
+        tap("Use Joanne")
+        pg.get_by_role("button", name="Joanne", exact=True).wait_for()
+        tap("Edit Keeper")
+        snap("character")
         tap("Close")
-        tap("Next: direct the script")
-        tap("Direct with AI")
-        message("tags dropped")
+        tap("See the script")
+        heading("The script")
         snap("script")
         pg.locator(".line", has_text="Do you see the light?").click()
         snap("line")
         tap("Close")
-        tap("Next: record and listen")
-        snap("listen")
+
+        # Nothing is bought until the price is accepted.
         tap("Record the chapter")
-        pg.get_by_role("heading", name="Record 5 lines for up to $0.01?").wait_for()
+        heading("Ready to record?")
+        pg.get_by_text("$0.01", exact=True).wait_for()
         snap("price")
         assert not any("createTask" in c for c in fake.calls)
         tap("Cancel")
         message("Nothing was bought")
         assert not any("createTask" in c for c in fake.calls)
+        tab("listen")
+        heading("Ready for the recording")
+        snap("ready")
         tap("Record the chapter")
         tap("Record")
         message("1 had a problem")
         snap("problem")
         tap("Record the rest")
+        fake.slow = time.time() + 2
         tap("Record")
-        message("Recorded.")
+        if SHOTS:
+            pg.get_by_role("heading", name=re.compile("^Recording")).wait_for()
+            snap("recording")
+
+        # Recording runs straight into the finished chapter and its player.
+        pg.locator(".wave").wait_for()
         assert len(fake.tasks) == 5, "A retry must not buy a take twice"
         sent = [t["input"]["text"] for t in fake.tasks.values()]
         assert "The V H F radio clicked twice." in sent and "[quiet]Almost," in sent
-        tap("Build the chapter")
-        pg.locator("audio").wait_for()
-        snap("done")
+        pg.locator(".now", has_text="Do you see the light?").wait_for()
+        snap("player")
+        pg.get_by_label("Position").fill("4.5")
+        pg.locator(".now", has_text="came the reply.").wait_for()
+        tap("Save or share")
+        snap("share")
         with pg.expect_download() as d:
-            tap("Save MP3")
+            pg.get_by_role("button", name=re.compile("^Save MP3")).click()
         assert d.value.suggested_filename == "Signal - Chapter 1.mp3" and d.value.path().stat().st_size > 20000
+        tap("Save or share")
         with pg.expect_download() as d:
-            tap("Save WAV")
+            pg.get_by_role("button", name=re.compile("^Save WAV")).click()
         with wave.open(str(d.value.path())) as w:
             seconds = w.getnframes() / w.getframerate()
         assert 6 < seconds < 8, seconds
 
-        # Keys: encrypted at rest, never in a backup, still there after a restart, lockable with a passkey.
+        # The finished chapter is still there after a restart, and the back button walks home.
+        pg.locator("#stage").wait_for(state="hidden")
+        pg.reload()
+        pg.locator(".wave").wait_for()
+        pg.go_back()
+        heading("Your books")
+        snap("library")
+        pg.locator(".shelf button").click()
+        heading("Signal")
+        pg.get_by_text("Ready to listen").wait_for()
+        snap("book")
+        tap("More")
+        snap("book-menu")
+        with pg.expect_download() as d:
+            pg.get_by_role("button", name=re.compile("^Save a backup")).click()
+        assert KEY not in d.value.path().read_text(encoding="utf-8")
+        tap("More")
+        pg.get_by_role("button", name=re.compile("^Change the cover")).click()
+        snap("covers")
+        tap("Cover 6")
+        pg.get_by_role("button", name=re.compile("^Chapter 1")).click()
+        pg.locator(".wave").wait_for()
+
+        # Changing a pause makes the mix out of date. Rebuilding is free.
+        tab("script")
+        pg.locator(".line", has_text="Do you see the light?").click()
+        pg.get_by_text("Pause and volume").click()
+        pg.get_by_label("Pause after").fill("900")
+        tap("Close")
+        before = len(fake.calls)
+        tap("Listen")
+        tap("Put the chapter together")
+        pg.locator(".wave").wait_for()
+        assert len(fake.calls) == before
+
+        # Keys: encrypted at rest, still there after a restart, lockable with a passkey.
         stored = """async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
             const v = await new Promise(r => { const q = d.transaction('kv').objectStore('kv').getAll(); q.onsuccess = () => r(q.result); });
             return v.map(x => x?.data ? new TextDecoder().decode(x.data) : JSON.stringify(x)).join(); }"""
         assert KEY not in pg.evaluate(stored) and KEY not in pg.evaluate("JSON.stringify({...localStorage})")
-        pg.locator("#title").click()
-        snap("books")
-        with pg.expect_download() as d:
-            tap("Save backup")
-        assert KEY not in d.value.path().read_text(encoding="utf-8")
-        tap("Close")
         cdp = ctx.new_cdp_session(pg)
         cdp.send("WebAuthn.enable")
         cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {"protocol": "ctap2", "ctap2Version": "ctap2_1", "transport": "internal",
                  "hasResidentKey": True, "hasUserVerification": True, "isUserVerified": True, "hasPrf": True}})
+        tap("Back")
+        heading("Signal")
+        tap("Back")
+        heading("Your books")
         tap("Settings")
         snap("settings")
         pg.get_by_label("Ask for my fingerprint").check()
@@ -230,36 +301,47 @@ def main():
         pg.reload()
         assert pg.evaluate("import('./store.js').then(async s => { await s.vault.load(); return s.vault.locked; })")
         tap("Settings")
-        pg.get_by_text("Saved ✓").wait_for()
+        pg.get_by_text("Key saved").wait_for()
 
         # Another voice model brings its own voices and drops Seed-only fields.
         pg.get_by_role("button", name=re.compile("^Voices")).click()
-        tap("bytedance/seed-speech-3.0/text-to-speech")
-        tap("x/plain/text-to-speech")
+        pg.get_by_role("button", name=re.compile("^Seed Speech")).click()
+        pg.get_by_role("button", name=re.compile("x.plain.text-to-speech")).click()
         snap("model")
         tap("Save")
         tap("Close")
-        pg.locator('[data-tab="cast"]').click()
+        pg.locator(".shelf button").click()
+        pg.get_by_role("button", name=re.compile("^Chapter 1")).click()
+        tab("cast")
         assert pg.get_by_role("button", name="Choose a voice").count() == 3
-        pg.locator(".role button.left").nth(1).click()
-        pg.get_by_role("button", name=re.compile("^ann")).click()
-        pg.locator('[data-tab="script"]').click()
+        pg.get_by_role("button", name="Choose a voice").nth(1).click()
+        pg.get_by_role("button", name=re.compile("ann$")).click()
+        tap("Use ann")
+        tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
         tap("Record this line")
         tap("Record")
-        message("Recorded.")
+        tap("Play")
+        tap("Close")
         assert list(fake.tasks.values())[-1]["input"] == {"text": "Do you see the light?", "voice_id": "ann"}
 
-        # Switching back restores the first cast.
+        # Switching back restores the first cast and its finished chapter.
+        tap("Back")
+        heading("Signal")
+        tap("Back")
+        heading("Your books")
         tap("Settings")
         pg.get_by_role("button", name=re.compile("^Voices")).click()
         tap("Type a model name")
         pg.get_by_label("Model name").fill("bytedance/seed-speech-3.0/text-to-speech")
         tap("Save")
         tap("Save")
-        pg.get_by_role("button", name=re.compile("^Voices.*seed-speech-3")).wait_for()
+        pg.get_by_role("button", name=re.compile("^Voices.*Seed Speech")).wait_for()
         tap("Close")
-        pg.locator('[data-tab="cast"]').click()
+        pg.locator(".shelf button").click()
+        pg.get_by_role("button", name=re.compile("^Chapter 1")).click()
+        pg.locator(".wave").wait_for()
+        tab("cast")
         pg.get_by_role("button", name="Joanne", exact=True).wait_for()
 
         # Dialogue styles, apostrophes, and a chapter that was directed without casting.
@@ -270,7 +352,7 @@ def main():
         pg.reload()
         ctx.set_offline(True)
         pg.reload()
-        pg.locator("#title", has_text="Signal").wait_for()
+        heading("Meet your cast")
         assert not errors, errors
         b.close()
         server.shutdown()

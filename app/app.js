@@ -2,112 +2,85 @@ import * as C from './core.js';
 import * as P from './providers.js';
 import * as S from './store.js';
 import * as A from './audio.js';
+import {$, h, icon, btn, iconBtn, field, filePick, art, cover, hueOf, SCENE_COUNT, sheet, ask, askText, listRow, menu, searchList} from './ui.js';
 
-const $ = id => document.getElementById(id);
-function h(tag, props, ...kids) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(props || {})) {
-    if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v);
-  }
-  e.append(...kids.flat().filter(k => k != null && k !== false));
-  return e;
-}
-const btn = (label, onclick, className = '') => h('button', {type: 'button', onclick, className}, label);
-const field = (label, input) => h('label', {}, label, input);
 // Rounded up, so the price shown is never below the real maximum.
 const usd = n => {
   const places = n < 0.1 ? 4 : 2, up = Math.ceil(n * 10 ** places - 1e-6) / 10 ** places;
   return '$' + up.toFixed(places).replace(/(\.\d\d\d*?)0+$/, '$1');
 };
+const time = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const count = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
+const wordsIn = s => s.trim().split(/\s+/).filter(Boolean).length;
+const length = s => { const m = Math.round(wordsIn(s) / 150); return m < 1 ? 'under a minute' : `about ${m} min`; };
 
-let settings, tags, demos, books = [], book, chapter, tab = 'text', have = new Set(), working = null, blobs = [];
-const player = new Audio();
-const blobUrl = b => { const u = URL.createObjectURL(b); blobs.push(u); return u; };
+let settings, tags, demos, books = [], book = null, chapter = null, mixed = null, have = new Set(), working = null;
+let route = {view: 'library', depth: 0};
 
-// ---------- shared helpers ----------
+// ---------- messages and the working screen ----------
 let hideTimer;
-function say(text, bad = false, part = null) {
-  const s = $('status');
+function say(text, bad = false) {
   clearTimeout(hideTimer);
-  s.hidden = !text;
+  $('status').hidden = !text;
+  $('status').className = bad ? 'bad' : '';
   $('message').textContent = text || '';
-  s.className = bad ? 'bad' : '';
-  $('bar').hidden = !working;
+  if (text && !bad && !text.includes('Check:')) hideTimer = setTimeout(() => say(''), 5000);
+}
+function stage(title, note = '', part = null) {
+  $('stage-title').textContent = title;
+  $('stage-note').textContent = note;
   if (part == null) $('bar').removeAttribute('value'); else $('bar').value = part;
-  $('stop').hidden = !working || working.stopped;
-  $('dismiss').hidden = !!working;
-  if (text && !working && !bad && !text.includes('Check:')) hideTimer = setTimeout(() => say(''), 5000);
-}
-const saveBook = () => S.put('books', book.id, book);
-const keyFor = base => S.vault.keys[P.hostOf(base)] || '';
-const serviceName = base => ({'api.spicyapi.ai': 'SpicyAPI', 'openrouter.ai': 'OpenRouter', 'api.openai.com': 'OpenAI',
-  'generativelanguage.googleapis.com': 'Google Gemini'})[P.hostOf(base)] || P.hostOf(base);
-
-// Bottom sheets. They stack, and the phone's back button closes the top one.
-function sheet(title, ...kids) {
-  const d = h('dialog');
-  const body = h('div', {className: 'sheet'});
-  d.shut = () => d.close();
-  d.fill = (t, ...k) => {
-    body.replaceChildren(h('div', {className: 'top'}, h('h1', {className: 'grow'}, t), h('button', {type: 'button', className: 'plain', ariaLabel: 'Close', onclick: d.shut}, '✕')),
-      ...k.flat().filter(x => x != null && x !== false));
-    d.scrollTop = 0;
-  };
-  d.append(body);
-  d.fill(title, ...kids);
-  d.onclick = e => { if (e.target === d) d.close(); };
-  d.onclose = () => { player.pause(); d.remove(); d.done?.(); };
-  document.body.append(d);
-  d.showModal();
-  return d;
-}
-function ask(question, yes = 'Yes', detail = '') {
-  return new Promise(ok => {
-    let answer = false;
-    const d = sheet(question, detail && h('p', {}, detail),
-      btn(yes, () => { answer = true; d.shut(); }, 'main'), btn('Cancel', () => d.shut(), 'wide'));
-    d.done = () => ok(answer);
-  });
-}
-function askText(title, value = '', props = {}) {
-  return new Promise(ok => {
-    let answer = null;
-    const input = h('input', {value, autocomplete: 'off', ariaLabel: title, enterKeyHint: 'done', ...props});
-    const save = () => { if (input.value.trim()) { answer = input.value.trim(); d.shut(); } };
-    input.onkeydown = e => { if (e.key === 'Enter') save(); };
-    const d = sheet(title, input, btn('Save', save, 'main'));
-    d.done = () => ok(answer);
-    input.focus();
-  });
-}
-// Asks for a missing key on the spot, then carries on with whatever needed it.
-async function needKey(base) {
-  if (S.vault.locked) await S.vault.unlock();
-  if (!keyFor(base)) {
-    const name = serviceName(base), key = await askText(`Your ${name} key`, '', {type: 'password', placeholder: 'Paste your API key'});
-    if (!key) throw Error(`A ${name} key is needed for this step.`);
-    await S.vault.save({...S.vault.keys, [P.hostOf(base)]: key});
-  }
-  return keyFor(base);
 }
 // One job at a time, here and in other tabs. Keeps the screen on so the phone does not pause it.
-async function work(fn) {
-  if (working) return;
+async function work(title, fn) {
+  if (working) return false;
   const job = working = {stopped: false};
-  let lock, end = ['', false];
-  $('view').inert = $('action').inert = true;
+  let lock, end = ['', false], fine = false;
+  voice.pause(); player.pause(); say('');
+  stage(title);
+  $('stage-art').replaceChildren(book ? art(book) : '');
+  $('stop').hidden = false;
+  $('stage').hidden = false;
+  document.querySelectorAll('header,main,#dock').forEach(e => { e.inert = true; });
   try {
     await navigator.locks.request('studio-work', {ifAvailable: true}, async held => {
       if (!held) throw Error('The app is already working in another tab.');
       lock = await navigator.wakeLock?.request('screen').catch(() => null);
       end = [await fn(job) || '', false];
+      fine = !job.stopped;
     });
   } catch (e) { end = [e.name === 'NotAllowedError' ? 'Unlock was cancelled.' : e.message, true]; }
   lock?.release().catch(() => {});
   working = null;
-  $('view').inert = $('action').inert = false;
-  say(...end);
+  document.querySelectorAll('header,main,#dock').forEach(e => { e.inert = false; });
   draw();
+  $('stage').hidden = true;
+  say(...end);
+  return fine;
+}
+
+// ---------- shared helpers ----------
+const saveBook = () => S.put('books', book.id, book);
+const keyFor = base => S.vault.keys[P.hostOf(base)] || '';
+const serviceName = base => ({'api.spicyapi.ai': 'SpicyAPI', 'openrouter.ai': 'OpenRouter', 'api.openai.com': 'OpenAI',
+  'generativelanguage.googleapis.com': 'Google Gemini'})[P.hostOf(base)] || P.hostOf(base);
+// "google/gemini-3.8-flash/chat" reads as "Gemini 3.8 Flash".
+const modelName = m => (m.replace(/\/(chat|text-to-speech)$/, '').split('/').pop() || m).split('-').map(w => /^(gpt|tts|ai|hd)$/i.test(w) ? w.toUpperCase() : w[0]?.toUpperCase() + w.slice(1)).join(' ');
+const pasteInto = input => btn('Paste', async () => {
+  try { const t = await navigator.clipboard.readText(); if (t) { input.value = t; input.dispatchEvent(new Event('input')); } } catch { input.focus(); }
+}, 'wide', 'paste');
+// Asks for a missing key on the spot, then carries on with whatever needed it.
+async function askKey(base) {
+  const name = serviceName(base);
+  const key = await askText(`Your ${name} key`, '', {type: 'password', placeholder: 'Paste your API key'},
+    h('p', {className: 'soft'}, `Copy it from your ${name} account. It is encrypted on this phone and only ever sent to ${name}.`));
+  if (key) await S.vault.save({...S.vault.keys, [P.hostOf(base)]: key});
+  return key;
+}
+async function needKey(base) {
+  if (S.vault.locked) await S.vault.unlock();
+  if (!keyFor(base) && !await askKey(base)) throw Error(`A ${serviceName(base)} key is needed for this step.`);
+  return keyFor(base);
 }
 function saveFile(blob, name) {
   const a = h('a', {href: URL.createObjectURL(blob), download: name});
@@ -115,94 +88,184 @@ function saveFile(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 const fileName = s => s.replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'Audiobook';
-const filePick = (label, accept, use, className = 'button wide') =>
-  h('label', {className}, label, h('input', {type: 'file', className: 'file', accept, onchange: e => { if (e.target.files[0]) use(e.target.files[0]); e.target.value = ''; }}));
-const COLORS = 6;
-const colorOf = name => 'c' + Math.max(0, book.roles.findIndex(r => r.name === name)) % COLORS;
+const personOf = name => { const i = book.roles.findIndex(r => r.name === name); return name === 'Narrator' ? 'p0' : 'p' + (1 + Math.max(0, i - 1) % 8); };
+const initials = name => name.split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).slice(0, 2).map(w => w.match(/[\p{L}\p{N}]/u)[0].toUpperCase()).join('') || '?';
+const face = (name, small) => h('span', {className: `face ${small ? 'small ' : ''}${name ? personOf(name) : 'who'}`, ariaHidden: 'true'}, name ? initials(name) : '?');
 
-// ---------- books and chapters ----------
-async function newBook(title) {
-  book = {id: crypto.randomUUID(), title, roles: [{name: 'Narrator', notes: '', voice_id: null}], pronunciation: {}, chapters: []};
-  books.push(book);
-  await saveBook();
-  await choose(book, null);
+// Short clips: voice demos and single takes. The button that started one shows its state.
+const voice = new Audio();
+let voiceBtn = null;
+function hear(src, button) {
+  const again = voiceBtn === button && !voice.paused;
+  voice.pause();
+  if (again) return;
+  player.pause();
+  voiceBtn = button;
+  voice.src = src;
+  voice.play().catch(e => { if (e.name !== 'AbortError') say('This audio could not be played.', true); });
 }
-async function choose(b, c) {
-  book = b;
-  chapter = c === undefined ? b?.chapters.at(-1) || null : c;
-  await S.put('kv', 'last', {book: book?.id, chapter: chapter?.id});
-  draw();
+function markVoice() {
+  const mark = (b, name) => { b.classList.toggle('playing', name === 'pause'); b.querySelector('svg').replaceWith(icon(name)); };
+  document.querySelectorAll('.playing').forEach(b => mark(b, 'play'));
+  if (!voice.paused && voiceBtn) mark(voiceBtn, 'pause');
 }
-function openBooks() {
-  const d = sheet('Your books');
-  const fill = () => d.fill('Your books',
-    books.map(b => h('div', {className: 'card'}, h('div', {className: 'row'}, h('h2', {className: 'grow'}, b.title),
-      btn('Edit', async () => {
-        const e = sheet(b.title, btn('Rename', async () => {
-          const t = await askText('Book title', b.title);
-          if (t) { b.title = t; await S.put('books', b.id, b); e.shut(); fill(); draw(); }
-        }, 'wide'), btn('Delete book', async () => {
-          if (!await ask(`Delete “${b.title}”?`, 'Delete book', 'Its chapters and script will be gone for good.')) return;
-          await S.del('books', b.id);
-          books = books.filter(x => x !== b);
-          if (book === b) await choose(books[0] || null);
-          e.shut(); fill();
-        }, 'wide bad'));
-      }, 'plain')),
-      b.chapters.map(c => btn(c.name, () => { d.shut(); mixed = null; choose(b, c); }, c === chapter ? 'wide left on' : 'wide left')),
-      btn('+ Add chapter', () => { d.shut(); tab = 'text'; choose(b, null); }, 'plain'))),
-    btn('+ New book', async () => { const t = await askText('Book title'); if (t) { d.shut(); tab = 'text'; await newBook(t); } }, 'main'),
-    h('p', {className: 'soft'}, 'Books are kept in this browser only. Save a backup now and then.'),
-    h('div', {className: 'pair'},
-      btn('Save backup', () => saveFile(new Blob([JSON.stringify({app: 'audiobook-studio', books})], {type: 'application/json'}), 'Audiobook backup.json')),
-      filePick('Restore', '.json,application/json', async f => { if (await restore(f)) fill(); }, 'button')));
-  fill();
+for (const e of ['play', 'pause', 'ended']) voice.addEventListener(e, markVoice);
+const badge = () => h('span', {className: 'badge'}, icon('play'));
+const demo = id => P.usesDemos(settings.voice) && demos.find(d => d.id === id);
+const demoSrc = id => new URL(`voices/${id}.mp3`, location.href).href;
+const voiceName = id => demo(id)?.name || id;
+
+// ---------- moving between screens ----------
+async function open(next) {
+  route = next;
+  book = books.find(b => b.id === route.book) || null;
+  chapter = book?.chapters.find(c => c.id === route.chapter) || null;
+  if (route.view === 'chapter' && !chapter) route.view = book ? 'book' : 'library';
+  if (route.view === 'book' && !book) route.view = 'library';
+  if (mixed?.id !== chapter?.id) {
+    player.pause();
+    mixed = chapter && await S.get('audio', 'mix ' + chapter.id) || null;
+  }
+  voice.pause();
+  const show = () => { draw(); scrollTo(0, 0); };
+  if (document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches) {
+    const t = document.startViewTransition(show);
+    t.ready.catch(() => {});
+    await t.updateCallbackDone;
+  } else show();
 }
+function nav(next, replace = false) {
+  const to = {...next, depth: route.depth + (replace ? 0 : 1)};
+  history[replace ? 'replaceState' : 'pushState'](to, '');
+  return open(to);
+}
+const openBook = b => { b.opened = Date.now(); S.put('books', b.id, b); return nav({view: 'book', book: b.id}); };
+const openChapter = (c, replace) => nav({view: 'chapter', book: book.id, chapter: c.id, tab: recordedCount(c) ? 'listen' : 'cast'}, replace);
+const go = tab => nav({...route, tab}, true);
+addEventListener('popstate', e => {
+  if (working) return history.pushState(route, '');
+  open(e.state || {view: 'library', depth: 0});
+});
+$('back').onclick = () => {
+  if (route.depth > 0) history.back();
+  else nav(route.view === 'chapter' ? {view: 'book', book: book.id} : {view: 'library'}, true);
+};
+
+// ---------- library ----------
+const recordedCount = c => C.speeches(c.rows).filter(r => r.role && have.has(P.takeKey(settings.voice, books.find(b => b.chapters.includes(c)), r))).length;
+function chapterState(c) {
+  const n = recordedCount(c), all = C.speeches(c.rows).length;
+  if (!isCast(c)) return ['Not prepared yet', ''];
+  if (all && n === all) return ['Ready to listen', 'full'];
+  if (n) return [`${n} of ${count(all, 'line')} recorded`, 'half'];
+  return ['Ready to record', 'half'];
+}
+function libraryView() {
+  if (!books.length) return {view: 'welcome', action: ['Start a book', () => nav({view: 'new'}), 'plus'], body: [
+    h('div', {className: 'hero'}, art({id: 'welcome', cover: 0})),
+    h('div', {className: 'welcome'}, h('h1', {}, 'Your story, performed by a full cast'),
+      h('p', {className: 'soft'}, 'Paste a chapter. AI finds the characters, gives each one a voice and directs the performance. You press play.')),
+    h('div', {className: 'row'}, btn('Try a sample', () => nav({view: 'new', sample: true}), 'even'), filePick('Restore backup', '.json,application/json', restore))]};
+  return {action: ['New book', () => nav({view: 'new'}), 'plus'], body: [h('div', {className: 'head'}, h('h1', {}, 'Your books')),
+    h('div', {className: 'shelf'}, recent().map(b => h('button', {type: 'button', onclick: e => { e.currentTarget.querySelector('.cover').style.viewTransitionName = 'cover'; openBook(b); }},
+      tinted(cover(b), b), h('small', {}, b.chapters.length ? `${count(b.chapters.length, 'chapter')} · ${chapterState(b.chapters.at(-1))[0]}` : 'No chapters yet'))))]};
+}
+// The book you opened last comes first, on the wide spot.
+const recent = () => books.toSorted((a, b) => (b.opened || 0) - (a.opened || 0));
+const tinted = (e, b) => { e.style.setProperty('--h', hueOf(b)); return e; };
+function bookView() {
+  const c = cover(book);
+  c.style.viewTransitionName = 'cover';
+  return {title: '', more: bookMenu, action: ['Add a chapter', () => nav({view: 'new', book: book.id}), 'plus'], body: [
+    h('div', {className: 'book'}, c, h('h1', {}, book.title), book.roles.length > 1 && faces()),
+    book.chapters.length ? h('div', {className: 'group'}, book.chapters.map(c => {
+      const [text, dot] = chapterState(c);
+      return listRow(h('span', {className: 'dot ' + dot}), c.name, `${text} · ${length(c.source)}`, () => openChapter(c));
+    })) : h('p', {className: 'soft'}, 'No chapters yet.')]};
+}
+const faces = () => h('div', {className: 'faces'}, book.roles.slice(0, 7).map(r => face(r.name, true)));
+const bookMenu = () => menu(book.title, [
+  ['Rename', '', async () => { const t = await askText('Book title', book.title); if (t) { book.title = t; await saveBook(); draw(); } }],
+  ['Change the cover', 'Also changes the app’s colours for this book', () => {
+    const d = sheet('Choose a cover'), grid = h('div', {className: 'covers'}, Array.from({length: SCENE_COUNT}, (_, i) => h('button', {type: 'button', ariaLabel: `Cover ${i + 1}`, ariaPressed: String(book.cover === i),
+      onclick: async () => { book.cover = i; await saveBook(); d.shut(); draw(); }}, art({...book, cover: i}))));
+    d.fill('Choose a cover', grid);
+  }],
+  ['Pronunciation', 'How names and odd words are said', editWords],
+  ['Save a backup', 'Text, cast and script of all your books', backup],
+  ['Delete book', '', async () => {
+    if (!await ask(`Delete “${book.title}”?`, 'Delete book', 'Its chapters, script and recordings will be gone for good.', null, 'main')) return;
+    for (const c of book.chapters) await dropAudio(book, c);
+    await S.del('books', book.id);
+    books = books.filter(b => b !== book);
+    await nav({view: 'library'}, true);
+  }, 'bad']]);
+async function dropAudio(b, c) {
+  for (const r of C.speeches(c.rows)) {
+    if (!r.role) continue;
+    const k = P.takeKey(settings.voice, b, r);
+    const shared = books.some(x => x.chapters.some(y => y !== c && C.speeches(y.rows).some(q => q.role && P.takeKey(settings.voice, x, q) === k)));
+    if (!shared && have.delete(k)) await S.del('audio', k);
+  }
+  await S.del('audio', 'mix ' + c.id);
+}
+const backup = () => saveFile(new Blob([JSON.stringify({app: 'audiobook-studio', books})], {type: 'application/json'}), 'Audiobook backup.json');
 async function restore(f) {
   let x;
   try { x = JSON.parse(await f.text()); } catch { x = {}; }
-  if (x.app !== 'audiobook-studio' || !Array.isArray(x.books)) { await ask('That is not a backup from this app', 'OK'); return false; }
+  if (x.app !== 'audiobook-studio' || !Array.isArray(x.books)) return say('That is not a backup from this app.', true);
   for (const b of x.books) {
     if (books.some(y => y.id === b.id) && !await ask(`Replace “${b.title}”?`, 'Use the backup copy')) continue;
     await S.put('books', b.id, b);
   }
   books = await S.all('books');
-  await choose(books.find(b => b.id === book?.id) || books[0] || null);
-  return true;
+  await nav({view: 'library'}, true);
+  say('Backup restored.');
 }
 
-function textView() {
-  if (chapter) {
-    const rows = C.speeches(chapter.rows);
-    return {action: ['Next: cast the voices', () => go('cast')], body: [h('h1', {}, chapter.name),
-      h('p', {className: 'soft'}, `${rows.length} lines · ${chapter.source.trim().split(/\s+/).length.toLocaleString()} words`),
-      h('div', {className: 'card prose'}, chapter.source.slice(0, 1500) + (chapter.source.length > 1500 ? '…' : '')),
-      btn('+ Add another chapter', () => choose(book, null), 'wide'),
-      btn('Delete this chapter', async () => {
-        if (!await ask(`Delete “${chapter.name}”?`, 'Delete chapter', 'Its script will be gone for good.')) return;
-        book.chapters = book.chapters.filter(c => c !== chapter);
-        await saveBook(); await choose(book);
-      }, 'plain bad')]};
-  }
-  const title = h('input', {placeholder: 'My book', autocomplete: 'off'});
-  const name = h('input', {value: 'Chapter ' + ((book?.chapters.length || 0) + 1), autocomplete: 'off'});
-  const area = h('textarea', {rows: 11, placeholder: 'Paste your chapter here'});
-  return {action: ['Continue', async () => {
+// ---------- adding a chapter ----------
+const SAMPLE = `The VHF radio clicked twice.
+
+“Do you see the light?”
+
+“Almost,” came the reply.
+
+*
+
+Out beyond the pier, the fog lifted.`;
+let draft = {};
+function newView() {
+  const mine = draft.book === (book?.id || '') && !route.sample ? draft : {};
+  const title = h('input', {placeholder: 'My book', autocomplete: 'off', value: mine.title || (route.sample ? 'Signal' : '')});
+  const name = h('input', {value: mine.name || 'Chapter ' + ((book?.chapters.length || 0) + 1), autocomplete: 'off'});
+  const area = h('textarea', {className: 'words', rows: 9, placeholder: 'Paste or write your chapter here', value: mine.text || (route.sample ? SAMPLE : '')});
+  const size = h('p', {className: 'soft'});
+  // Kept as you type, so switching apps to copy more text loses nothing.
+  const changed = () => {
+    size.textContent = area.value.trim() ? `${count(wordsIn(area.value), 'word')} · ${length(area.value)} of audio` : '';
+    draft = {book: book?.id || '', title: title.value, name: name.value, text: area.value};
+    S.put('kv', 'draft', draft);
+  };
+  for (const e of [title, name, area]) e.oninput = changed;
+  if (area.value) changed();
+  return {title: book?.title || 'New book', action: ['Continue', async () => {
     const source = area.value;
-    if (!source.trim()) return say('Paste some text first.', true);
-    if (!book) await newBook(title.value.trim() || 'My book');
+    if (!source.trim()) { area.focus(); return say('Paste some text first.', true); }
     const c = {id: crypto.randomUUID(), name: name.value.trim() || 'Chapter', source, rows: C.split(source)};
+    if (!book) {
+      book = {id: crypto.randomUUID(), title: title.value.trim() || 'My book', cover: books.length % SCENE_COUNT, roles: [{name: 'Narrator', notes: '', voice_id: null}], pronunciation: {}, chapters: [], opened: Date.now()};
+      books.push(book);
+    }
     book.chapters.push(c);
     await saveBook();
+    draft = {}; S.del('kv', 'draft');
     navigator.storage?.persist?.();
     say('');
-    tab = 'cast';
-    await choose(book, c);
-    scrollTo(0, 0);
-  }], body: [h('h1', {}, book ? 'Add a chapter' : 'Start your audiobook'),
-    !book && h('p', {}, 'Paste your text. An AI casts and directs it, and you hear every voice before you pay for a recording.'),
-    !book && field('Book title', title), field('Chapter', name), field('Text', area),
-    filePick('Open a text file instead', '.txt,.md,text/plain', async f => { area.value = await f.text(); })]};
+    await openChapter(c, true);
+  }], body: [h('div', {className: 'head'}, h('h1', {}, book ? 'Add a chapter' : 'Start with your text')),
+    !book && field('Book title', title), field('Chapter', name),
+    h('div', {className: 'stack'}, h('div', {className: 'row'}, h('span', {className: 'grow'}, pasteInto(area)), filePick('Open a file', '.txt,.md,text/plain', async f => { area.value = await f.text(); changed(); }, 'button', 'file')),
+      field('Text', area), size)]};
 }
 
 // ---------- writer AI, directly or through any chat app ----------
@@ -230,28 +293,39 @@ function useCast(b, c, reply) {
     + (silent ? ` ${silent} still need${silent > 1 ? '' : 's'} a voice.` : '') + notesText(notes);
 }
 async function castNow() {
-  say('Finding the characters…');
-  const b = book, c = chapter, done = useCast(b, c, await askWriter(C.castPrompt(b, c.source, voiceChoices())));
+  const b = book, c = chapter;
+  stage('Finding your characters', `Reading ${c.name}`);
+  const done = useCast(b, c, await askWriter(C.castPrompt(b, c.source, voiceChoices())));
   await S.put('books', b.id, b);
   return done;
 }
-const autoCast = () => work(castNow);
-const autoDirect = () => work(async job => {
-  if (!isCast(chapter)) await castNow();
-  if (job.stopped) return 'Stopped. Your cast is saved.';
-  const b = book, rows = chapter.rows, notes = [];
-  const todo = C.batches(rows).filter(x => x.some(r => !r.role || !r.instructions));
-  const list = todo.length ? todo : C.batches(rows);
+async function directNow(job, again) {
+  const b = book, rows = chapter.rows, notes = [], parts = C.batches(rows);
+  const list = again ? parts : parts.filter(x => x.some(r => !r.role || !r.instructions));
   for (const [i, part] of list.entries()) {
-    if (job.stopped) return 'Stopped. Finished parts are saved.';
-    say(`Writing directions, part ${i + 1} of ${list.length}…`, false, i / list.length);
+    if (job.stopped) return notes;
+    stage('Directing the performance', part.find(C.isSpeech)?.source || part[0].source, i / list.length);
     const prompt = C.directPrompt(b, rows, part, tagSet());
     let reply;
     try { reply = await askWriter(prompt); } catch (e) { if (e.status || !/JSON/.test(e.message)) throw e; reply = await askWriter(prompt); }
     notes.push(...C.applyDirection(b, part, reply, tagSet()));
     await S.put('books', b.id, b);
   }
-  return 'Script ready.' + notesText(notes);
+  return notes;
+}
+// One tap from text to a cast and a directed script.
+const prepare = () => work('Finding your characters', async job => {
+  const found = await castNow();
+  await go('cast');
+  if (job.stopped) return 'Stopped. Your cast is saved.';
+  const notes = await directNow(job);
+  return job.stopped ? 'Stopped. Finished parts are saved.' : found + notesText(notes);
+});
+const autoCast = () => work('Finding your characters', castNow);
+const autoDirect = again => work('Directing the performance', async job => {
+  if (!isCast(chapter)) await castNow();
+  const notes = await directNow(job, again);
+  return job.stopped ? 'Stopped. Finished parts are saved.' : 'Script ready.' + notesText(notes);
 });
 const tagSet = () => P.usesTags(settings.voice) ? tags : new Set();
 
@@ -261,14 +335,14 @@ function pasteSheet(kind) {
   function step(i) {
     const prompt = cast ? C.castPrompt(book, chapter.source, voiceChoices()) : C.directPrompt(book, chapter.rows, parts[i], tagSet());
     const area = h('textarea', {rows: 6, placeholder: 'Paste the whole reply here'}), msg = h('p', {className: 'bad', role: 'alert'});
-    const copy = btn('Copy request', async () => {
+    const copy = btn('Copy the request', async () => {
       try { await navigator.clipboard.writeText(prompt); copy.textContent = 'Copied ✓'; }
       catch { saveFile(new Blob([prompt], {type: 'text/plain'}), 'request.txt'); }
     }, 'main');
     d.fill(cast ? 'Use a chat app' : parts.length > 1 ? `Use a chat app · part ${i + 1} of ${parts.length}` : 'Use a chat app',
-      h('p', {}, 'Works with ChatGPT, Gemini, Claude or any other. No key needed for this step.'),
-      h('h2', {}, '1. Send this to the chat app'), copy,
-      h('h2', {}, '2. Paste its reply here'), area, msg,
+      h('p', {className: 'soft'}, 'Works with ChatGPT, Gemini, Claude or any other. No key needed.'),
+      h('h2', {}, '1. Send this to your chat app'), copy,
+      h('h2', {}, '2. Paste its reply here'), area, pasteInto(area), msg,
       btn(i + 1 < parts.length ? 'Use reply and continue' : 'Use reply', async () => {
         try {
           const reply = C.parseReply(area.value);
@@ -276,6 +350,7 @@ function pasteSheet(kind) {
           await saveBook(); draw();
           if (i + 1 < parts.length) return step(i + 1);
           d.shut();
+          await go(cast ? 'cast' : 'script');
           say(done);
         } catch (e) { msg.textContent = e.message; }
       }, 'main'));
@@ -283,33 +358,57 @@ function pasteSheet(kind) {
   step(0);
 }
 
-// ---------- cast ----------
-const demo = id => demos.find(d => d.id === id);
-function playDemo(id) {
-  const src = new URL(`voices/${id}.mp3`, location.href).href;
-  if (player.src === src && !player.paused) return player.pause();
-  player.src = src;
-  player.play().catch(() => say('This demo could not be played.', true));
+// ---------- a chapter ----------
+const lines = () => C.speeches(chapter.rows);
+const recorded = r => !!r.role && have.has(P.takeKey(settings.voice, book, r));
+const chapterMenu = () => menu(chapter.name, [
+  ['Read the original text', count(wordsIn(chapter.source), 'word'), () => sheet(chapter.name, h('div', {className: 'full'}, chapter.source))],
+  isCast(chapter) && ['Look for characters again', 'Keeps the cast you have', autoCast],
+  isCast(chapter) && ['Direct the script again', 'Replaces every speaker and direction', async () => { if (await ask('Direct the whole chapter again?', 'Replace directions', 'This replaces every speaker and direction in this chapter. Your words stay the same.')) autoDirect(true); }],
+  isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', '', () => pasteSheet('cast')], ['Direct the script', '', () => pasteSheet('direct')]])],
+  ['Pronunciation', 'How names and odd words are said', editWords],
+  ['Rename chapter', '', async () => { const t = await askText('Chapter name', chapter.name); if (t) { chapter.name = t; await saveBook(); draw(); } }],
+  ['Delete chapter', '', async () => {
+    if (!await ask(`Delete “${chapter.name}”?`, 'Delete chapter', 'Its script and recordings will be gone for good.')) return;
+    await dropAudio(book, chapter);
+    book.chapters = book.chapters.filter(c => c !== chapter);
+    await saveBook(); $('back').click();
+  }, 'bad']]);
+function setupView() {
+  const step = (ic, title, text) => h('div', {}, icon(ic), h('span', {}, h('b', {}, title), h('small', {}, text)));
+  return {action: ['Prepare with AI', prepare, 'spark'], body: [h('div', {className: 'head'}, h('h1', {}, chapter.name), h('p', {className: 'soft'}, `${count(wordsIn(chapter.source), 'word')} · ${length(chapter.source)} of audio`)),
+    h('div', {className: 'excerpt'}, chapter.source.trim().slice(0, 500)),
+    h('div', {className: 'steps'}, step('cast', 'Finds who speaks', 'Every character gets their own voice.'), step('script', 'Directs each line', 'Tone, pace and pauses. Your words never change.'), step('listen', 'Then it’s your call', 'Hear the voices and change anything before you record.')),
+    btn('Set it up another way', () => menu('Set it up another way', [
+      ['Use a chat app', 'ChatGPT, Claude, Gemini or any other. No key needed.', () => pasteSheet('cast')],
+      ['Do it by hand', 'Choose the roles, voices and directions yourself', async () => { chapter.cast = true; await saveBook(); go('cast'); }]]), 'quiet wide')]};
 }
-const voiceName = id => demo(id)?.name || id;
+function chapterView() {
+  if (!isCast(chapter)) return {title: book.title, more: chapterMenu, ...setupView()};
+  return {title: book.title, more: chapterMenu, tabs: true, ...({cast: castView, script: scriptView, listen: listenView}[route.tab] || castView)()};
+}
+
+// ---------- cast ----------
 function castView() {
-  const canDemo = P.usesDemos(settings.voice), fresh = !isCast(chapter);
-  const ready = book.roles.every(r => r.voice_id);
-  return {action: fresh ? ['Find characters with AI', autoCast] : ready ? ['Next: direct the script', () => go('script')] : ['Find missing voices with AI', autoCast], body: [h('h1', {}, 'Cast'),
-    fresh && h('p', {}, 'The AI reads your chapter, finds who speaks and suggests a voice for each. You can change anything.'),
-    book.roles.map((r, i) => h('div', {className: 'card role c' + i % COLORS},
-      h('div', {className: 'row'}, h('h2', {className: 'grow'}, r.name), btn('Edit', () => editRole(r), 'plain')),
-      r.notes && h('p', {className: 'soft clamp'}, r.notes),
-      h('div', {className: 'row'}, canDemo && demo(r.voice_id) && playButton(r.voice_id),
-        btn(r.voice_id ? voiceName(r.voice_id) : 'Choose a voice', () => pickVoice(r), 'grow left')))),
-    h('div', {className: 'pair'}, btn('+ Add role', () => editRole()), btn('Use a chat app', () => pasteSheet('cast'))),
-    fresh ? btn('Skip, no new characters', async () => { chapter.cast = true; await saveBook(); draw(); }, 'wide') : btn('Check for characters again', autoCast, 'wide'),
-    btn('Pronunciation' + (Object.keys(book.pronunciation).length ? ` (${Object.keys(book.pronunciation).length})` : ''), editWords, 'wide')]};
+  const silent = book.roles.filter(r => !r.voice_id).length, said = new Map();
+  for (const r of lines()) said.set(r.role, (said.get(r.role) || 0) + 1);
+  return {action: silent && voiceChoices().length ? ['Choose missing voices with AI', autoCast, 'spark'] : ['See the script', () => go('script')], body: [
+    h('div', {className: 'head'}, h('h1', {}, 'Meet your cast'), h('p', {className: 'soft'}, silent ? `${silent} still need${silent > 1 ? '' : 's'} a voice.` : 'Tap a face to hear them. Tap a voice to change it.')),
+    h('div', {className: 'stack'}, book.roles.map(r => {
+      const d = demo(r.voice_id), who = personOf(r.name), n = said.get(r.name);
+      return h('div', {className: 'role'},
+        d ? h('button', {type: 'button', className: 'face ' + who, ariaLabel: `Hear ${d.name}`, onclick: e => hear(demoSrc(d.id), e.currentTarget)}, initials(r.name), badge()) : face(r.name),
+        h('span', {}, h('h2', {}, r.name), h('small', {}, n ? count(n, 'line') : 'Not in this chapter')),
+        iconBtn('more', `Edit ${r.name}`, () => editRole(r)),
+        r.notes && h('p', {className: 'soft'}, r.notes),
+        h('button', {type: 'button', className: 'voice' + (r.voice_id ? '' : ' need'), onclick: () => pickVoice(r)}, r.voice_id ? voiceName(r.voice_id) : 'Choose a voice', icon('next')));
+    })),
+    btn('Someone missing?', () => menu('Someone missing?', [['Look again with AI', 'Keeps the cast you have', autoCast], ['Add them myself', '', () => editRole()]]), 'quiet wide')]};
 }
 function editWords() {
   const area = h('textarea', {rows: 7, autocapitalize: 'none', placeholder: 'VHF = V H F\nSiobhan = Shivawn',
     value: Object.entries(book.pronunciation).map(([k, v]) => `${k} = ${v}`).join('\n')});
-  const d = sheet('Pronunciation', h('p', {}, 'One per line: how it is written = how to say it. Applies to the whole book.'), area, btn('Save', async () => {
+  const d = sheet('Pronunciation', h('p', {className: 'soft'}, 'One per line: how it is written = how to say it. Applies to the whole book.'), area, btn('Save', async () => {
     book.pronunciation = Object.fromEntries(area.value.split('\n').map(l => l.split('=')).filter(p => p.length > 1 && p[0].trim() && p.slice(1).join('=').trim())
       .map(([k, ...v]) => [k.trim(), v.join('=').trim()]));
     await saveBook(); d.shut(); draw();
@@ -317,116 +416,123 @@ function editWords() {
 }
 function editRole(r) {
   const name = h('input', {value: r?.name || '', autocomplete: 'off'}), notes = h('textarea', {rows: 4, value: r?.notes || ''}), msg = h('p', {className: 'bad', role: 'alert'});
-  const d = sheet(r ? 'Edit role' : 'Add role', field('Name', name), field('How they sound', notes), msg,
+  const d = sheet(r ? 'Edit character' : 'Add a character', field('Name', name), field('How they sound', notes), msg,
     btn('Save', async () => {
       const n = name.value.trim();
-      if (!n || book.roles.some(x => x !== r && x.name.toLowerCase() === n.toLowerCase())) { msg.textContent = 'Use a name no other role has.'; return; }
+      if (!n || book.roles.some(x => x !== r && x.name.toLowerCase() === n.toLowerCase())) { msg.textContent = 'Use a name no one else has.'; return; }
       if (r) {
         for (const c of book.chapters) for (const x of c.rows) if (x.role === r.name) x.role = n;
         Object.assign(r, {name: n, notes: notes.value.trim()});
       } else book.roles.push({name: n, notes: notes.value.trim(), voice_id: null});
       await saveBook(); d.shut(); draw();
     }, 'main'),
-    r && r.name !== 'Narrator' && btn('Remove role', async () => {
+    r && r.name !== 'Narrator' && btn('Remove character', async () => {
       if (!await ask(`Remove ${r.name}?`, 'Remove', 'Their lines will need a new speaker.')) return;
       book.roles = book.roles.filter(x => x !== r);
       for (const c of book.chapters) for (const x of c.rows) if (x.role === r.name) x.role = null;
       await saveBook(); d.shut(); draw();
-    }, 'plain bad'));
-}
-function playButton(id) {
-  return h('button', {type: 'button', className: 'round', ariaLabel: `Hear ${voiceName(id)}`, onclick: () => playDemo(id)}, icon('play'));
-}
-// Search box over a long list, for voices and models.
-function searchList(items, match, view, hint) {
-  const list = h('div'), find = h('input', {type: 'search', placeholder: hint, ariaLabel: hint, autocapitalize: 'none', oninput: show});
-  function show() {
-    const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = items.filter(v => { const all = match(v).toLowerCase().split(/[\s,;./:_-]+/); return words.every(w => all.some(x => x.startsWith(w)) || match(v).toLowerCase().includes(w) && w.length > 5); });
-    list.replaceChildren(...hits.slice(0, 80).map(view), hits.length > 80 ? h('p', {className: 'soft'}, `Search to see ${hits.length - 80} more.`) : hits.length ? '' : h('p', {className: 'soft'}, 'Nothing matches.'));
-  }
-  show();
-  return [items.length > 8 && find, list];
+    }, 'quiet wide bad'));
 }
 function pickVoice(role) {
   const ids = settings.voice.voices || [];
   const items = P.usesDemos(settings.voice) ? [...demos, ...ids.filter(id => !demo(id)).map(id => ({id, name: id}))] : ids.map(id => ({id, name: id}));
-  const d = sheet('Voice for ' + role.name);
-  const use = async (id, other) => {
-    if (other && !await ask(`${other.name} already uses this voice`, 'Use it for both')) return;
+  let pick = role.voice_id;
+  const d = sheet('Voice for ' + role.name), yes = btn('', () => use(pick), 'main');
+  const use = async id => {
+    const other = book.roles.find(r => r !== role && r.voice_id === id);
+    if (other && !await ask(`${other.name} already has this voice`, 'Use it for both')) return;
     role.voice_id = id;
+    voice.pause();
     await saveBook(); d.shut(); draw();
   };
-  const own = btn('Type a voice ID', async () => { const id = await askText('Voice ID', role.voice_id || '', {autocapitalize: 'none'}); if (id) use(id); }, items.length ? 'plain' : 'main');
-  d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft clamp'}, role.notes),
-    items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.kind, v.note].join(' '), v => {
-      const other = book.roles.find(r => r !== role && r.voice_id === v.id);
-      return h('div', {className: 'item'}, v.note && playButton(v.id),
-        h('button', {type: 'button', className: 'grow left plain' + (v.id === role.voice_id ? ' chosen' : ''), onclick: () => use(v.id, other)},
-          h('span', {}, h('b', {}, v.name), h('small', {}, [other ? 'Used by ' + other.name : '', v.sex, v.accent, v.note].filter(Boolean).join(' · ')))));
-    }, 'Search, such as british female'), own);
+  const label = () => { yes.disabled = !pick; yes.textContent = pick ? `Use ${voiceName(pick)}` : 'Choose a voice'; };
+  label();
+  const own = btn('Type a voice ID', async () => { const id = await askText('Voice ID', role.voice_id || '', {autocapitalize: 'none'}); if (id) use(id); }, items.length ? 'quiet wide' : 'main');
+  // Tapping a voice plays it and marks it, so you can listen your way down the list.
+  const row = v => {
+    const other = book.roles.find(r => r !== role && r.voice_id === v.id);
+    const tone = v.sex === 'Female' ? 'p3' : v.sex === 'Male' ? 'p2' : 'p7';
+    return h('button', {type: 'button', className: 'item' + (v.id === pick ? ' on' : ''), onclick: e => {
+      const el = e.currentTarget;
+      d.querySelectorAll('.item.on').forEach(x => x.classList.remove('on'));
+      el.classList.add('on');
+      pick = v.id; label();
+      if (v.note) hear(demoSrc(v.id), el.querySelector('.face'));
+    }}, h('span', {className: 'face ' + tone}, v.name[0].toUpperCase(), v.note && badge()),
+    h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent].filter(Boolean).join(' · ')), v.note && h('small', {}, v.note), other && h('small', {}, `Used by ${other.name}`)));
+  };
+  const accents = [...new Set(items.map(v => v.accent).filter(Boolean))];
+  d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft'}, role.notes),
+    items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.kind, v.note].join(' '), row, 'Search voices', items.some(v => v.sex) ? ['Female', 'Male', ...accents] : []),
+    own, items.length > 0 && h('div', {className: 'foot'}, yes));
+  const end = d.onclose;
+  d.onclose = () => { voice.pause(); end(); };
 }
 
 // ---------- script ----------
-const recorded = r => !!r.role && have.has(P.takeKey(settings.voice, book, r));
-function rowView(r) {
-  if (r.break) return h('p', {className: 'break'}, '• • •');
-  const state = r.error ? ['Problem', 'bad'] : recorded(r) ? ['Recorded', 'good'] : !r.role || !r.instructions ? ['Needs direction', ''] : ['', ''];
-  return h('button', {type: 'button', className: 'line ' + (r.role ? colorOf(r.role) : 'none'), onclick: () => openLine(r)},
-    h('span', {className: 'who'}, h('b', {}, r.role || 'Who says this?'), h('small', {className: state[1]}, state[0])),
-    h('span', {}, (r.text ?? r.source).split(/(\[[a-z ]+\])/).map((x, i) => i % 2 ? h('i', {className: 'cue'}, x.slice(1, -1)) : x)));
+const show = text => text.split(/(\[[a-z ]+\])/).map((x, i) => i % 2 ? h('span', {className: 'cue'}, x.slice(1, -1)) : x);
+function scriptView() {
+  const all = lines(), ready = all.filter(r => r.role && r.instructions).length, done = ready === all.length;
+  let last;
+  return {action: done ? recordAction() : [ready ? 'Continue directing' : 'Direct with AI', () => autoDirect(), 'spark'], body: [
+    h('div', {className: 'head'}, h('h1', {}, 'The script'), h('p', {className: 'soft'}, done ? 'Tap any line to change who says it and how.' : `${ready} of ${count(all.length, 'line')} ready.`)),
+    h('div', {className: 'page'}, chapter.rows.map(r => {
+      if (r.break) { last = null; return h('p', {className: 'break'}, '•••'); }
+      const state = r.error ? ['Problem', 'bad'] : recorded(r) ? ['', 'check'] : !r.role || !r.instructions ? ['To direct', ''] : null, again = last === r.role && !state;
+      last = r.role;
+      return h('button', {type: 'button', className: 'line', onclick: () => openLine(r)},
+        !again && h('span', {className: 'who ' + (r.role ? personOf(r.role) : 'none')}, r.role || 'Who says this?', state && h('span', {className: 'state ' + state[1], ariaLabel: state[1] === 'check' ? 'Recorded' : null}, state[1] === 'check' ? icon('check') : state[0])),
+        show(r.text != null && C.isSpeech(r) ? r.source[0] + r.text + r.source.at(-1) : r.text ?? r.source));
+    }))]};
 }
 async function openLine(r) {
   const key = r.role && P.takeKey(settings.voice, book, r), blob = key && await S.get('audio', key);
-  const rows = C.speeches(chapter.rows), at = rows.indexOf(r);
-  const role = h('select', {}, h('option', {value: ''}, 'Choose a speaker'), book.roles.map(x => h('option', {value: x.name}, x.name)));
-  role.value = r.role || '';
-  const how = h('textarea', {rows: 3, maxLength: 1000, value: r.instructions}), words = h('textarea', {rows: 3, value: r.text ?? C.unquote(r.source)});
-  const slider = (label, value, min, max, step, show) => {
-    const out = h('output', {}, show(value)), input = h('input', {type: 'range', min, max, step, value, oninput: e => { out.textContent = show(+e.target.value); }});
-    return [h('label', {}, h('span', {className: 'who'}, label, out), input), input];
+  const all = lines(), at = all.indexOf(r);
+  let who = r.role;
+  const people = h('div', {className: 'chips', role: 'group', ariaLabel: 'Speaker'}, book.roles.map(x => h('button', {type: 'button', className: 'chip', ariaPressed: String(x.name === who), onclick: e => {
+    who = x.name;
+    for (const c of people.children) c.setAttribute('aria-pressed', c === e.currentTarget);
+  }}, face(x.name, true), x.name)));
+  const how = h('textarea', {rows: 3, maxLength: 1000, value: r.instructions}), words = h('textarea', {rows: 2, className: 'words', value: r.text ?? C.unquote(r.source)});
+  const slider = (label, value, min, max, step, text) => {
+    const out = h('span', {}, text(value)), input = h('input', {type: 'range', min, max, step, value, oninput: e => { out.textContent = text(+e.target.value); }});
+    return [h('label', {}, h('span', {className: 'between'}, label, out), input), input];
   };
   const [gapField, gap] = slider('Pause after', Math.min(r.gap_ms, 3000), 0, 3000, 10, v => (v / 1000).toFixed(2) + ' s');
   const [dbField, db] = slider('Volume', r.gain_db, -12, 6, 1, v => (v > 0 ? '+' : '') + v + ' dB');
   const save = async () => {
     const t = words.value.trim(), before = JSON.stringify(r);
-    r.role = role.value || null;
+    r.role = who || null;
     r.instructions = how.value.trim();
     if (!t || t === C.unquote(r.source)) delete r.text; else r.text = t;
     if (+gap.value !== Math.min(r.gap_ms, 3000)) r.gap_ms = +gap.value;
     r.gain_db = +db.value;
-    if (JSON.stringify(r) !== before) { delete r.error; mixed = null; await saveBook(); draw(); }
+    if (JSON.stringify(r) !== before) { delete r.error; await saveBook(); draw(); }
   };
-  const d = sheet(`Line ${at + 1} of ${rows.length}`,
-    blob && h('audio', {controls: true, src: URL.createObjectURL(blob)}),
+  const url = blob && URL.createObjectURL(blob);
+  const d = sheet(`Line ${at + 1} of ${all.length}`,
     r.error && h('p', {className: 'bad'}, r.error),
-    r.link && h('div', {className: 'pair'}, h('a', {href: r.link, target: '_blank', rel: 'noopener noreferrer', className: 'button'}, 'Download take'),
+    r.link && h('div', {className: 'row'}, h('a', {href: r.link, target: '_blank', rel: 'noopener noreferrer', className: 'button'}, 'Download take'),
       filePick('Add that file', 'audio/*', async f => {
         try { const buf = await f.arrayBuffer(); await A.decode(buf.slice(0)); await keep(r, key, buf); await saveBook(); d.shut(); draw(); }
-        catch (x) { say(x.message, true); d.shut(); }
-      }, 'button')),
-    field('Speaker', role), field('How to say it', how), field('Words', words), gapField, dbField,
-    btn(blob ? 'Record again' : 'Record this line', async () => {
-      await save();
-      if (!r.role) return ask('Choose who says this line first', 'OK');
-      const now = P.takeKey(settings.voice, book, r), job = await S.get('jobs', now);
-      const dead = ['failed', 'expired', 'cancelled', 'canceled'].includes(job?.state) || job?.pending && Date.now() - job.at > 23 * 3600e3;
-      if (have.has(now) || dead) { r.version++; await saveBook(); }
-      d.shut();
-      record([r]);
-    }, 'main'),
-    h('div', {className: 'pair'}, at > 0 ? btn('← Previous', async () => { d.shut(); openLine(rows[at - 1]); }) : h('span'),
-      at + 1 < rows.length ? btn('Next →', async () => { d.shut(); openLine(rows[at + 1]); }) : h('span')));
-  d.done = save;
-}
-function scriptView() {
-  const rows = C.speeches(chapter.rows), ready = rows.filter(r => r.role && r.instructions).length, all = ready === rows.length;
-  return {action: all ? ['Next: record and listen', () => go('listen')] : [ready ? 'Continue directing with AI' : 'Direct with AI', autoDirect], body: [h('h1', {}, 'Script'),
-    h('p', {className: 'soft'}, all ? 'Tap any line to change it.' : ready ? `${ready} of ${rows.length} lines are ready.` : 'The AI marks who says each line and how. Your words stay the same.'),
-    h('div', {className: 'pair'}, btn('Use a chat app', () => pasteSheet(isCast(chapter) ? 'direct' : 'cast')), all && btn('Direct again', async () => {
-      if (await ask('Direct the whole chapter again?', 'Replace directions', 'This replaces every speaker and direction in this chapter.')) autoDirect();
-    })),
-    chapter.rows.map(rowView)]};
+        catch (x) { d.shut(); say(x.message, true); }
+      })),
+    people, field('Words', words), field('How to say it', how),
+    h('details', {}, h('summary', {}, 'Pause and volume'), gapField, dbField),
+    h('div', {className: 'row'}, blob && btn('Play', e => hear(url, e.currentTarget), 'even', 'play'),
+      btn(blob ? 'Record again' : 'Record this line', async () => {
+        await save();
+        if (!r.role) return ask('Choose who says this line first', 'OK');
+        const now = P.takeKey(settings.voice, book, r), job = await S.get('jobs', now);
+        const dead = ['failed', 'expired', 'cancelled', 'canceled'].includes(job?.state) || job?.pending && Date.now() - job.at > 23 * 3600e3;
+        if (have.has(now) || dead) { r.version++; await saveBook(); }
+        d.shut();
+        if (await record([r]) && recorded(r)) openLine(r);
+      }, blob ? 'even' : 'main')),
+    h('div', {className: 'row'}, btn('Previous', async () => { d.shut(); openLine(all[at - 1]); }, 'quiet even'), btn('Next', async () => { d.shut(); openLine(all[at + 1]); }, 'quiet even')));
+  const [prev, next] = [...d.querySelectorAll('.quiet.even')];
+  prev.disabled = at === 0; next.disabled = at + 1 === all.length;
+  d.done = () => { voice.pause(); if (url) URL.revokeObjectURL(url); return save(); };
 }
 
 // ---------- recording and listening ----------
@@ -439,7 +545,9 @@ async function each(list, n, fn) {
   const queue = [...list];
   await Promise.all(Array.from({length: n}, async () => { while (queue.length) await fn(queue.shift()); }));
 }
-const record = rows => work(async job => {
+// `after` runs on the same working screen, so recording flows straight into the finished chapter.
+const record = (rows, after) => work('Getting the price', async job => {
+  const stopWith = text => { job.stopped = true; return text; };
   const v = settings.voice, b = book, bad = C.problems(b, rows);
   if (bad.length) throw Error('Before recording: ' + bad.slice(0, 4).join('; ').replace(/\bt0*(\d+)/g, 'line $1') + (bad.length > 4 ? '…' : '') + '.');
   const key = await needKey(v.base);
@@ -448,21 +556,22 @@ const record = rows => work(async job => {
     const k = P.takeKey(v, b, r);
     if (!have.has(k) && !seen.has(k)) { seen.add(k); todo.push({r, k, req: P.takeRequest(v, b, r), job: await S.get('jobs', k) || {}}); }
   }
-  if (!todo.length) return 'These lines are already recorded.';
+  if (!todo.length) return after ? await after() : 'These lines are already recorded.';
   const store = t => j => S.put('jobs', t.k, j);
   if (v.type === 'spicy') {
     let n = 0;
     await each(todo, 3, async t => {
       if (job.stopped) return;
       t.max = await P.quote(v, key, t.req, t.job, store(t));
-      say(`Getting the price, ${++n} of ${todo.length}…`, false, n / todo.length);
+      stage('Getting the price', `${++n} of ${count(todo.length, 'line')}`, n / todo.length);
     });
-    if (job.stopped) return 'Stopped. Nothing was bought.';
+    if (job.stopped) return stopWith('Stopped. Nothing was bought.');
     const total = todo.reduce((s, t) => s + t.max, 0);
-    if (total && !await ask(`Record ${todo.length} line${todo.length > 1 ? 's' : ''} for up to ${usd(total)}?`, 'Record')) return 'Nothing was bought.';
-  } else if (!await ask(`Record ${todo.length} line${todo.length > 1 ? 's' : ''}?`, 'Record', `${serviceName(v.base)} bills you at its own rates and gives no price here.`)) return 'Nothing was bought.';
+    if (total && !await ask(todo.length > 1 ? 'Ready to record?' : 'Record this line?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `The most ${serviceName(v.base)} will charge for ${count(todo.length, 'line')}. Keep the app open while it records.`)])) return stopWith('Nothing was bought.');
+  } else if (!await ask(`Record ${count(todo.length, 'line')}?`, 'Record', `${serviceName(v.base)} bills you at its own rates and gives no price here. Keep the app open while it records.`)) return stopWith('Nothing was bought.');
   let done = 0, failed = 0, fatal = null;
-  say(`Recording, 0 of ${todo.length}. Keep the app open.`, false, 0);
+  const title = () => todo.length > 1 ? `Recording ${Math.min(done + failed + 1, todo.length)} of ${todo.length}` : 'Recording';
+  stage(title(), todo[0].r.source, 0);
   await each(todo, 3, async t => {
     if (job.stopped || fatal) return;
     try {
@@ -476,45 +585,140 @@ const record = rows => work(async job => {
       if (e.link) t.r.link = e.link;
       if (e.fatal) fatal = e;
     }
-    if (!job.stopped) say(`Recording, ${done} of ${todo.length}. Keep the app open.`, false, (done + failed) / todo.length);
+    if (!job.stopped) stage(title(), `${t.r.role}: ${t.r.source}`, (done + failed) / todo.length);
   });
   await S.put('books', b.id, b);
   if (fatal) throw fatal;
-  if (job.stopped) return `Stopped with ${done} recorded. Record again to continue.`;
-  if (failed) throw Error(`${done} recorded, ${failed} had a problem. Record again to retry, or open the marked lines in Script.`);
-  return 'Recorded. Press play to listen.';
+  if (job.stopped) return `Stopped with ${done} recorded. Tap record to continue.`;
+  if (failed) throw Error(`${done} recorded, ${failed} had a problem. Tap record to try again, or open the marked lines in Script.`);
+  return after ? await after() : '';
 });
 
-let mixed = null;
-const makeMix = (rows, name) => work(async () => {
+// ---------- the finished chapter ----------
+// A mix is out of date once any take, pause or volume in it changes.
+const mixOf = rows => rows.map(r => [P.takeKey(settings.voice, book, r), r.gap_ms, r.gain_db].join()).reduce((n, t) => { for (let i = 0; i < t.length; i++) n = Math.imul(n ^ t.charCodeAt(i), 16777619); return n >>> 0; }, 2166136261) + ' ' + rows.length;
+const sampleOf = () => lines().slice(0, 8);
+function mixTakes(rows, title, wantWav) {
   const v = settings.voice, takes = [];
   for (const [i, r] of chapter.rows.entries()) {
     if (r.break || !rows.includes(r)) continue;
     const next = chapter.rows[i + 1], k = P.takeKey(v, book, r);
-    takes.push({load: () => S.get('audio', k), gap: next?.break ? next.gap_ms : r.gap_ms,
+    takes.push({id: r.id, load: () => S.get('audio', k), gap: next?.break ? next.gap_ms : r.gap_ms,
       db: (r.gain_db || 0) - (/\[whispering\]/.test(r.text || '') ? 2.2 : 0)});
   }
-  say('Mixing…');
-  mixed = {chapter: chapter.id, name, ...await A.mix(takes, n => say(`Mixing, ${n} of ${takes.length}…`, false, n / takes.length))};
-  return '';
-});
+  stage(title, chapter.name, 0);
+  return A.mix(takes, n => stage(title, chapter.name, n / takes.length), wantWav);
+}
+async function buildMix(rows) {
+  const c = chapter, sig = mixOf(rows), {mp3, seconds, cues} = await mixTakes(rows, 'Putting it together');
+  mixed = {id: c.id, sig, sample: rows.length < lines().length, mp3, seconds, cues};
+  await S.put('audio', 'mix ' + c.id, mixed);
+}
+const makeMix = async rows => { if (await work('Putting it together', () => buildMix(rows))) togglePlay(); };
+async function recordAndMix(rows) {
+  if (await record(rows, async () => { await buildMix(rows); await go('listen'); })) togglePlay();
+}
+function recordAction() {
+  const all = lines(), n = all.filter(recorded).length, sample = sampleOf();
+  if (n === all.length) return ['Listen', () => go('listen'), 'listen'];
+  return all.length <= 10 || sample.every(recorded) ? [n ? 'Record the rest' : 'Record the chapter', () => recordAndMix(all)] : ['Record a short sample', () => recordAndMix(sample)];
+}
+// The mix that fits the script as it is now, if there is one.
+function current() {
+  if (mixed?.id !== chapter.id) return null;
+  const all = lines();
+  if (mixed.sig === mixOf(all) && all.every(recorded)) return mixed;
+  return mixed.sample && !all.every(recorded) && mixed.sig === mixOf(sampleOf()) ? mixed : null;
+}
+const player = new Audio();
+let playing = null, onTick = () => {}, speed = 1;
+function loadPlayer() {
+  if (playing?.mix === mixed) return;
+  if (playing) URL.revokeObjectURL(playing.url);
+  playing = {mix: mixed, url: URL.createObjectURL(mixed.mp3)};
+  player.src = playing.url;
+  if (navigator.mediaSession) {
+    navigator.mediaSession.metadata = new MediaMetadata({title: chapter.name, artist: book.title, artwork: [{src: 'icon-512.png', sizes: '512x512', type: 'image/png'}]});
+    for (const [name, fn] of [['play', () => player.play()], ['pause', () => player.pause()], ['seekbackward', () => skip(-15)], ['seekforward', () => skip(15)], ['seekto', e => seek(e.seekTime)]]) navigator.mediaSession.setActionHandler(name, fn);
+  }
+}
+const seek = t => { player.currentTime = Math.max(0, Math.min(mixed.seconds, t)); onTick(); };
+const skip = n => seek(player.currentTime + n);
+function togglePlay() {
+  if (!current()) return;
+  voice.pause();
+  loadPlayer();
+  player.playbackRate = speed;
+  if (player.paused) player.play().catch(() => {}); else player.pause();
+}
+for (const e of ['timeupdate', 'play', 'pause', 'ended']) player.addEventListener(e, () => onTick());
+
+function playerView(mix) {
+  loadPlayer();
+  const byId = new Map(lines().map(r => [r.id, r])), BARS = 72, W = 360;
+  const at = t => mix.cues.findLast(c => c.start <= t) || mix.cues[0];
+  // Each bar takes the colour of whoever is speaking.
+  const wave = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  wave.setAttribute('class', 'wave'); wave.setAttribute('viewBox', `0 0 ${W} 64`); wave.setAttribute('preserveAspectRatio', 'none');
+  const loud = mix.cues.reduce((m, c) => c.levels.reduce((n, x) => Math.max(n, x), m), 1);
+  const bars = Array.from({length: BARS}, (_, i) => {
+    const a = i / BARS * mix.seconds, b = (i + 1) / BARS * mix.seconds;
+    let peak = 0, who = at((a + b) / 2);
+    for (const c of mix.cues) if (c.end > a && c.start < b)
+      for (let k = Math.max(0, Math.floor((a - c.start) * 10)); k < c.levels.length && c.start + k / 10 < b; k++) if (c.levels[k] > peak) { peak = c.levels[k]; who = c; }
+    const tall = 5 + 57 * (peak / loud) ** 1.4, bar = document.createElementNS(wave.namespaceURI, 'rect');
+    for (const [k, v] of Object.entries({x: i * W / BARS + 1, y: 32 - tall / 2, width: W / BARS - 2, height: tall, rx: 1.5, class: personOf(byId.get(who.id)?.role)})) bar.setAttribute(k, v);
+    wave.append(bar);
+    return bar;
+  });
+  const range = h('input', {type: 'range', min: 0, max: mix.seconds, step: .1, ariaLabel: 'Position', oninput: () => seek(+range.value)});
+  const goBtn = iconBtn('play', 'Play', togglePlay, 'icon go'), now = h('span'), lineBtn = h('button', {type: 'button', className: 'now', onclick: () => { player.pause(); openLine(shown); }});
+  let shown;
+  onTick = () => {
+    if (!wave.isConnected) return;
+    const t = player.currentTime, row = byId.get(at(t).id);
+    range.value = t;
+    range.setAttribute('aria-valuetext', `${time(t)} of ${time(mix.seconds)}`);
+    now.textContent = time(t);
+    bars.forEach((b, i) => b.classList.toggle('done', (i + .5) / BARS <= t / mix.seconds));
+    const state = player.paused ? 'Play' : 'Pause';
+    if (goBtn.ariaLabel !== state) { goBtn.ariaLabel = state; goBtn.replaceChildren(icon(state.toLowerCase())); }
+    if (row !== shown) {
+      shown = row;
+      lineBtn.replaceChildren(face(row.role), h('span', {className: 'grow'}, h('small', {}, row.role), h('q', {}, C.stripTags(row.text != null && C.isSpeech(row) ? row.source[0] + row.text + row.source.at(-1) : row.text ?? row.source))), icon('next'));
+    }
+  };
+  const jump = (name, label, n) => { const b = iconBtn(name, label, () => skip(n)); b.append(h('i', {}, '15')); return b; };
+  const pace = btn(speed + '×', () => { speed = {1: 1.25, 1.25: 1.5, 1.5: .85, .85: 1}[speed]; player.playbackRate = speed; pace.textContent = speed + '×'; }, 'speed');
+  pace.ariaLabel = 'Speed';
+  setTimeout(onTick);
+  return h('div', {className: 'player'}, cover(book), h('div', {className: 'head'}, h('h1', {}, chapter.name), mix.sample && h('p', {className: 'soft'}, `Sample, first ${mix.cues.length} lines`)),
+    h('div', {className: 'scrub'}, wave, range), h('div', {className: 'times'}, now, h('span', {}, time(mix.seconds))),
+    h('div', {className: 'transport'}, pace, jump('back15', 'Back 15 seconds', -15), goBtn, jump('fwd15', 'Forward 15 seconds', 15), h('span')),
+    lineBtn, !mix.sample && btn('Save or share', exportMenu, 'wide', 'share'));
+}
+const exportName = () => fileName(`${book.title} - ${chapter.name}${mixed.sample ? ' sample' : ''}`);
+function exportMenu() {
+  const name = exportName(), file = new File([mixed.mp3], name + '.mp3', {type: 'audio/mpeg'});
+  menu('Save or share', [
+    navigator.canShare?.({files: [file]}) && ['Share', 'Send it to another app', () => navigator.share({files: [file], title: chapter.name}).catch(() => {})],
+    ['Save MP3', 'Best for listening', () => saveFile(mixed.mp3, name + '.mp3')],
+    ['Save WAV', 'Full quality, for editing. Much larger.', async () => {
+      const rows = mixed.sample ? sampleOf() : lines();
+      work('Making the WAV', async () => { saveFile((await mixTakes(rows, 'Making the WAV', true)).wav, name + '.wav'); });
+    }]]);
+}
 function listenView() {
-  const rows = C.speeches(chapter.rows), n = rows.filter(recorded).length, all = n === rows.length;
-  const sample = rows.slice(0, 8), sampled = sample.every(recorded), short = rows.length <= 8;
-  const time = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
-  const mine = mixed?.chapter === chapter.id && mixed, file = mine && fileName(`${book.title} - ${chapter.name}${mine.name}`);
-  const full = mine && !mine.name;
-  return {action: all ? full ? ['Save MP3', () => saveFile(mine.mp3, file + '.mp3')] : ['Build the chapter', () => makeMix(rows, '')]
-    : short || sampled ? [n ? 'Record the rest' : 'Record the chapter', () => record(rows)] : ['Record a short sample', () => record(sample)],
-  body: [h('h1', {}, 'Listen'),
-    h('progress', {max: rows.length, value: n, ariaLabel: 'Lines recorded'}),
-    h('p', {className: 'soft'}, `${n} of ${rows.length} lines recorded. You see the price before you pay.`),
-    mine && h('div', {className: 'card'}, h('h2', {}, `${chapter.name}${mine.name} · ${time(mine.seconds)}`),
-      h('audio', {controls: true, src: blobUrl(mine.mp3)}),
-      h('div', {className: 'pair'}, !full && btn('Save MP3', () => saveFile(mine.mp3, file + '.mp3')), btn('Save WAV', () => saveFile(mine.wav, file + '.wav')))),
-    !all && !short && sampled && !mine && btn('Play the sample', () => makeMix(sample, ' sample'), 'wide'),
-    !all && !short && !sampled && btn('Record the whole chapter', () => record(rows), 'wide'),
-    h('p', {className: 'soft'}, 'To fix a line, tap it in Script and record it again. Then build the chapter once more.')]};
+  const all = lines(), n = all.filter(recorded).length, done = n === all.length, mix = current(), words = chapter.source;
+  const undirected = all.some(r => !r.role || !r.instructions);
+  if (mix) return {action: mix.sample && ['Record the rest', () => recordAndMix(all)], body: [playerView(mix)]};
+  if (done) return {action: ['Put the chapter together', () => makeMix(all)], body: [h('div', {className: 'player'}, cover(book), h('div', {className: 'head'}, h('h1', {}, 'Every line is recorded'), h('p', {className: 'soft'}, 'Join them into one chapter. This is free and happens on your phone.')))]};
+  const ring = h('div', {className: 'ring', role: 'img', ariaLabel: `${n} of ${all.length} lines recorded`}, h('b', {}, String(n)), h('small', {}, `of ${count(all.length, 'line')}`));
+  ring.style.setProperty('--p', 100 * n / all.length);
+  const [first] = recordAction();
+  return {action: undirected ? ['Finish the script first', () => go('script')] : recordAction(), body: [h('div', {className: 'player'}, n ? ring : cover(book), h('div', {className: 'head'}, h('h1', {}, n ? 'Keep going' : 'Ready for the recording'),
+    h('p', {className: 'soft'}, n ? 'Lines you already have are never bought twice.' : `${count(all.length, 'line')}, ${length(words)} of audio. You see the price before anything is bought.`)), faces()),
+  !undirected && /sample/.test(first) && btn('Record the whole chapter', () => recordAndMix(all), 'wide')]};
 }
 
 // ---------- settings ----------
@@ -533,20 +737,16 @@ async function openSettings() {
     const hosts = [...new Set([settings.voice.base, settings.writer.base])].filter((b, i, a) => a.findIndex(x => P.hostOf(x) === P.hostOf(b)) === i);
     const lock = h('input', {type: 'checkbox', checked: !!S.vault.lock});
     lock.onchange = guard(msg, async () => { try { await S.vault.setLock(lock.checked); } finally { lock.checked = !!S.vault.lock; } });
-    const pick = (label, kind) => h('button', {type: 'button', className: 'wide left', onclick: () => openService(kind, fill)},
-      h('span', {}, h('b', {}, label), h('small', {}, `${serviceName(settings[kind].base)} · ${settings[kind].model}`)));
+    const pick = (label, small, kind) => listRow(null, label, `${small}: ${modelName(settings[kind].model)} on ${serviceName(settings[kind].base)}`, () => openService(kind, fill));
     d.fill('Settings', msg,
-      h('div', {className: 'card'}, h('h2', {}, 'API keys'),
-        hosts.map(b => h('div', {className: 'row'}, h('span', {className: 'grow'}, serviceName(b), h('small', {}, keyFor(b) ? 'Saved ✓' : 'Not added yet')),
-          btn(keyFor(b) ? 'Change' : 'Add', guard(msg, async () => {
-            const k = await askText(`Your ${serviceName(b)} key`, '', {type: 'password', placeholder: 'Paste your API key'});
-            if (k) { await S.vault.save({...S.vault.keys, [P.hostOf(b)]: k}); fill(); }
-          })))),
-        canLock && h('label', {className: 'check'}, lock, 'Ask for my fingerprint or screen lock'),
-        h('p', {className: 'soft'}, 'Encrypted on this phone and sent only to the service they belong to. Never included in backups.'),
-        Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); fill(); } }, 'plain bad')),
-      h('div', {className: 'card'}, h('h2', {}, 'AI services'), pick('Voices', 'voice'), pick('Writer', 'writer'),
-        h('p', {className: 'soft'}, 'The writer casts and directs. The voices record. Each service bills you for what you use.')));
+      h('h2', {}, 'AI models'), h('div', {className: 'group'}, pick('Writer', 'Casts and directs', 'writer'), pick('Voices', 'Performs the lines', 'voice')),
+      h('h2', {}, 'API keys'), h('div', {className: 'group'},
+        hosts.map(b => listRow(null, serviceName(b), keyFor(b) ? 'Key saved. Tap to change it.' : 'Tap to add your key', guard(msg, async () => { if (await askKey(b)) fill(); }), keyFor(b) ? 'check' : 'plus')),
+        canLock && h('label', {className: 'item switch'}, lock, h('span', {className: 'grow'}, 'Ask for my fingerprint', h('small', {}, 'Or your screen lock, before keys are used')))),
+      h('p', {className: 'soft'}, 'Keys are encrypted on this phone and never included in backups.'),
+      Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); fill(); } }, 'quiet wide bad'),
+      h('h2', {}, 'Your books'), h('p', {className: 'soft'}, 'Books are kept on this phone only. Save a backup now and then.'),
+      h('div', {className: 'row'}, btn('Save backup', backup, 'even'), filePick('Restore', '.json,application/json', f => { d.shut(); restore(f); })));
   }
   fill();
 }
@@ -564,7 +764,7 @@ async function swapVoices(from, to) {
   }
 }
 function openService(kind, done) {
-  const voice = kind === 'voice', presets = voice ? P.VOICES : P.WRITERS, title = voice ? 'Voices' : 'Writer', cfg = structuredClone(settings[kind]);
+  const voice = kind === 'voice', presets = voice ? P.VOICES : P.WRITERS, title = voice ? 'Voice model' : 'Writer model', cfg = structuredClone(settings[kind]);
   const d = sheet(title), msg = h('p', {className: 'bad', role: 'alert'});
   async function apply() {
     if (!cfg.base.startsWith('https://') || !P.hostOf(cfg.base)) throw Error('Enter an https:// address.');
@@ -574,7 +774,6 @@ function openService(kind, done) {
     if (voice) await swapVoices(settings.voice, cfg);
     settings[kind] = cfg;
     await S.put('kv', 'settings', settings);
-    mixed = null;
     d.shut(); done(); draw();
   }
   function fill() {
@@ -584,19 +783,19 @@ function openService(kind, done) {
       fill();
     }}, Object.entries(presets).map(([k, p]) => h('option', {value: k}, p[0])));
     type.value = cfg.type;
-    const choose = btn(cfg.model || 'Choose a model', async () => {
+    const choose = listRow(null, cfg.model ? modelName(cfg.model) : 'Choose a model', cfg.model, async () => {
       msg.textContent = ''; choose.disabled = true;
       try {
         const list = await (voice ? P.voiceModels : P.writerModels)(cfg, await needKey(cfg.base));
         const m = sheet('Choose a model');
-        m.fill('Choose a model', searchList(list, x => x, x => btn(x, () => { cfg.model = x; m.shut(); fill(); }, 'wide left plain' + (x === cfg.model ? ' chosen' : '')), 'Search, such as claude'));
+        m.fill('Choose a model', searchList(list, x => x, x => listRow(null, modelName(x), x, () => { cfg.model = x; m.shut(); fill(); }, x === cfg.model ? 'check' : null, x === cfg.model ? 'on' : ''), 'Search models'));
       } catch (e) { msg.textContent = e.message; }
       choose.disabled = false;
-    }, 'wide left');
+    });
     d.fill(title, field('Service', type),
       cfg.type === 'custom' && field('Address', h('input', {type: 'url', value: cfg.base, placeholder: 'https://example.com/v1', autocapitalize: 'none', oninput: e => { cfg.base = e.target.value.trim().replace(/\/+$/, ''); }})),
-      h('p', {className: 'label'}, 'Model'), choose,
-      btn('Type a model name', async () => { const m = await askText('Model name', cfg.model, {autocapitalize: 'none'}); if (m) { cfg.model = m; fill(); } }, 'plain'),
+      h('div', {className: 'group'}, choose),
+      btn('Type a model name', async () => { const m = await askText('Model name', cfg.model, {autocapitalize: 'none'}); if (m) { cfg.model = m; fill(); } }, 'quiet wide'),
       voice && h('p', {className: 'soft'}, 'Voices belong to one model. After changing it, choose new voices in Cast. Switch back and your old cast returns.'),
       msg, btn('Save', async e => { const b = e.currentTarget; b.disabled = true; try { await apply(); } catch (x) { msg.textContent = x.message; b.disabled = false; } }, 'main'));
   }
@@ -604,33 +803,29 @@ function openService(kind, done) {
 }
 
 // ---------- shell ----------
-function icon(name) {
-  const paths = {play: 'M8 5v14l11-7z'};
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS(svg.namespaceURI, 'path');
-  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
-  path.setAttribute('d', paths[name]); svg.append(path);
-  return svg;
-}
-function go(t) { tab = t; say(''); draw(); scrollTo(0, 0); }
 function draw() {
-  blobs.splice(0).forEach(u => URL.revokeObjectURL(u));
-  $('title').textContent = book ? `${book.title}${chapter ? ' · ' + chapter.name : ''}` : 'Audiobook Studio';
-  $('title').disabled = !book;
-  if (!chapter) tab = 'text';
-  document.querySelectorAll('[data-tab]').forEach(b => {
-    b.disabled = !chapter && b.dataset.tab !== 'text';
-    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
-  });
-  const y = scrollY, {body, action: [label, fn]} = {text: textView, cast: castView, script: scriptView, listen: listenView}[tab]();
-  $('view').replaceChildren(...body.flat().filter(Boolean));
-  $('action').textContent = label;
+  const v = {library: libraryView, book: bookView, new: newView, chapter: chapterView}[route.view](), dark = matchMedia('(prefers-color-scheme:dark)').matches;
+  document.documentElement.style.setProperty('--h', book ? hueOf(book) : 275);
+  document.body.dataset.view = v.view || route.view;
+  document.querySelector('meta[name=theme-color]').content = v.view === 'welcome' ? '#2b2350' : dark ? '#15131c' : '#ffffff';
+  $('title').textContent = v.title || '';
+  document.title = book ? `${book.title} · Audiobook Studio` : 'Audiobook Studio';
+  $('more').replaceChildren(icon(v.more ? 'more' : 'gear'));
+  $('more').ariaLabel = v.more ? 'More' : 'Settings';
+  $('more').onclick = v.more || openSettings;
+  $('tabs').hidden = !v.tabs;
+  for (const b of $('tabs').children) if (b.dataset.tab === route.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  const y = scrollY, [label, fn, ic] = v.action || [];
+  $('action').hidden = !label;
+  $('view').replaceChildren(...v.body.flat().filter(Boolean));
+  $('action').replaceChildren(...(ic ? [icon(ic)] : []), label || '');
   $('action').onclick = fn;
   scrollTo(0, y);
 }
-$('title').onclick = () => { if (!working) openBooks(); };
-$('gear').onclick = () => { if (!working) openSettings(); };
-$('tabs').onclick = e => { const b = e.target.closest('[data-tab]'); if (b && !working) go(b.dataset.tab); };
-$('stop').onclick = () => { if (working) { working.stopped = true; $('stop').hidden = true; $('message').textContent = 'Stopping…'; } };
+$('back').append(icon('back'));
+$('dismiss').append(icon('close'));
+for (const b of $('tabs').children) { b.prepend(icon(b.dataset.tab)); b.onclick = () => { if (b.dataset.tab !== route.tab) go(b.dataset.tab); }; }
+$('stop').onclick = () => { if (working) { working.stopped = true; $('stop').hidden = true; stage('Stopping', 'Finishing what is already under way'); } };
 $('dismiss').onclick = () => say('');
 addEventListener('beforeunload', e => { if (working) e.preventDefault(); });
 
@@ -640,9 +835,10 @@ try {
   await S.vault.load();
   books = await S.all('books');
   have = new Set(await S.keysOf('audio'));
-  const last = await S.get('kv', 'last'), b = books.find(x => x.id === last?.book) || books[0] || null;
-  book = b;
-  chapter = b?.chapters.find(c => c.id === last?.chapter) || b?.chapters.at(-1) || null;
-  draw();
+  draft = await S.get('kv', 'draft') || {};
+  // A reload stays where you were. A fresh start opens your books.
+  const to = history.state?.view ? history.state : {view: 'library', depth: 0};
+  history.replaceState(to, '');
+  await open(to);
   navigator.serviceWorker?.register('sw.js').catch(() => {});
 } catch (e) { say('The app could not start: ' + e.message, true); }
