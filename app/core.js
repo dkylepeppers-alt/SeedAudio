@@ -374,6 +374,33 @@ ${DATA}
 ${list('lines_they_speak', said)}${list('lines_about_them', about)}`;
 }
 
+// The wand on the guidance box: what to ask of the AI for one job in this chapter.
+const JOBS = {
+  prepare: ['prepare the chapter: find the characters and give them voices, fix pronunciation, and direct every line', 'who the characters are and how they sound, the mood of the narration, pace, and how sparing to be with sighs and laughs'],
+  cast: ['find the characters and give each one a voice', 'age, accent and temperament of the characters, who must sound different from whom, and names that belong to the same person'],
+  words: ['find words a voice could mispronounce and respell them', 'names, places and foreign words, how they are said, and what to leave alone'],
+  direct: ['work out who says each line and direct how it is spoken', 'the mood and pace of the scenes, where tension rises and falls, and how characters feel toward each other'],
+  tags: ['add performance tags such as sighs, laughs, whispers and changes of tone', 'which reactions suit the characters, where they matter, and how sparing to be'],
+  sounds: ['choose background sound for the scenes and a few sound effects', 'the places and weather, the mood the sound should carry, moments that deserve an effect, and where silence is stronger'],
+};
+export function guidePrompt(book, chapter, kind, note) {
+  const [job, about] = JOBS[kind], cast = book.roles.filter(r => r.notes).map(r => `- ${r.name}: ${r.notes}`).join('\n');
+  return `You help someone produce an audiobook. Another AI is about to ${job}. Write the guidance it should follow in this chapter.
+
+${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep everything it asks for and add no wishes that go against it. Make it clearer, more specific to this chapter and easier to act on.` : 'The user has written nothing yet. Suggest what would serve this chapter best.'}
+Useful things to cover: ${about}.
+${cast ? `\nThe characters so far:\n${cast}\n` : ''}
+Write two to four plain sentences under 500 characters, as requests to the AI. Name real characters, places and moments from the chapter. Never ask for changes to the text. Do not use square brackets.
+
+Reply with only this JSON:
+{"id":"guide","instructions":"..."}
+
+${DATA}
+<chapter>
+${chapter.source.slice(0, 40000)}
+</chapter>`;
+}
+
 // Optional second look at the tags alone. The words and directions stay as they are.
 export const RETAG = 30;
 const spokenBase = r => r.text != null ? stripTags(r.text) : unquote(r.source);

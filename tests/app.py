@@ -168,6 +168,9 @@ class Fake:
             if "Describe how one character sounds" in prompt:
                 self.polish = prompt
                 return say('{"id":"role","instructions":"Low, weathered and unhurried."}')
+            if "Write the guidance it should follow" in prompt:
+                self.polish = prompt
+                return say('{"id":"guide","instructions":"Keep the lamp room windy and lonely. No music."}')
             if "one line of a full-cast" in prompt:
                 self.polish = prompt
                 return say('{"id":"t0002","instructions":"Low and urgent, [quiet]almost pleading."}')
