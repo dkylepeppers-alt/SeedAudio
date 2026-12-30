@@ -90,7 +90,7 @@ class Fake:
         self.calls, self.tasks, self.lose, self.slow, self.nano_takes = [], {}, True, 0, []
         self.chapter, self.asked, self.cast_prompt = False, [], ""
         self.hold, self.held, self.drop, self.fail = False, [], 0, True
-        self.stall, self.retagged, self.lists = None, [], 0
+        self.stall, self.retagged, self.lists, self.prompts = None, [], 0, []
 
     def __call__(self, route):
         req = route.request
@@ -125,10 +125,14 @@ class Fake:
             return self.held.append(route)
         if path.endswith("/chat/completions"):
             prompt = req.post_data_json["messages"][0]["content"]
+            self.prompts.append(prompt)
             ids = [json.loads(x) for x in re.findall(r'^\{"id":"t\d+",.*"line".*$', prompt, re.M)]
             say = lambda text: route.fulfill(headers=HEADERS, json={"choices": [{"message": {"content": text}}]})
             if self.chapter:
                 return self.long(ids, prompt, say)
+            if "Describe how one character sounds" in prompt:
+                self.polish = prompt
+                return say('{"id":"role","instructions":"Low, weathered and unhurried."}')
             if "one line of a full-cast" in prompt:
                 self.polish = prompt
                 return say('{"id":"t0002","instructions":"Low and urgent, [quiet]almost pleading."}')
@@ -292,6 +296,7 @@ def main():
         snap("text")
         tap("Continue")
         heading("Chapter 1")
+        pg.get_by_label("Guidance for the AI (optional)").fill("Keep it salty & cost $& nothing.")
         snap("setup")
 
         # One tap casts and directs. A dropped connection is retried, and the phone closing the app loses nothing.
@@ -313,6 +318,8 @@ def main():
         message("Found Keeper, Pilot. Check: 2 tricky words respelled, see Pronunciation; 1 tag did not fit")
         heading("Meet your cast")
         assert sum("chat/completions" in c for c in fake.calls) == 6, fake.calls
+        # Guidance reaches every step, also after the app was closed.
+        assert len(fake.prompts) == 4 and all(p.count("Keep it salty & cost $& nothing.") == 1 for p in fake.prompts)
         tap("Dismiss")
         snap("cast")
         tap("Hear Joanne")
@@ -335,8 +342,33 @@ def main():
         pg.get_by_role("button", name=re.compile("^J ?Joanne")).click()
         tap("Use Joanne")
         pg.get_by_role("button", name="Joanne", exact=True).wait_for()
+        # The wand works on a character too, from what they say and the voice they have.
         tap("Edit Keeper")
+        how = pg.get_by_label("How they sound")
+        assert how.input_value() == "Calm over a marine radio."
+        tap("Improve this description")
+        pg.get_by_text("Improved.").wait_for()
+        assert how.input_value() == "Low, weathered and unhurried."
+        assert '"Calm over a marine radio."' in fake.polish and "The voice already chosen: Joanne" in fake.polish
+        assert "<lines_they_speak>\n“Do you see the light?”\n</lines_they_speak>" in fake.polish and "- Pilot: Tired, relieved." in fake.polish and "- Keeper:" not in fake.polish
         snap("character")
+        tap("Undo")
+        assert how.input_value() == "Calm over a marine radio."
+        tap("Improve this description")
+        pg.get_by_text("Improved.").wait_for()
+        tap("Save")
+        pg.get_by_text("Low, weathered and unhurried.").wait_for()
+        tap("Edit Keeper")
+        how.fill("Calm over a marine radio.")
+        tap("Save")
+        pg.get_by_text("Calm over a marine radio.").wait_for()
+        # A new character needs a name first, and nothing is sent without one.
+        tap("Someone missing?")
+        pg.get_by_role("button", name=re.compile("^Add them myself")).click()
+        sent = len(fake.prompts)
+        tap("Improve this description")
+        pg.get_by_text("Enter a name first.").wait_for()
+        assert len(fake.prompts) == sent
         tap("Close")
         tap("See the script")
         heading("The script")
@@ -363,9 +395,12 @@ def main():
         tap("Close")
         # The optional tagging pass adds to what is there, never on top of it, and can be undone.
         tap("Tags · 1")
+        assert pg.get_by_label("Guidance for the AI (optional)").input_value() == "Keep it salty & cost $& nothing."
+        pg.get_by_label("Guidance for the AI (optional)").fill("More sighs.")
         snap("tags")
         tap("Add more tags")
         message("1 line changed, 1 more tag. Undo it under Tags.")
+        assert "More sighs." in fake.prompts[-1] and "salty" not in fake.prompts[-1]
         assert pg.locator(".line", has_text="Do you").text_content().endswith("“Do you sighssee the light?”")
         assert pg.locator(".line", has_text="Almost").locator(".cue").count() == 1
         tap("Tags · 2")
@@ -598,6 +633,46 @@ def main():
         pg.locator(".wave").wait_for()
         assert len(fake.nano_takes) == 5
         assert {"model": "bytedance/seed-tts-3.0", "voice": "joanne_en", "input": "Do you see the light?", "instructions": "Read this calmly."} in fake.nano_takes
+
+        # A deleted line leaves the script and the audio. It comes back in place, with its recording.
+        tab("script")
+        heading("The script")
+        before = pg.locator(".line").all_inner_texts()
+
+        def delete(text):
+            pg.locator(".line", has_text=text).click()
+            tap("Delete line")
+            pg.locator(".line", has_text=text).wait_for(state="detached")
+            message("Line deleted.")
+
+        delete("Do you see the light?")
+        snap("deleted")
+        tap("Undo")
+        message("Line brought back.")
+        assert pg.locator(".line").all_inner_texts() == before
+        delete("Do you see the light?")
+        delete("came the reply")
+        tab("listen")
+        tap("Put the chapter together")
+        pg.locator(".wave").wait_for()
+        cues = """async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
+            const a = await new Promise(r => { const q = d.transaction('audio').objectStore('audio').getAll(); q.onsuccess = () => r(q.result); });
+            return a.filter(x => x.cues).map(x => x.cues.map(c => [c.id, c.start, c.end])).at(-1); }"""
+        kept = pg.evaluate(cues)
+        assert len(kept) == 3 and kept[2][1] - kept[1][2] > 0.8, kept  # The scene break keeps its pause.
+        pg.reload()
+        tap("More")
+        pg.get_by_role("button", name=re.compile("^Deleted lines ?2 lines")).click()
+        snap("deleted-lines")
+        tap("Bring them all back")
+        message("2 lines brought back.")
+        tab("script")
+        heading("The script")
+        assert pg.locator(".line").all_inner_texts() == before
+        tab("listen")
+        tap("Put the chapter together")
+        pg.locator(".wave").wait_for()
+        assert len(pg.evaluate(cues)) == 5 and len(fake.nano_takes) == 5
         tab("cast")
 
         # Dialogue styles, apostrophes, and a chapter that was directed without casting.
@@ -692,17 +767,23 @@ def main():
         tap("More")
         pg.get_by_role("button", name=re.compile("^Direct the script again")).click()
         pg.get_by_role("button", name=re.compile("^Only the performance")).click()
+        pg.get_by_label("Guidance for the AI (optional)").fill("Storm scene tense.")
+        snap("guidance")
+        fake.prompts = []
+        tap("Start")
         until(lambda: fake.held)
         done = pg.evaluate(stored_rows)[1]
         asked = len(fake.asked)
         interrupted()
         message("Script ready.")
+        assert len(fake.prompts) > 4 and all("Storm scene tense." in p for p in fake.prompts)
         redone = sum(n for kind, n in fake.asked[asked:] if kind == "directions")
         assert done and 180 - len(done) <= redone, (len(done), redone)
         assert not any(kind == "speakers" for kind, n in fake.asked[asked:])
         fake.hold = True
         tap("More")
         pg.get_by_role("button", name=re.compile("^Look for characters again")).click()
+        tap("Start")
         interrupted()
         message("No new characters in this chapter.")
         pg.evaluate("""async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
