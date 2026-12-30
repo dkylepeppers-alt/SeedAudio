@@ -64,7 +64,7 @@ export async function chat(w, key, prompt) {
   const r = await request(w.base + '/chat/completions', {key, timeout: 300000,
     body: {model: w.model, messages: [{role: 'user', content: prompt}]}});
   const text = (await r.json()).choices?.[0]?.message?.content;
-  if (!text) throw Error('The model returned an empty reply. Try again, or use another model.');
+  if (!text) throw Object.assign(Error('The model returned an empty reply. Try again, or use another model.'), {unreadable: true});
   return text;
 }
 export async function writerModels(w, key) {
