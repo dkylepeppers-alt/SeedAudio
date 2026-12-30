@@ -69,8 +69,12 @@ function pronounce(text, map) {
   return text.split(/(\[[a-z ]+\])/).map((p, i) => i % 2 ? p : p.replace(re, m => map[m])).join('');
 }
 
+export const hasWord = (row, word) => pronounce(unquote(row.source), {[word]: '\u0000'}).includes('\u0000');
+// What a row's text and the book's list say about one word. A line's own reading wins.
+export const wordsIn = (row, map) => Object.entries({...map, ...row.say}).filter(([w]) => hasWord(row, w));
+
 export const spokenText = (row, map, tags) => {
-  const s = pronounce(row.text ?? unquote(row.source), map);
+  const s = pronounce(row.text ?? unquote(row.source), row.say ? {...map, ...row.say} : map);
   return tags ? s : stripTags(s).trim();
 };
 
@@ -95,14 +99,14 @@ function firstObject(s) {
   }
   return null;
 }
-const KEYS = 'id|name|role|notes|voice_id|instructions|gap_ms|tags|text';
+const KEYS = 'id|word|say|why|name|role|notes|voice_id|instructions|gap_ms|tags|text';
 // Reads the fields one by one when quote marks or line breaks inside the text have broken the JSON.
 function looseObject(s) {
   const out = {};
   const value = new RegExp(`"(${KEYS})"\\s*:\\s*(?:"([\\s\\S]*?)"\\s*(?=,\\s*"(?:${KEYS})"\\s*:|,?\\s*\\})|(-?\\d+(?:\\.\\d+)?)(?=\\s*[,}]))`, 'g');
   for (const [, k, text, number] of s.matchAll(value)) out[k] ??= text != null ? text.replace(/\\n|\n/g, ' ').replace(/\\"/g, '"') : Number(number);
   const tags = [...s.matchAll(/"tag"\s*:\s*"([^"]*)"\s*,\s*"before"\s*:\s*"(.*?)"\s*\}/g)].map(m => ({tag: m[1], before: m[2]}));
-  if (tags.length) out.tags = tags;
+  if (tags.length || /"tags"\s*:\s*\[\s*\]/.test(s)) out.tags = tags;
   return out;
 }
 // Every usable entry in a reply. One broken or cut-off entry never costs the others.
@@ -151,10 +155,8 @@ ${known || '- none'}
 For each role write notes: age, register, accent, pace and attitude in one or two sentences.
 ${voices.length ? `Pick a different voice_id for each role from this list, matching gender, age and accent.${stars.size ? ' The user likes the voices marked FAVORITE. Use them first wherever they suit the character.' : ''}\n${voices.map(v => (typeof v === 'string' ? v : [v.id, v.sex, v.accent, v.kind, v.note].join(' | ')) + (stars.has(v.id ?? v) ? ' | FAVORITE' : '')).join('\n')}` : 'Set voice_id to null.'}
 
-In pronunciation, map only written forms a voice would misread, such as {"VHF":"V H F"}. Use {} if there are none.
-
 Reply with only this JSON:
-{"roles":[{"name":"Narrator","notes":"...","voice_id":"..."}],"pronunciation":{}}
+{"roles":[{"name":"Narrator","notes":"...","voice_id":"..."}]}
 
 ${DATA}
 <manuscript>
@@ -269,8 +271,9 @@ ${after}`;
 
 const wordList = s => [...s.matchAll(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu)].map(m => ({at: m.index, end: m.index + m[0].length, is: m[0].toLowerCase().replace(/’/g, "'")}));
 // Puts tags into the original words. Returns the tagged text and how many tags had no place to go.
-export function placeTags(source, wanted, tags) {
-  const base = unquote(source), words = wordList(base), spots = [];
+// `kept` holds tags that stay, as [position, tag]. A new tag never lands on top of one.
+export function placeTags(source, wanted, tags, kept = null) {
+  const base = kept ? source : unquote(source), words = wordList(base), spots = [];
   let lost = 0, next = 0;
   for (const x of wanted) {
     const tag = '[' + String(x?.tag ?? x).toLowerCase().replace(/[[\]]/g, '').trim() + ']', before = String(x?.before ?? '').trim();
@@ -289,7 +292,7 @@ export function placeTags(source, wanted, tags) {
     spots.push([at, tag]);
   }
   let out = base;
-  const used = new Set(spots.map(s => s.join()));
+  const used = new Set([...kept || [], ...spots.filter(s => !kept?.some(k => k[0] === s[0]))].map(s => s.join()));
   const list = [...used].map(s => [parseInt(s), s.slice(s.indexOf(',') + 1)]).sort((a, b) => a[0] - b[0]).reverse();
   for (const [at, tag] of list) out = out.slice(0, at) + tag + out.slice(at);
   return {text: out, lost};
@@ -312,6 +315,108 @@ export function applyDirection(batch, got, tags) {
     if (placed.text !== unquote(row.source)) row.text = placed.text;
   }
   return {notes: [], missing, lost};
+}
+
+// Optional second look at the tags alone. The words and directions stay as they are.
+export const RETAG = 30;
+const spokenBase = r => r.text != null ? stripTags(r.text) : unquote(r.source);
+function tagSpots(text) {
+  let cut = 0;
+  return [...text.matchAll(TAG)].map(m => { const at = m.index - cut; cut += m[0].length; return [at, m[0]]; });
+}
+export const tagCount = r => r.text != null ? tagSpots(r.text).length : 0;
+
+export function tagPrompt(book, rows, batch, tags, fresh) {
+  const [before, after] = around(rows, batch, 6, 3), cast = new Set(batch.map(r => r.role));
+  return `You are the tagging editor of a full-cast audiobook. The words, speakers and directions are final. ${fresh ? 'Choose the audio tags for every line inside <lines> from scratch.' : 'The lines inside <lines> had a first round of tags. Find the moments it missed and add tags there. The tags already in a line stay, so do not repeat them.'}
+
+Characters:
+${book.roles.filter(r => cast.has(r.name)).map(r => `- ${r.name}: ${r.notes}`).join('\n')}
+
+Listen to the scene in your head, line by line:
+- Where would the actor audibly breathe, laugh, sigh, gasp, falter or swallow? Those sounds happen once, at the exact spot.
+- Where does the delivery turn in the middle of a line, such as from firm to shaking? A style tag lasts until the end of the line, so put it where the turn happens.
+- Is a whole line whispered, shouted or cried? Tag its start.
+- Tags must agree with the line's direction and with what has just happened. Build across a scene instead of repeating one tag.
+- Charged dialogue can take one or two tags in a line. Calm dialogue and narration mostly need none. Never put two tags in one spot.
+
+For each line give "tags", a list that may be empty. "tag" is one of the allowed tags. "before" copies the two to four words that come right after the tag, or is "END" for a sound after the last word.
+Allowed tags: ${[...tags].map(t => t.slice(1, -1)).join(', ')}
+
+Reply with one JSON object per line and nothing else. Include every id:
+{"id":"${batch[0].id}","tags":[{"tag":"sighs","before":"I know"}]}
+
+${DATA}
+${before}<lines>
+${batch.map(r => JSON.stringify({id: r.id, speaker: r.role, direction: r.instructions, line: fresh ? spokenBase(r) : r.text ?? unquote(r.source)})).join('\n')}
+</lines>
+${after}`;
+}
+export function applyTags(batch, got, tags, fresh) {
+  const missing = [];
+  let lost = 0;
+  for (const row of batch) {
+    const x = got.get(row.id);
+    if (!Array.isArray(x?.tags)) { missing.push(row); continue; }
+    const base = spokenBase(row), placed = placeTags(base, x.tags, tags, fresh || row.text == null ? [] : tagSpots(row.text));
+    lost += placed.lost;
+    if (placed.text !== unquote(row.source)) row.text = placed.text; else delete row.text;
+  }
+  return {notes: [], missing, lost};
+}
+
+// Tricky words: what a voice would misread, and a respelling that comes out right.
+export const WORDS = 100;
+export function wordPrompt(book, batch) {
+  const known = Object.entries(book.pronunciation).map(([w, s]) => `- ${w}: ${s}`).join('\n');
+  return `You are preparing an audiobook script for a text-to-speech voice. Find the words inside <lines> that the voice is likely to say wrong, and respell each one so it comes out right.
+
+Check every line for:
+- Names of people and places that are not said the way they look, and foreign, dialect or invented words.
+- Initials, abbreviations, units and symbols. Decide whether each is spelled out or said as a word.
+- Numbers, dates, times, money and Roman numerals that could be read the wrong way, such as a year read as a quantity.
+- Words with one spelling and two pronunciations: read, lead, tear, wind, wound, bow, row, live, close, minute, sow, desert, object, present. Work out the meaning from the line. List them only where a voice could pick the wrong one.
+
+Leave out everything a good voice already gets right. Most lines need nothing.
+
+For each word give:
+- word: exactly as written in the line, with the same capitals. Use a short phrase if only part of a line is affected.
+- say: how to spell it so it is read aloud correctly. Write ordinary-looking lowercase syllables an English reader would say right the first time, such as "shivawn" for Siobhan, "led" for the metal lead, "V H F" for VHF, "nineteen eighty-four" for the year 1984. No phonetic symbols, slashes, or capitals for stress. Never change the meaning or swap in another word.
+- why: the reason in a few words. If you cannot know how an invented name is said, choose the most natural way and start with "Guess:".
+- id: only when the reading belongs to that one line, as with lead, read or a number. Leave id out for names and other words that are always said the same way.
+${known ? `\nAlready settled, do not list these again:\n${known}\n` : ''}
+Reply with one JSON object per line and nothing else, or with NONE:
+{"word":"Siobhan","say":"shivawn","why":"Irish name"}
+{"word":"lead","say":"led","why":"the metal","id":"${batch[0].id}"}
+
+${DATA}
+<lines>
+${batch.map(r => JSON.stringify({id: r.id, line: r.source})).join('\n')}
+</lines>`;
+}
+export function readWords(reply) {
+  const s = clean(reply), all = [...s.matchAll(/\{[^{}]*\}/g)].map(m => firstObject(m[0]) || looseObject(m[0]));
+  const out = all.filter(x => x.word && x.say).map(x => ({word: String(x.word).trim(), say: String(x.say).trim(), why: String(x.why || '').trim().slice(0, 80), id: x.id == null ? '' : lineId(x.id)}));
+  if (!out.length && !/\bnone\b|\[\s*\]/i.test(s)) throw unreadable(reply);
+  return out;
+}
+// Adds respellings. `fixed` says whether a recording already uses the word; those are left for the user to decide.
+export function applyWords(book, batch, list, fixed) {
+  const added = [], held = [];
+  for (const x of list) {
+    // Capitals for stress would be spelled out letter by letter.
+    const say = x.say.replace(/\p{Lu}{2,}/gu, t => t.toLowerCase());
+    if (say === x.word || say.length > 80 || !/^[\p{L}\p{N}\s'’.,-]+$/u.test(say)) continue;
+    const rows = batch.filter(r => (!x.id || r.id === x.id) && hasWord(r, x.word));
+    if (!rows.length) continue;
+    const row = x.id ? rows[0] : null, map = row ? row.say || {} : book.pronunciation;
+    if (Object.hasOwn(map, x.word) || row && book.pronunciation[x.word] === say) continue;
+    if (fixed(x.word, row)) { held.push(x.word); continue; }
+    if (row) { row.say = {...row.say, [x.word]: say}; row.why = {...row.why, [x.word]: x.why}; }
+    else { book.pronunciation[x.word] = say; book.why = {...book.why, [x.word]: x.why}; }
+    added.push(x.word);
+  }
+  return {added, held};
 }
 
 export function problems(book, rows) {
