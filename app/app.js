@@ -330,7 +330,7 @@ function libraryView() {
     h('div', {className: 'hero'}, art({id: 'welcome', cover: 0})),
     h('div', {className: 'welcome'}, h('h1', {}, 'Your story, performed by a full cast'),
       h('p', {className: 'soft'}, 'Paste a chapter or open a whole book. AI finds the characters, gives each one a voice and directs the performance. You press play.')),
-    h('div', {className: 'row'}, btn('Restore backup', restoreMenu, 'even'))]};
+    h('div', {className: 'row'}, btn('Hear a sample', trySample, 'even'), btn('Restore backup', restoreMenu, 'even'))]};
   return {action: ['New book', () => nav({view: 'new'}), 'plus'], body: [h('div', {className: 'head'}, h('h1', {}, 'Your books')), keepCard(),
     h('div', {className: 'shelf'}, recent().map(b => h('button', {type: 'button', onclick: e => { e.currentTarget.querySelector('.cover').style.viewTransitionName = 'cover'; openBook(b); }},
       tinted(cover(b), b), h('small', {}, b.chapters.length ? `${count(b.chapters.length, 'chapter')} · ${chapterState(lastHeard(b) || b.chapters.at(-1))[0]}` : 'No chapters yet'))))]};
