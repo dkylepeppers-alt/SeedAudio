@@ -14,6 +14,26 @@ KEY = "test-key-123456"
 TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8")
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
+CORE_CHECKS = """import('./core.js').then(C => {
+  const lines = t => C.speeches(C.split(t)).map(r => (r.role ? 'N:' : '?:') + r.source).join('|');
+  const same = (a, b) => { if (a !== b) throw Error(a + ' should be ' + b); };
+  same(lines("‘Don’t go,’ said Ann. ‘It’s late.’"), "?:‘Don’t go,’|N:said Ann.|?:‘It’s late.’");
+  same(lines("'Don't go,' said Ann. 'It's late.'"), "?:'Don't go,'|N:said Ann.|?:'It's late.'");
+  same(lines("'Yes!' the boys' father cried."), "?:'Yes!'|N:the boys' father cried.");
+  same(lines("The ’90s were James’ best. 'Tis true."), "N:The ’90s were James’ best. 'Tis true.");
+  same(lines("“He said, ‘go,’ and I went,” said Bo."), "?:“He said, ‘go,’ and I went,”|N:said Bo.");
+  same(lines("« Bonjour, » dit-il."), "?:« Bonjour, »|N:dit-il.");
+  const old = "It rained. ‘Go,’ said Ann.";
+  const c = {source: old, rows: [{id: 't0001', role: 'Narrator', source: old, instructions: 'Flat.', gap_ms: 1}]};
+  C.reopen(c);
+  same(C.speeches(c.rows).map(r => r.role).join(), 'Narrator,,Narrator');
+  const book = {roles: [{name: 'Narrator', notes: '', voice_id: 'a'}], pronunciation: {}};
+  C.applyDirection(book, [c.rows[1]], {takes: [{id: 't0002', role: 'Ann', instructions: 'Firm.'}]}, new Set());
+  same(book.roles.map(r => r.name).join(), 'Narrator,Ann');
+  same(c.rows[1].role, 'Ann');
+  return 'ok';
+})"""
+
 
 def tone(seconds=0.8):
     b = io.BytesIO()
@@ -136,8 +156,13 @@ def main():
         pg.get_by_label("Text", exact=True).fill(TEXT)
         tap("Continue")
         snap("cast-empty")
-        tap("Cast with AI")
-        message("Cast ready")
+        # Choosing the narrator by hand must not skip the search for characters.
+        tap("Choose a voice")
+        pg.get_by_placeholder("Search").fill("spencer")
+        pg.get_by_role("button", name=re.compile("^Spencer")).click()
+        tap("Find characters with AI")
+        message("Found Keeper, Pilot.")
+        assert pg.get_by_role("button", name="Spencer", exact=True).count() == 1
         snap("cast")
         tap("Hear Joanne")
         tap("Joanne")
@@ -236,6 +261,9 @@ def main():
         tap("Close")
         pg.locator('[data-tab="cast"]').click()
         pg.get_by_role("button", name="Joanne", exact=True).wait_for()
+
+        # Dialogue styles, apostrophes, and a chapter that was directed without casting.
+        assert pg.evaluate(CORE_CHECKS) == "ok"
 
         # The installed app still opens with no connection.
         pg.evaluate("navigator.serviceWorker.ready.then(() => 1)")

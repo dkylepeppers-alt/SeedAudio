@@ -2,7 +2,7 @@
 export const SEED = 'bytedance/seed-speech-3.0/text-to-speech';
 const TAG = /\[[a-z]+(?: [a-z]+)*\]/g;
 const MAX = 900; // Shortest limit among SpicyAPI voice models is 1,000 characters.
-const QUOTES = [['"', '"'], ['“', '”'], ['‘', '’'], ["'", "'"]];
+const QUOTES = [['"', '"'], ['“', '”'], ['‘', '’'], ["'", "'"], ['«', '»']];
 
 export const stripTags = s => s.replace(TAG, '');
 export const parseTags = md =>
@@ -22,17 +22,21 @@ function pieces(s) {
   return out;
 }
 
+// Double quotes, guillemets, then single quotes. A single quote only closes after punctuation, so apostrophes are safe.
+const SPEECH = /("[^"]+"|“[^”]+”|«[^»]+»|(?<![^\s—(])[‘'](?=\S).*?[.,!?…—][’'](?=$|[\s—);]))/;
+export const isSpeech = r => /^["“‘'«]/.test(r.source);
+
 // Every word of the manuscript lands in exactly one row, in order.
 export function split(source) {
   const rows = [];
   let n = 0;
   for (const para of source.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const before = rows.length;
-    for (const part of para.split(/("[^"]+"|“[^”]+”)/)) {
+    for (const [i, part] of para.split(SPEECH).entries()) {
       const s = part.trim();
       if (!s) continue;
       if (/^\*{1,3}$/.test(s)) { rows.push({break: s, gap_ms: 1100}); continue; }
-      const speech = /^["“]/.test(s);
+      const speech = i % 2 === 1 || /^["“«]/.test(s);
       for (const p of pieces(s)) {
         rows.push({id: 't' + String(++n).padStart(4, '0'), role: speech ? null : 'Narrator',
           source: p, instructions: '', gap_ms: /,["”]?$/.test(p) ? 80 : 170, gain_db: 0, version: 1});
@@ -41,6 +45,16 @@ export function split(source) {
     if (rows.length > before && !rows.at(-1).break) rows.at(-1).gap_ms = Math.max(rows.at(-1).gap_ms, 320);
   }
   return rows;
+}
+
+// Prepares a chapter for casting when every line so far belongs to the Narrator. Finished narration is kept.
+export function reopen(chapter) {
+  if (speeches(chapter.rows).some(r => r.role && r.role !== 'Narrator')) return;
+  const old = new Map(speeches(chapter.rows).map(r => [r.source, r]));
+  chapter.rows = split(chapter.source).map(r => {
+    const was = !r.break && r.role && old.get(r.source);
+    return was ? {...was, id: r.id} : r;
+  });
 }
 
 export function unquote(s) {
@@ -96,6 +110,7 @@ export function applyCast(book, reply, voiceIds) {
   if (!Array.isArray(reply.roles) || !reply.roles.length) throw Error('The reply has no roles.');
   const notes = [];
   const find = n => book.roles.find(r => r.name.toLowerCase() === n.toLowerCase());
+  const known = new Map([...(voiceIds || [])].map(id => [id.toLowerCase(), id]));
   for (const x of reply.roles) {
     const name = String(x.name || '').trim();
     if (!name) continue;
@@ -103,8 +118,8 @@ export function applyCast(book, reply, voiceIds) {
     if (!role) book.roles.push(role = {name, notes: '', voice_id: null});
     role.notes ||= String(x.notes || '');
     if (role.voice_id || !x.voice_id) continue;
-    const id = String(x.voice_id);
-    if (voiceIds && !voiceIds.has(id)) notes.push(`${name}: unknown voice "${id}"`);
+    const given = String(x.voice_id).trim(), id = voiceIds ? known.get(given.toLowerCase()) : given;
+    if (!id) notes.push(`${name}: unknown voice "${given}"`);
     else if (book.roles.some(r => r.voice_id === id)) notes.push(`${name}: ${id} is already taken`);
     else role.voice_id = id;
   }
@@ -130,7 +145,7 @@ Roles, use these exact names:
 ${book.roles.map(r => `- ${r.name}: ${r.notes}`).join('\n')}
 
 For each line give:
-- role: the speaker. Attributions such as "she said" belong to Narrator.
+- role: the speaker. Attributions such as "she said" belong to Narrator. If a character who is not listed speaks, give their name.
 - instructions: one or two plain sentences under 400 characters. Describe audible delivery, what the speaker wants and any accent. Each line is recorded separately, so repeat the character's basic voice every time.
 - gap_ms: silence after the line. 55-100 before a quick attribution, 120-220 between replies, 220-450 at a new paragraph, 850-1400 at a scene change.
 ${tags.size ? `- text: only when a tag helps. Copy the line without its outer quote marks, change no words, and insert a tag directly before the words it affects. Most lines need none. Allowed tags: ${[...tags].join(' ')}` : ''}
@@ -153,7 +168,12 @@ export function applyDirection(book, batch, reply, tags) {
     if (!x) { notes.push(`${row.id}: missing from the reply`); continue; }
     const role = book.roles.find(r => r.name.toLowerCase() === String(x.role || '').trim().toLowerCase());
     if (role) row.role = role.name;
-    else notes.push(`${row.id}: unknown role "${x.role}"`);
+    else if (String(x.role || '').trim()) {
+      // A character the casting pass missed. They show up in Cast without a voice.
+      row.role = String(x.role).trim().slice(0, 64);
+      book.roles.push({name: row.role, notes: '', voice_id: null});
+      notes.push(`${row.role} is new and needs a voice`);
+    } else notes.push(`${row.id}: no speaker given`);
     row.instructions = stripTags(String(x.instructions || '')).trim().slice(0, 1000);
     if (Number.isFinite(x.gap_ms)) row.gap_ms = Math.round(Math.min(30000, Math.max(0, x.gap_ms)));
     delete row.text;

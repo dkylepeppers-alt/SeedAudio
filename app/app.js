@@ -218,13 +218,27 @@ const voiceIds = () => {
 };
 const notesText = n => n.length ? ` Check: ${n.slice(0, 3).join('; ').replace(/\bt0*(\d+)/g, 'line $1')}${n.length > 3 ? ` and ${n.length - 3} more` : ''}.` : '';
 
-const autoCast = () => work(async () => {
+// Casting is per chapter. Choosing a narrator by hand does not count.
+const isCast = c => c.cast || C.speeches(c.rows).some(r => r.role && r.role !== 'Narrator');
+function useCast(b, c, reply) {
+  const before = new Set(b.roles.map(r => r.name)), notes = C.applyCast(b, reply, voiceIds());
+  if (!isCast(c)) C.reopen(c);
+  c.cast = true;
+  const added = b.roles.filter(r => !before.has(r.name)).map(r => r.name), silent = b.roles.filter(r => !r.voice_id).length;
+  return (added.length ? `Found ${added.slice(0, 6).join(', ')}${added.length > 6 ? ` and ${added.length - 6} more` : ''}.`
+    : b.roles.length > 1 ? 'No new characters in this chapter.' : 'No speaking characters found, so the Narrator reads it all.')
+    + (silent ? ` ${silent} still need${silent > 1 ? '' : 's'} a voice.` : '') + notesText(notes);
+}
+async function castNow() {
   say('Finding the characters…');
-  const b = book, notes = C.applyCast(b, await askWriter(C.castPrompt(b, chapter.source, voiceChoices())), voiceIds());
-  await saveBook();
-  return 'Cast ready. Listen to the voices and change any you like.' + notesText(notes);
-});
+  const b = book, c = chapter, done = useCast(b, c, await askWriter(C.castPrompt(b, c.source, voiceChoices())));
+  await S.put('books', b.id, b);
+  return done;
+}
+const autoCast = () => work(castNow);
 const autoDirect = () => work(async job => {
+  if (!isCast(chapter)) await castNow();
+  if (job.stopped) return 'Stopped. Your cast is saved.';
   const b = book, rows = chapter.rows, notes = [];
   const todo = C.batches(rows).filter(x => x.some(r => !r.role || !r.instructions));
   const list = todo.length ? todo : C.batches(rows);
@@ -258,11 +272,11 @@ function pasteSheet(kind) {
       btn(i + 1 < parts.length ? 'Use reply and continue' : 'Use reply', async () => {
         try {
           const reply = C.parseReply(area.value);
-          const notes = cast ? C.applyCast(book, reply, voiceIds()) : C.applyDirection(book, parts[i], reply, tagSet());
+          const done = cast ? useCast(book, chapter, reply) : 'Script ready.' + notesText(C.applyDirection(book, parts[i], reply, tagSet()));
           await saveBook(); draw();
           if (i + 1 < parts.length) return step(i + 1);
           d.shut();
-          say((cast ? 'Cast ready.' : 'Script ready.') + notesText(notes));
+          say(done);
         } catch (e) { msg.textContent = e.message; }
       }, 'main'));
   }
@@ -279,9 +293,9 @@ function playDemo(id) {
 }
 const voiceName = id => demo(id)?.name || id;
 function castView() {
-  const canDemo = P.usesDemos(settings.voice), fresh = book.roles.length < 2 && !book.roles[0]?.voice_id;
+  const canDemo = P.usesDemos(settings.voice), fresh = !isCast(chapter);
   const ready = book.roles.every(r => r.voice_id);
-  return {action: fresh ? ['Cast with AI', autoCast] : ready ? ['Next: direct the script', () => go('script')] : ['Find missing voices with AI', autoCast], body: [h('h1', {}, 'Cast'),
+  return {action: fresh ? ['Find characters with AI', autoCast] : ready ? ['Next: direct the script', () => go('script')] : ['Find missing voices with AI', autoCast], body: [h('h1', {}, 'Cast'),
     fresh && h('p', {}, 'The AI reads your chapter, finds who speaks and suggests a voice for each. You can change anything.'),
     book.roles.map((r, i) => h('div', {className: 'card role c' + i % COLORS},
       h('div', {className: 'row'}, h('h2', {className: 'grow'}, r.name), btn('Edit', () => editRole(r), 'plain')),
@@ -289,7 +303,7 @@ function castView() {
       h('div', {className: 'row'}, canDemo && demo(r.voice_id) && playButton(r.voice_id),
         btn(r.voice_id ? voiceName(r.voice_id) : 'Choose a voice', () => pickVoice(r), 'grow left')))),
     h('div', {className: 'pair'}, btn('+ Add role', () => editRole()), btn('Use a chat app', () => pasteSheet('cast'))),
-    !fresh && ready && btn('Check for new characters', autoCast, 'wide'),
+    fresh ? btn('Skip, no new characters', async () => { chapter.cast = true; await saveBook(); draw(); }, 'wide') : btn('Check for characters again', autoCast, 'wide'),
     btn('Pronunciation' + (Object.keys(book.pronunciation).length ? ` (${Object.keys(book.pronunciation).length})` : ''), editWords, 'wide')]};
 }
 function editWords() {
@@ -409,7 +423,7 @@ function scriptView() {
   const rows = C.speeches(chapter.rows), ready = rows.filter(r => r.role && r.instructions).length, all = ready === rows.length;
   return {action: all ? ['Next: record and listen', () => go('listen')] : [ready ? 'Continue directing with AI' : 'Direct with AI', autoDirect], body: [h('h1', {}, 'Script'),
     h('p', {className: 'soft'}, all ? 'Tap any line to change it.' : ready ? `${ready} of ${rows.length} lines are ready.` : 'The AI marks who says each line and how. Your words stay the same.'),
-    h('div', {className: 'pair'}, btn('Use a chat app', () => pasteSheet('direct')), all && btn('Direct again', async () => {
+    h('div', {className: 'pair'}, btn('Use a chat app', () => pasteSheet(isCast(chapter) ? 'direct' : 'cast')), all && btn('Direct again', async () => {
       if (await ask('Direct the whole chapter again?', 'Replace directions', 'This replaces every speaker and direction in this chapter.')) autoDirect();
     })),
     chapter.rows.map(rowView)]};
