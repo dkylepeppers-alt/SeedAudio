@@ -62,7 +62,7 @@ async function work(title, fn) {
 // ---------- shared helpers ----------
 const saveBook = () => S.put('books', book.id, book);
 const keyFor = base => S.vault.keys[P.hostOf(base)] || '';
-const serviceName = base => ({'api.spicyapi.ai': 'SpicyAPI', 'openrouter.ai': 'OpenRouter', 'api.openai.com': 'OpenAI',
+const serviceName = base => ({'api.spicyapi.ai': 'SpicyAPI', 'nano-gpt.com': 'NanoGPT', 'openrouter.ai': 'OpenRouter', 'api.openai.com': 'OpenAI',
   'generativelanguage.googleapis.com': 'Google Gemini'})[P.hostOf(base)] || P.hostOf(base);
 // "google/gemini-3.8-flash/chat" reads as "Gemini 3.8 Flash".
 const modelName = m => (m.replace(/\/(chat|text-to-speech)$/, '').split('/').pop() || m).split('-').map(w => /^(gpt|tts|ai|hd)$/i.test(w) ? w.toUpperCase() : w[0]?.toUpperCase() + w.slice(1)).join(' ');
@@ -111,8 +111,9 @@ function markVoice() {
 }
 for (const e of ['play', 'pause', 'ended']) voice.addEventListener(e, markVoice);
 const badge = () => h('span', {className: 'badge'}, icon('play'));
-const demo = id => P.usesDemos(settings.voice) && demos.find(d => d.id === id);
-const demoSrc = id => new URL(`voices/${id}.mp3`, location.href).href;
+const demoList = () => P.demosFor(settings.voice, demos);
+const demo = id => demoList().find(d => d.id === id);
+const demoSrc = id => new URL(`voices/${demo(id).clip}.mp3`, location.href).href;
 const voiceName = id => demo(id)?.name || id;
 
 // ---------- moving between screens ----------
@@ -274,9 +275,9 @@ async function askWriter(prompt) {
   const key = await needKey(w.base);
   return C.parseReply(await P.chat(w, key, prompt));
 }
-const voiceChoices = () => P.usesDemos(settings.voice) ? demos : settings.voice.voices || [];
+const voiceChoices = () => demoList().length ? demoList() : settings.voice.voices || [];
 const voiceIds = () => {
-  const v = settings.voice.voices?.length ? settings.voice.voices : P.usesDemos(settings.voice) ? demos.map(d => d.id) : null;
+  const v = settings.voice.voices?.length ? settings.voice.voices : demoList().length ? demoList().map(d => d.id) : null;
   return v && new Set(v);
 };
 const notesText = n => n.length ? ` Check: ${n.slice(0, 3).join('; ').replace(/\bt0*(\d+)/g, 'line $1')}${n.length > 3 ? ` and ${n.length - 3} more` : ''}.` : '';
@@ -435,7 +436,7 @@ function editRole(r) {
 }
 function pickVoice(role) {
   const ids = settings.voice.voices || [];
-  const items = P.usesDemos(settings.voice) ? [...demos, ...ids.filter(id => !demo(id)).map(id => ({id, name: id}))] : ids.map(id => ({id, name: id}));
+  const known = demoList(), named = new Set(known.map(d => d.id)), items = [...known, ...ids.filter(id => !named.has(id)).map(id => ({id, name: id}))];
   let pick = role.voice_id;
   const d = sheet('Voice for ' + role.name), yes = btn('', () => use(pick), 'main');
   const use = async id => {
@@ -568,6 +569,9 @@ const record = (rows, after) => work('Getting the price', async job => {
     if (job.stopped) return stopWith('Stopped. Nothing was bought.');
     const total = todo.reduce((s, t) => s + t.max, 0);
     if (total && !await ask(todo.length > 1 ? 'Ready to record?' : 'Record this line?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `The most ${serviceName(v.base)} will charge for ${count(todo.length, 'line')}. Keep the app open while it records.`)])) return stopWith('Nothing was bought.');
+  } else if (v.rate) {
+    const total = todo.reduce((s, t) => s + P.estimate(v, t.req), 0);
+    if (!await ask('Ready to record?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `About what ${count(todo.length, 'line')} cost at ${serviceName(v.base)}’s listed price. Keep the app open while it records.`)])) return stopWith('Nothing was bought.');
   } else if (!await ask(`Record ${count(todo.length, 'line')}?`, 'Record', `${serviceName(v.base)} bills you at its own rates and gives no price here. Keep the app open while it records.`)) return stopWith('Nothing was bought.');
   let done = 0, failed = 0, fatal = null;
   const title = () => todo.length > 1 ? `Recording ${Math.min(done + failed + 1, todo.length)} of ${todo.length}` : 'Recording';
@@ -754,11 +758,14 @@ async function openSettings() {
 async function swapVoices(from, to) {
   const id = v => v.base + ' ' + v.model;
   if (id(from) === id(to)) return;
+  // Services that share a voice under different IDs keep the cast as it is.
+  const theirs = P.demosFor(from, demos), ours = P.demosFor(to, demos);
+  const twin = v => { const d = theirs.find(x => x.id === v); return d && ours.find(x => x.clip === d.clip)?.id; };
   const fixed = to.fields && !to.fields.voice_id ? 'Built-in voice' : null;
   for (const b of books) {
     for (const r of b.roles) {
       r.voices = {...r.voices, [id(from)]: r.voice_id};
-      r.voice_id = fixed || r.voices[id(to)] || null;
+      r.voice_id = fixed || r.voices[id(to)] || twin(r.voice_id) || null;
     }
     await S.put('books', b.id, b);
   }
@@ -769,8 +776,8 @@ function openService(kind, done) {
   async function apply() {
     if (!cfg.base.startsWith('https://') || !P.hostOf(cfg.base)) throw Error('Enter an https:// address.');
     if (!cfg.model) throw Error('Choose a model.');
-    if (voice && cfg.type === 'spicy') Object.assign(cfg, await P.describe(cfg, await needKey(cfg.base)));
-    else if (voice) Object.assign(cfg, {fields: null, voices: cfg.type === 'openai' ? ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'] : []});
+    if (voice && ['spicy', 'nano'].includes(cfg.type)) Object.assign(cfg, await P.describe(cfg, await needKey(cfg.base)));
+    else if (voice) Object.assign(cfg, {fields: null, rate: null, voices: cfg.type === 'openai' ? ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'] : []});
     if (voice) await swapVoices(settings.voice, cfg);
     settings[kind] = cfg;
     await S.put('kv', 'settings', settings);
@@ -778,8 +785,7 @@ function openService(kind, done) {
   }
   function fill() {
     const type = h('select', {onchange: e => {
-      const def = P.DEFAULTS[kind];
-      Object.assign(cfg, {type: e.target.value, base: presets[e.target.value][1], model: e.target.value === def.type ? def.model : ''});
+      Object.assign(cfg, {type: e.target.value, base: presets[e.target.value][1], model: P.SUGGESTED[kind][e.target.value] || ''});
       fill();
     }}, Object.entries(presets).map(([k, p]) => h('option', {value: k}, p[0])));
     type.value = cfg.type;

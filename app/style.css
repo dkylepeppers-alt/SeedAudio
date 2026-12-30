@@ -125,7 +125,7 @@ dialog::backdrop{background:oklch(15% .03 var(--h)/.55)}
 .sheet{padding:0 20px calc(20px + env(safe-area-inset-bottom))}
 .top{display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;background:var(--bg);z-index:1;padding:16px 0 10px;margin-right:-10px}.top h1{font-size:25px;overflow-wrap:anywhere}
 .foot{position:sticky;bottom:0;padding:10px 0 calc(20px + env(safe-area-inset-bottom));margin-bottom:calc(-20px - env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 14px)}
-.price{font:600 60px/1 var(--serif);letter-spacing:-.03em;text-align:center;padding:10px 0 4px}
+.price{font:600 clamp(40px,14vw,60px)/1 var(--serif);letter-spacing:-.03em;text-align:center;padding:10px 0 4px}
 .covers{padding:5px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.covers button{padding:0;aspect-ratio:1;overflow:hidden;border-radius:14px}.covers [aria-pressed=true]{outline:3px solid var(--act);outline-offset:2px}
 
 @media(prefers-reduced-motion:no-preference){

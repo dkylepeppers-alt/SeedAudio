@@ -17,7 +17,7 @@ If a recording is interrupted, record again. Finished lines are kept, and submit
 
 ## Your key
 
-One [SpicyAPI](https://spicyapi.ai) key runs everything. The app asks for it the first time it is needed, encrypts it on your phone and sends it only to SpicyAPI. In Settings you can require your fingerprint or screen lock.
+One [SpicyAPI](https://spicyapi.ai) or [NanoGPT](https://nano-gpt.com) key runs everything. The app starts with SpicyAPI; choose NanoGPT in Settings for the writer, the voices or both. The app asks for a key the first time it is needed, encrypts it on your phone and sends it only to that service. In Settings you can require your fingerprint or screen lock.
 
 ## Other models and services
 
@@ -25,8 +25,8 @@ Change these in Settings.
 
 | Job | Services |
 | --- | --- |
-| Writer, for casting and directing | SpicyAPI (Claude, GPT, Gemini and others), OpenRouter, OpenAI, Google Gemini, or any OpenAI-compatible service |
-| Voices | Any SpicyAPI text-to-speech model, OpenAI, or any service with an OpenAI-compatible speech endpoint |
+| Writer, for casting and directing | SpicyAPI or NanoGPT (Claude, GPT, Gemini and others), OpenRouter, OpenAI, Google Gemini, or any OpenAI-compatible service |
+| Voices | Any SpicyAPI or NanoGPT text-to-speech model, OpenAI, or any service with an OpenAI-compatible speech endpoint |
 
 The default voices are Seed TTS 3.0, the only ones with demos and acting cues such as `[whispering]`. A service must allow browser apps to work here.
 

@@ -1,9 +1,10 @@
 // Writer AIs and voice services. Requests go straight from this device to the provider.
 import {SEED, spokenText} from './core.js';
 
-const SPICY = 'https://api.spicyapi.ai';
+const SPICY = 'https://api.spicyapi.ai', NANO = 'https://nano-gpt.com/api/v1', NANO_SEED = 'bytedance/seed-tts-3.0';
 export const WRITERS = {
   spicy: ['SpicyAPI (Claude, GPT, Gemini and more)', SPICY + '/v1'],
+  nano: ['NanoGPT (Claude, GPT, Gemini and more)', NANO],
   openrouter: ['OpenRouter', 'https://openrouter.ai/api/v1'],
   openai: ['OpenAI', 'https://api.openai.com/v1'],
   gemini: ['Google Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai'],
@@ -11,6 +12,7 @@ export const WRITERS = {
 };
 export const VOICES = {
   spicy: ['SpicyAPI', SPICY + '/api/v1'],
+  nano: ['NanoGPT', NANO],
   openai: ['OpenAI', 'https://api.openai.com/v1'],
   custom: ['Other (OpenAI-compatible)', ''],
 };
@@ -18,9 +20,19 @@ export const DEFAULTS = {
   writer: {type: 'spicy', base: WRITERS.spicy[1], model: 'google/gemini-3.8-flash/chat'},
   voice: {type: 'spicy', base: VOICES.spicy[1], model: SEED, voices: []},
 };
+// The model filled in when a service is chosen.
+export const SUGGESTED = {
+  writer: {spicy: DEFAULTS.writer.model, nano: 'google/gemini-3.8-flash'},
+  voice: {spicy: SEED, nano: NANO_SEED},
+};
 export const hostOf = base => { try { return new URL(base).host; } catch { return ''; } };
-export const usesDemos = v => v.type === 'spicy' && v.model === SEED;
-export const usesTags = v => /seed-speech-3/i.test(v.model);
+// The voice demos, under the IDs this service uses. `clip` names the demo file. NanoGPT calls Joanne "joanne_en".
+export function demosFor(v, demos) {
+  if (v.type === 'spicy' && v.model === SEED) return demos.map(d => ({...d, clip: d.id}));
+  if (v.type !== 'nano' || v.model !== NANO_SEED) return [];
+  return demos.map(d => ({...d, clip: d.id, id: d.name.toLowerCase().replace(/ /g, '_') + '_en'})).filter(d => v.voices?.includes(d.id));
+}
+export const usesTags = v => /seed-(speech|tts)-3/i.test(v.model);
 
 class HttpError extends Error {
   constructor(status, code, detail) {
@@ -59,13 +71,25 @@ export async function writerModels(w, key) {
   const list = (await (await request(w.base + '/models', {key})).json()).data || [];
   return list.filter(m => !m.task || m.task === 'chat').map(m => m.id).sort();
 }
+// NanoGPT lists music and effects next to speech. Keep speech models that have voices and fit our longest line.
+async function nanoVoices(v, key) {
+  const list = (await (await request(v.base + '/audio-models?type=tts&detailed=true', {key})).json()).data || [];
+  return list.filter(m => m.supported_parameters?.voices?.length && !m.pricing?.per_generation && (m.supported_parameters.max_chars || 1000) >= 1000);
+}
 export async function voiceModels(v, key) {
+  if (v.type === 'nano') return (await nanoVoices(v, key)).map(m => m.id).sort();
   if (v.type !== 'spicy') return (await writerModels(v, key)).filter(m => /tts|speech|voice|audio/i.test(m));
   const x = await (await request(v.base + '/models?task=text-to-speech&limit=100', {key})).json();
   return x.data.items.map(m => m.model);
 }
-// SpicyAPI publishes what each model accepts, including its voices.
+// SpicyAPI and NanoGPT publish what each model accepts, including its voices.
 export async function describe(v, key) {
+  if (v.type === 'nano') {
+    const m = (await nanoVoices(v, key)).find(x => x.id === v.model), p = m?.supported_parameters;
+    if (!m) throw Error('NanoGPT has no voice model with that name.');
+    const formats = [p.response_format?.values, p.output_formats].flat();
+    return {voices: p.voices, fields: null, rate: m.pricing?.per_thousand_chars || null, wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
+  }
   const x = await (await request(`${v.base}/models/${v.model}`, {key})).json(), p = x.data.inputSchema.properties;
   return {voices: p.voice_id?.enum || [], fields: {voice_id: !!p.voice_id, instructions: !!p.instructions, wav: !!p.output_format?.enum?.includes('wav')}};
 }
@@ -74,6 +98,7 @@ export function takeRequest(v, book, row) {
   const role = book.roles.find(r => r.name === row.role), voice = role?.voice_id;
   const text = spokenText(row, book.pronunciation, usesTags(v));
   const instructions = (row.instructions || role?.notes || 'Read naturally.').slice(0, 1000);
+  if (v.type === 'nano') return {model: v.model, voice, input: text, instructions, ...(v.wav && {response_format: 'wav'})};
   if (v.type !== 'spicy') return {model: v.model, voice, input: text, instructions, response_format: 'wav'};
   const f = v.fields || {voice_id: true, instructions: true, wav: true};
   return {model: v.model, input: {text, ...(f.voice_id && {voice_id: voice}),
@@ -81,6 +106,9 @@ export function takeRequest(v, book, row) {
 }
 // Changing anything a voice hears gives the take a new key. Old audio stays available.
 export const takeKey = (v, book, row) => JSON.stringify([v.base, takeRequest(v, book, row), row.version]);
+
+// From the listed price per 1,000 characters, for services that give no quote.
+export const estimate = (v, req) => v.rate ? req.input.length / 1000 * v.rate : 0;
 
 async function spicy(v, key, path, body, idem) {
   const r = await request(`${v.base}/jobs/${path}`, {key, body, headers: idem ? {'Idempotency-Key': idem} : {}});
@@ -112,7 +140,12 @@ export async function quote(v, key, req, job, save) {
 export async function render(v, key, req, job, save, allowed) {
   if (v.type !== 'spicy') {
     const r = await request(v.base + '/audio/speech', {key, body: req, timeout: 180000});
-    return r.arrayBuffer();
+    if (!/json/.test(r.headers.get('content-type') || '')) return r.arrayBuffer();
+    // Some models answer with a link instead of the audio itself.
+    const x = await r.json(), url = x.audioUrl || x.url;
+    if (!url?.startsWith('https://')) throw Error(x.error?.message || 'No audio came back. Try another voice model.');
+    try { return await (await request(url, {})).arrayBuffer(); }
+    catch (e) { e.link = url; throw e; }
   }
   if (!job.taskId) {
     if (await quote(v, key, req, job, save) > allowed) throw Error('The price went up. Get a new price first.');
