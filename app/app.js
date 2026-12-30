@@ -769,7 +769,12 @@ function editWord(x, done) {
 function editRole(r) {
   if (locked()) return;
   const name = h('input', {value: r?.name || '', autocomplete: 'off'}), notes = h('textarea', {rows: 4, value: r?.notes || ''}), msg = h('p', {className: 'bad', role: 'alert'});
-  const d = sheet(r ? 'Edit character' : 'Add a character', field('Name', name), field('How they sound', notes), msg,
+  const d = sheet(r ? 'Edit character' : 'Add a character', field('Name', name), magic('How they sound', notes, 'Improve this description', note => {
+    if (!name.value.trim()) throw Error('Enter a name first.');
+    // This chapter comes first, then the rest of the book.
+    const rows = [chapter, ...book.chapters.filter(c => c !== chapter)].filter(Boolean).flatMap(c => C.speeches(c.rows)), v = demo(r?.voice_id);
+    return C.rolePrompt(book, rows, r, name.value.trim(), v ? [v.name, v.sex, v.accent, v.note].filter(Boolean).join(', ') : '', note);
+  }), msg,
     btn('Save', async () => {
       const n = name.value.trim();
       if (!n || book.roles.some(x => x !== r && x.name.toLowerCase() === n.toLowerCase())) { msg.textContent = 'Use a name no one else has.'; return; }
@@ -863,6 +868,29 @@ function deletedLines() {
     h('div', {className: 'group'}, gone.map(r => listRow(null, C.stripTags(r.text ?? r.source), r.role || 'No speaker yet', back([r]), 'plus'))),
     gone.length > 1 && btn('Bring them all back', back(gone), 'wide'));
 }
+// A text box with a wand that improves what you wrote, or writes it for you when it is empty.
+function magic(label, input, name, request) {
+  const note = h('p', {className: 'soft', role: 'status', hidden: true});
+  const wand = iconBtn('wand', name, async () => {
+    const was = input.value;
+    wand.disabled = input.readOnly = true;
+    startHum();
+    wand.classList.add('busy');
+    note.hidden = false;
+    note.textContent = was.trim() ? 'Improving what you wrote' : 'Writing a suggestion';
+    try {
+      const got = C.readLines(await askWriter(request(was.trim()), null)).values().next().value;
+      const better = C.stripTags(String(got.instructions || '')).trim().slice(0, 1000);
+      if (!better) throw Error('Nothing useful came back. Try again.');
+      input.value = better;
+      note.replaceChildren('Improved. ', btn('Undo', () => { input.value = was; note.hidden = true; }, 'quiet'));
+    } catch (e) { note.textContent = e.message; }
+    stopHum();
+    wand.classList.remove('busy');
+    wand.disabled = input.readOnly = false;
+  }, 'icon wand');
+  return [h('div', {className: 'magic'}, field(label, input), wand), note];
+}
 async function openLine(r) {
   if (locked()) return;
   const key = r.role && P.takeKey(settings.voice, book, r), blob = key && await S.get('audio', key);
@@ -889,25 +917,6 @@ async function openLine(r) {
     r.gain_db = +db.value;
     if (JSON.stringify(r) !== before) { delete r.error; await saveBook(); draw(); }
   };
-  const magicNote = h('p', {className: 'soft', role: 'status', hidden: true});
-  const wand = iconBtn('wand', 'Improve this direction', async () => {
-    const was = how.value;
-    wand.disabled = how.readOnly = true;
-    startHum();
-    wand.classList.add('busy');
-    magicNote.hidden = false;
-    magicNote.textContent = was.trim() ? 'Improving your direction' : 'Writing a direction';
-    try {
-      const got = C.readLines(await askWriter(C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), was.trim()), null)).values().next().value;
-      const better = C.stripTags(String(got.instructions || '')).trim().slice(0, 1000);
-      if (!better) throw Error('No direction came back. Try again.');
-      how.value = better;
-      magicNote.replaceChildren('Improved. ', btn('Undo', () => { how.value = was; magicNote.hidden = true; }, 'quiet'));
-    } catch (e) { magicNote.textContent = e.message; }
-    stopHum();
-    wand.classList.remove('busy');
-    wand.disabled = how.readOnly = false;
-  }, 'icon wand');
   const url = blob && URL.createObjectURL(blob);
   const d = sheet(`Line ${at + 1} of ${all.length}`,
     r.error && h('p', {className: 'bad'}, r.error),
@@ -916,7 +925,7 @@ async function openLine(r) {
         try { const buf = await f.arrayBuffer(); await A.decode(buf.slice(0)); await keep(r, key, buf); await saveBook(); d.shut(); draw(); }
         catch (x) { d.shut(); say(x.message, true); }
       })),
-    people, field('Words', words), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), h('div', {className: 'magic'}, field('How to say it', how), wand), magicNote,
+    people, field('Words', words), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), magic('How to say it', how, 'Improve this direction', note => C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), note)),
     h('details', {}, h('summary', {}, 'Pause and volume'), gapField, dbField),
     h('div', {className: 'row'}, blob && btn('Play', e => hear(url, e.currentTarget), 'even', 'play'),
       btn(blob ? 'Record again' : 'Record this line', async () => {

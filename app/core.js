@@ -344,6 +344,25 @@ ${JSON.stringify({id: row.id, line: words})}
 ${after}`;
 }
 
+// The wand on a character: how they sound throughout the book.
+export function rolePrompt(book, rows, role, name, voice, note) {
+  const said = rows.filter(r => role && r.role === role.name).slice(0, 25), about = rows.filter(r => !said.includes(r) && r.source.toLowerCase().includes(name.toLowerCase())).slice(0, 15);
+  const list = (tag, some) => some.length ? `<${tag}>\n${some.map(r => r.source).join('\n')}\n</${tag}>\n` : '';
+  const others = book.roles.filter(r => r !== role && r.notes).map(r => `- ${r.name}: ${r.notes}`).join('\n');
+  return `You are the casting director of a full-cast audiobook. Describe how one character sounds, so that every line they speak can be directed from it.
+
+Character: ${name}
+${voice ? `The voice already chosen: ${voice}. The description must suit it.\n` : ''}${note ? `The user's description: ${JSON.stringify(note)}\nKeep everything it asks for, even where the text suggests something else. Make it clearer, more specific and easier to act on.` : 'There is no description yet. Work it out from the text.'}
+${others ? `\nThe other characters, who should sound different:\n${others}\n` : ''}
+Write one to three plain sentences under 400 characters. Cover age, register, accent, pace and attitude, and one habit of speech that sets them apart. Describe their usual manner, not a single moment. Do not quote the text or use square brackets.
+
+Reply with only this JSON:
+{"id":"role","instructions":"..."}
+
+${DATA}
+${list('lines_they_speak', said)}${list('lines_about_them', about)}`;
+}
+
 // Optional second look at the tags alone. The words and directions stay as they are.
 export const RETAG = 30;
 const spokenBase = r => r.text != null ? stripTags(r.text) : unquote(r.source);

@@ -130,6 +130,9 @@ class Fake:
             say = lambda text: route.fulfill(headers=HEADERS, json={"choices": [{"message": {"content": text}}]})
             if self.chapter:
                 return self.long(ids, prompt, say)
+            if "Describe how one character sounds" in prompt:
+                self.polish = prompt
+                return say('{"id":"role","instructions":"Low, weathered and unhurried."}')
             if "one line of a full-cast" in prompt:
                 self.polish = prompt
                 return say('{"id":"t0002","instructions":"Low and urgent, [quiet]almost pleading."}')
@@ -339,8 +342,33 @@ def main():
         pg.get_by_role("button", name=re.compile("^J ?Joanne")).click()
         tap("Use Joanne")
         pg.get_by_role("button", name="Joanne", exact=True).wait_for()
+        # The wand works on a character too, from what they say and the voice they have.
         tap("Edit Keeper")
+        how = pg.get_by_label("How they sound")
+        assert how.input_value() == "Calm over a marine radio."
+        tap("Improve this description")
+        pg.get_by_text("Improved.").wait_for()
+        assert how.input_value() == "Low, weathered and unhurried."
+        assert '"Calm over a marine radio."' in fake.polish and "The voice already chosen: Joanne" in fake.polish
+        assert "<lines_they_speak>\n“Do you see the light?”\n</lines_they_speak>" in fake.polish and "- Pilot: Tired, relieved." in fake.polish and "- Keeper:" not in fake.polish
         snap("character")
+        tap("Undo")
+        assert how.input_value() == "Calm over a marine radio."
+        tap("Improve this description")
+        pg.get_by_text("Improved.").wait_for()
+        tap("Save")
+        pg.get_by_text("Low, weathered and unhurried.").wait_for()
+        tap("Edit Keeper")
+        how.fill("Calm over a marine radio.")
+        tap("Save")
+        pg.get_by_text("Calm over a marine radio.").wait_for()
+        # A new character needs a name first, and nothing is sent without one.
+        tap("Someone missing?")
+        pg.get_by_role("button", name=re.compile("^Add them myself")).click()
+        sent = len(fake.prompts)
+        tap("Improve this description")
+        pg.get_by_text("Enter a name first.").wait_for()
+        assert len(fake.prompts) == sent
         tap("Close")
         tap("See the script")
         heading("The script")
