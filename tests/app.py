@@ -45,6 +45,8 @@ class Fake:
         assert url.startswith("https://api.spicyapi.ai/"), url
         path = url.split(".ai", 1)[1]
         self.calls.append(path)
+        if req.headers.get("authorization") != "Bearer " + KEY:
+            return route.fulfill(status=401, headers=HEADERS, json={"code": 401, "msg": "Missing credentials"})
         if path.endswith("/models"):
             return route.fulfill(headers=HEADERS, json={"data": [{"id": "x/writer/chat", "task": "chat"}, {"id": "x/video", "task": "video"}]})
         if "/api/v1/models?" in path:
@@ -52,7 +54,6 @@ class Fake:
         if "/api/v1/models/" in path:
             props = {"text": {}, "voice_id": {"enum": ["ann", "bob", "cid"]}}
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"inputSchema": {"properties": props}}})
-        assert req.headers["authorization"] == "Bearer " + KEY
         if path.endswith("/chat/completions"):
             prompt = req.post_data_json["messages"][0]["content"]
             if "You are casting" in prompt:
@@ -120,14 +121,22 @@ def main():
 
         pg.goto(home)
         snap("start")
+        # Browsing models before any key is saved asks for the key first.
+        tap("Settings")
+        pg.get_by_role("button", name=re.compile("^Writer")).click()
+        tap("google/gemini-3.8-flash/chat")
+        snap("key")
+        pg.get_by_label("Your SpicyAPI key").fill(KEY)
+        tap("Save")
+        tap("x/writer/chat")
+        tap("Save")
+        pg.get_by_role("button", name=re.compile("^Writer.*x.writer.chat")).wait_for()
+        tap("Close")
         pg.get_by_label("Book title").fill("Signal")
         pg.get_by_label("Text", exact=True).fill(TEXT)
         tap("Continue")
         snap("cast-empty")
         tap("Cast with AI")
-        snap("key")
-        pg.get_by_label("Your SpicyAPI key").fill(KEY)
-        tap("Save")
         message("Cast ready")
         snap("cast")
         tap("Hear Joanne")
