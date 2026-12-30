@@ -100,6 +100,8 @@ class Fake:
         if url.startswith("https://media.example/"):
             assert "authorization" not in req.headers
             return route.fulfill(status=200, headers=HEADERS, body=tone(), content_type="audio/wav")
+        if url.startswith("https://nano-gpt.com/api/subscription/v1/"):
+            return self.nano(route, url.split("nano-gpt.com", 1)[1])
         if url.startswith("https://nano-gpt.com/api/v1/"):
             return self.nano(route, url.split("/api/v1", 1)[1])
         assert url.startswith("https://api.spicyapi.ai/"), url
@@ -108,7 +110,11 @@ class Fake:
         if req.headers.get("authorization") != "Bearer " + KEY:
             return route.fulfill(status=401, headers=HEADERS, json={"code": 401, "msg": "Missing credentials"})
         if path.endswith("/models"):
-            return route.fulfill(headers=HEADERS, json={"data": [{"id": "x/writer/chat", "task": "chat"}, {"id": "x/video", "task": "video"}]})
+            return route.fulfill(headers=HEADERS, json={"data": [{"id": "x/writer/chat", "task": "chat"}, {"id": "x/soon/chat", "task": "chat"}, {"id": "x/video", "task": "video"}]})
+        if "/api/v1/models?task=chat" in path:
+            price = {"unit": "per_1k_tokens", "price": "0.0031875"}
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/writer/chat", "familyDisplayName": "Writer", "available": True, "startingPrice": price},
+                                                                                        {"model": "x/soon/chat", "available": False, "startingPrice": price}]}})
         if "/api/v1/models?" in path:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/plain/text-to-speech"}]}})
         if "/api/v1/models/" in path:
@@ -209,13 +215,15 @@ class Fake:
                 {"id": "bytedance/seed-tts-3.0", "pricing": {"per_thousand_chars": 0.02},
                  "supported_parameters": {"max_chars": 10000, "voices": ["joanne_en", "adrian_en", "spencer_en", "dean_en", "tina_zh"]}},
                 {"id": "some/music", "pricing": {"per_generation": 0.1}, "supported_parameters": {}}]})
+        if path.startswith("/api/subscription"):
+            return route.fulfill(headers=HEADERS, json={"data": [{"id": "x/model-0", "name": "Model 0"}, {"id": "x/extra", "name": "Extra", "owned_by": "zhipu"}]})
         if path.startswith("/models"):
             self.lists += 1
             if self.lists == 1:
                 return route.abort()
             model = lambda i, plan, by=1, price=1.25: {"id": f"x/model-{i}", "name": f"Model {i}", "subscription": {"included": plan, "inputTokenMultiplier": by},
-                                                       "pricing": {"prompt": price, "completion": price and 20}}
-            return route.fulfill(headers=HEADERS, json={"data": [model(0, True), model(1, True, 2), model(2, False), model(3, False, 1, None), *[model(i, False) for i in range(4, 12)]]})
+                                                       "pricing": {"prompt": price, "completion": price and 20}, "created": i, "owned_by": "openai" if i % 2 else "gemini", "capabilities": {"reasoning": i > 5}}
+            return route.fulfill(headers=HEADERS, json={"data": [model(0, True), model(1, True, 2), model(2, False), model(3, False, 1, None), *[model(i, False) for i in range(4, 12)], {**model(12, False), "available": False}]})
         assert path == "/audio/speech", path
         self.nano_takes.append(route.request.post_data_json)
         route.fulfill(headers=HEADERS, body=tone(), content_type="audio/wav")
@@ -283,6 +291,8 @@ def main():
         snap("key")
         pg.get_by_label("Your SpicyAPI key").fill(KEY)
         tap("Save")
+        heading("Choose a model")
+        assert pg.locator(".cost").all_text_contents() == ["$3.19"]
         pg.get_by_role("button", name=re.compile("^Writer.*x.writer.chat")).click()
         tap("Save")
         pg.get_by_role("button", name=re.compile("^Writer.*Casts and directs: Writer on SpicyAPI")).wait_for()
@@ -594,13 +604,34 @@ def main():
         pg.get_by_role("button", name=re.compile("^Gemini 3.8 Flash")).click()
         heading("Choose a model")
         assert fake.lists == 2
-        assert sorted(set(pg.locator(".cost").all_inner_texts())) == ["$1.25 · $20.00", "Paid", "Plan", "Plan ×2"]
+        assert sorted(set(pg.locator(".cost").all_text_contents())) == ["$1.25 · $20.00", "Plan", "Plan ×2", "Varies"]
         snap("plan")
         pg.get_by_role("button", name="Plan", exact=True).click()
-        assert pg.locator(".cost").all_inner_texts() == ["Plan", "Plan ×2"]
+        assert pg.locator(".cost").all_text_contents() == ["Plan", "Plan", "Plan ×2"]
+        pg.get_by_role("button", name="Plan", exact=True).click()
         pg.get_by_role("button", name="Paid", exact=True).click()
         assert pg.locator(".cost").count() == 10 and pg.locator(".cost.plan").count() == 0
-        pg.get_by_role("button", name="Plan", exact=True).click()
+        pg.get_by_role("button", name="Paid", exact=True).click()
+        # Filters combine across groups and say how many models each would leave.
+        tap("Filters")
+        pg.locator(".facet .chip", has_text="Reasoning").click()
+        pg.locator(".facet .chip", has_text="Google").click()
+        snap("filters")
+        tap("Show 3 models")
+        pg.get_by_label("Sort by").select_option("fresh")
+        assert pg.locator(".long .item b").all_text_contents() == ["Model 10", "Model 8", "Model 6"]
+        pg.get_by_text("3 of 13 models").wait_for()
+        snap("filtered")
+        tap("Filters · 2")
+        tap("Clear filters")
+        tap("Show 13 models")
+        # The list is kept, and fetched again only when asked.
+        pg.get_by_role("button", name="Close").last.click()
+        pg.get_by_role("button", name=re.compile("^Gemini 3.8 Flash")).click()
+        heading("Choose a model")
+        assert fake.lists == 2
+        tap("Refresh the list")
+        until(lambda: fake.lists == 3)
         pg.get_by_role("button", name=re.compile("^Model 1 ?x.model-1 ?Plan")).click()
         pg.get_by_role("button", name=re.compile("^Model 1 ?x.model-1")).wait_for()
         # Back to SpicyAPI for writing, and the key is shown next to the service.

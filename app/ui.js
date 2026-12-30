@@ -17,6 +17,7 @@ function s(tag, props, ...kids) {
 }
 
 const ICONS = {
+  refresh: 'M19.500 12a7.5 7.5 0 1 1-2.200-5.300L20 9.500M20 4.500v5h-5',
   bin: 'M5 7h14M10 7V4.500h4V7M7 7l1 13h8l1-13M10.500 11v5.500M13.500 11v5.500',
   wand: 'M4 20L14.500 9.500M12.500 7.500l4 4M17 3v4M15 5h4M19.500 12.500v3M18 14h3M8 4v3M6.500 5.500h3',
   star: 'M12 4l2.400 5 5.500.700-4 3.800 1 5.500L12 16.300 7.100 19l1-5.500-4-3.800 5.500-.700z',
@@ -128,21 +129,25 @@ export function menu(title, items) {
   const d = sheet(title);
   d.fill(title, h('div', {className: 'group'}, items.filter(Boolean).map(([label, small, fn, className]) => listRow(null, label, small, () => { d.shut(); fn(); }, null, className))));
 }
-// Search box over a long list, for voices and models. A filter is a word to look for, or [label, test].
+// Every word has to start a word in the text, or appear anywhere in it when it is long.
+export function matches(text, query) {
+  const m = text.toLowerCase(), all = m.split(/[\s,;./:_-]+/);
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every(w => all.some(x => x.startsWith(w)) || w.length > 5 && m.includes(w));
+}
+// Search box over a long list of voices. A filter is a word to look for.
 export function searchList(items, match, view, hint, filters = []) {
   let only = null;
-  const list = h('div', {className: 'group'}), rest = h('p', {className: 'soft'}), find = h('input', {type: 'search', placeholder: hint, ariaLabel: hint, autocapitalize: 'none', oninput: show});
-  const chips = h('div', {className: 'chips'}, filters.map(f => btn([f].flat()[0], e => {
+  const list = h('div', {className: 'group long'}), rest = h('p', {className: 'soft'}, 'Nothing matches.'), find = h('input', {type: 'search', placeholder: hint, ariaLabel: hint, autocapitalize: 'none', oninput: show});
+  const chips = h('div', {className: 'chips'}, filters.map(f => btn(f, () => {
     only = only === f ? null : f;
-    [...chips.children].forEach((c, i) => c.setAttribute('aria-pressed', filters[i] === only));
+    for (const c of chips.children) c.setAttribute('aria-pressed', c.textContent === only);
     show();
   }, 'chip')));
   function show() {
-    const words = `${find.value} ${typeof only === 'string' ? only : ''}`.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = items.filter(v => { if (Array.isArray(only) && !only[1](v)) return false; const m = match(v).toLowerCase(), all = m.split(/[\s,;./:_-]+/); return words.every(w => all.some(x => x.startsWith(w)) || w.length > 5 && m.includes(w)); });
-    list.replaceChildren(...hits.slice(0, 90).map(view));
+    const hits = items.filter(v => matches(match(v), `${find.value} ${only || ''}`));
+    list.replaceChildren(...hits.map(view));
     list.hidden = !hits.length;
-    rest.textContent = hits.length > 90 ? `Search to see ${hits.length - 90} more.` : hits.length ? '' : 'Nothing matches.';
+    rest.hidden = !!hits.length;
   }
   show();
   return [items.length > 8 && find, filters.length > 0 && items.length > 8 && chips, list, rest];

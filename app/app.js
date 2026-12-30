@@ -2,7 +2,7 @@ import * as C from './core.js';
 import * as P from './providers.js';
 import * as S from './store.js';
 import * as A from './audio.js';
-import {$, h, icon, btn, iconBtn, field, filePick, art, cover, hueOf, SCENE_COUNT, sheet, ask, askText, listRow, menu, searchList} from './ui.js';
+import {$, h, icon, btn, iconBtn, field, filePick, art, cover, hueOf, SCENE_COUNT, sheet, ask, askText, listRow, menu, searchList, matches} from './ui.js';
 
 // Rounded up, so the price shown is never below the real maximum.
 const usd = n => {
@@ -206,7 +206,11 @@ async function askKey(base) {
   const name = serviceName(base);
   const key = await askText(`Your ${name} key`, '', {type: 'password', placeholder: 'Paste your API key'},
     h('p', {className: 'soft'}, `Copy it from your ${name} account. It is encrypted on this phone and only ever sent to ${name}.`));
-  if (key) await S.vault.save({...S.vault.keys, [P.hostOf(base)]: key});
+  if (key) {
+    await S.vault.save({...S.vault.keys, [P.hostOf(base)]: key});
+    // Another key may see other models and prices.
+    for (const k of await S.keysOf('kv')) if (String(k).startsWith('models ') && P.hostOf(k.split(' ')[2]) === P.hostOf(base)) await S.del('kv', k);
+  }
   return key;
 }
 async function needKey(base) {
@@ -979,7 +983,7 @@ const record = (rows, after, sample) => work('Getting the price', async job => {
     notify('Ready to record', 'The price is in. Tap to check it.');
     const total = todo.reduce((s, t) => s + t.max, 0);
     if (total && !await ask(todo.length > 1 ? 'Ready to record?' : 'Record this line?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `The most ${serviceName(v.base)} will charge for ${count(todo.length, 'line')}. It keeps going while you do other things.`)])) return stopWith('Nothing was bought.');
-  } else if (v.rate) {
+  } else if (v.rate || v.flat) {
     const total = todo.reduce((s, t) => s + P.estimate(v, t.req), 0);
     if (!await ask('Ready to record?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `About what ${count(todo.length, 'line')} cost at ${serviceName(v.base)}’s listed price. It keeps going while you do other things.`)])) return stopWith('Nothing was bought.');
   } else if (!await ask(`Record ${count(todo.length, 'line')}?`, 'Record', `${serviceName(v.base)} bills you at its own rates and gives no price here. It keeps going while you do other things.`)) return stopWith('Nothing was bought.');
@@ -1199,7 +1203,7 @@ async function useService(kind, cfg) {
   }
   else {
     if (cfg.type !== 'custom') await needKey(cfg.base);
-    if (voice) Object.assign(cfg, {fields: null, rate: null, voices: cfg.type === 'openai' ? ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'] : []});
+    if (voice) Object.assign(cfg, {fields: null, rate: null, flat: null, voices: cfg.type === 'openai' ? ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'] : []});
   }
   if (voice) await swapVoices(settings.voice, cfg);
   settings[kind] = cfg;
@@ -1221,6 +1225,87 @@ async function swapVoices(from, to) {
     await S.put('books', b.id, b);
   }
 }
+const ago = at => { const m = Math.floor((Date.now() - at) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : count(Math.floor(m / 1440), 'day') + ' ago'; };
+const PRICED = {
+  writer: {nano: 'Plan means your NanoGPT subscription covers it. Plan ×2 uses more of it. Prices are per million tokens: sent, then received.', openrouter: 'Prices are per million tokens: sent, then received.',
+    spicy: 'SpicyAPI lists one price per million tokens. It lines up with what others charge for text received.'},
+  voice: {nano: 'Prices are per 1,000 characters of text, unless they say otherwise.', spicy: 'Prices are per 1,000 characters of text, unless they say otherwise.'},
+};
+// The list is kept on the phone, so it opens at once. It is fetched again after a day or when you ask.
+async function modelPicker(kind, cfg, pick) {
+  const slot = `models ${kind}1 ${cfg.base}`;
+  const load = async () => {
+    const key = await needKey(cfg.base), list = await lookup(() => (kind === 'voice' ? P.voiceModels : P.writerModels)(cfg, key));
+    const got = {at: Date.now(), list: list.sort((a, b) => label(a).localeCompare(label(b), 'en', {numeric: true, sensitivity: 'base'}))};
+    await S.put('kv', slot, got);
+    return got;
+  };
+  const label = x => x.name || modelName(x.id);
+  let saved = await S.get('kv', slot);
+  if (!saved || Date.now() - saved.at > 864e5) try { saved = await load(); } catch (e) { if (!saved) throw e; }
+  const on = new Map(), d = sheet('Choose a model');
+  const has = (x, group) => x.facets[group] || [], chosen = () => [...on.values()].reduce((n, s) => n + s.size, 0);
+  // Choices within a group widen the list, choices in different groups narrow it.
+  const fits = (x, skip) => [...on].every(([group, set]) => group === skip || !set.size || has(x, group).some(v => set.has(v)));
+  const toggle = (group, v) => { const set = on.get(group) || new Set(); if (!set.delete(v)) set.add(v); on.set(group, set); };
+  const find = h('input', {type: 'search', placeholder: 'Search models', ariaLabel: 'Search models', autocapitalize: 'none', oninput: () => show()});
+  const list = h('div', {className: 'group long'}), info = h('p', {className: 'soft', role: 'status'}), chips = h('div', {className: 'chips'});
+  const ORDERS = {name: ['Name', () => 0], cheap: ['Cheapest', (a, b) => (a.price ?? 1e9) - (b.price ?? 1e9)], fresh: ['Newest', (a, b) => b.created - a.created], reads: ['Reads most', (a, b) => b.reads - a.reads]};
+  let order = 'name';
+  const row = x => listRow(null, label(x), x.id, () => { d.shut(); pick(x.id); }, x.cost ? h('span', {className: 'cost' + (x.plan ? ' plan' : '')}, x.cost) : x.id === cfg.model ? 'check' : null, x.id === cfg.model ? 'on' : '');
+  const found = () => saved.list.filter(x => fits(x) && matches(`${x.id} ${label(x)} ${has(x, 'Maker')}`, find.value));
+  function show() {
+    // The model in use stays on top.
+    const hits = found().sort(ORDERS[order][1]).sort((a, b) => (b.id === cfg.model) - (a.id === cfg.model));
+    list.replaceChildren(...hits.map(row));
+    list.hidden = !hits.length;
+    const all = saved.list.length;
+    info.textContent = `${hits.length === all ? count(all, 'model') : `${hits.length} of ${count(all, 'model')}`} · Updated ${ago(saved.at)}`;
+  }
+  // Only what this service tells us, and only where it would make a difference.
+  const groups = () => [...new Set(saved.list.flatMap(x => Object.keys(x.facets)))].map(g => {
+    const n = new Map();
+    for (const x of saved.list) for (const v of has(x, g)) n.set(v, (n.get(v) || 0) + 1);
+    return [g, [...n].sort((a, b) => P.BANDS.indexOf(a[0]) - P.BANDS.indexOf(b[0]) || b[1] - a[1]).map(([v]) => v), n];
+  }).filter(([, values, n]) => values.length > 1 || values.length && n.get(values[0]) < saved.list.length);
+  function filters() {
+    const f = sheet('Filters'), body = h('div', {className: 'stack'}), done = btn('', () => f.shut(), 'main'), wide = new Set();
+    const paint = () => {
+      body.replaceChildren(...groups().map(([g, values]) => {
+        const some = wide.has(g) || values.length < 16 ? values : values.filter((v, i) => i < 12 || on.get(g)?.has(v));
+        return h('section', {className: 'facet'}, h('h2', {}, g), h('div', {className: 'tools'}, some.map(v => {
+          const n = saved.list.filter(x => fits(x, g) && has(x, g).includes(v)).length, picked = !!on.get(g)?.has(v);
+          const b = btn(v, () => { toggle(g, v); paint(); }, 'chip');
+          b.append(h('small', {}, String(n)));
+          b.setAttribute('aria-pressed', picked);
+          b.disabled = !n && !picked;
+          return b;
+        }), some.length < values.length && btn(`${values.length - some.length} more`, () => { wide.add(g); paint(); }, 'quiet')));
+      }));
+      done.textContent = `Show ${count(found().length, 'model')}`;
+      clear.disabled = !chosen();
+    };
+    const clear = btn('Clear filters', () => { on.clear(); paint(); }, 'quiet wide');
+    f.fill('Filters', body, h('div', {className: 'foot'}, done, clear));
+    f.done = () => { bar(); show(); };
+    paint();
+  }
+  function bar() {
+    const quick = groups().find(([g]) => g === 'Cost')?.[1].filter(v => /^(Plan|Paid|Free)$/.test(v)) || [], picked = [...on].flatMap(([g, set]) => [...set].map(v => [g, v])).filter(([g, v]) => g !== 'Cost' || !quick.includes(v));
+    const chip = (g, v) => { const b = btn(v, () => { toggle(g, v); bar(); show(); }, 'chip'); b.setAttribute('aria-pressed', !!on.get(g)?.has(v)); return b; };
+    const sort = h('select', {className: 'chip', ariaLabel: 'Sort by', onchange: e => { order = e.target.value; show(); }}, Object.entries(ORDERS).filter(([k]) => k === 'name' || saved.list.some(x => x[{cheap: 'price', fresh: 'created', reads: 'reads'}[k]])).map(([k, [text]]) => h('option', {value: k}, text)));
+    sort.value = order;
+    chips.replaceChildren(...groups().length ? [btn(chosen() ? `Filters · ${chosen()}` : 'Filters', filters, 'chip', 'gear')] : [], ...['Plan', 'Free', 'Paid'].filter(v => quick.includes(v)).map(v => chip('Cost', v)), sort, ...picked.map(([g, v]) => chip(g, v)));
+  }
+  const again = iconBtn('refresh', 'Refresh the list', async () => {
+    again.disabled = true; again.classList.add('busy');
+    info.textContent = 'Loading models';
+    try { saved = await load(); bar(); show(); } catch (e) { show(); info.textContent = e.message; }
+    again.disabled = false; again.classList.remove('busy');
+  });
+  d.fill('Choose a model', PRICED[kind][cfg.type] && h('p', {className: 'soft'}, PRICED[kind][cfg.type]), h('div', {className: 'seek'}, find, again), chips, info, list);
+  bar(); show();
+}
 function openService(kind, done) {
   const voice = kind === 'voice', presets = voice ? P.VOICES : P.WRITERS, title = voice ? 'Voice model' : 'Writer model', cfg = structuredClone(settings[kind]);
   const d = sheet(title), msg = h('p', {className: 'bad', role: 'alert'});
@@ -1236,17 +1321,10 @@ function openService(kind, done) {
       fill();
     }}, Object.entries(presets).map(([k, p]) => h('option', {value: k}, p[0])));
     type.value = cfg.type;
-    const nano = cfg.type === 'nano';
     const choose = listRow(null, cfg.model ? modelName(cfg.model) : 'Choose a model', cfg.model || ' ', async () => {
       const small = choose.querySelector('small');
       msg.textContent = ''; choose.disabled = true; small.textContent = 'Loading models';
-      try {
-        const key = await needKey(cfg.base), list = await lookup(() => (voice ? P.voiceModels : P.writerModels)(cfg, key));
-        const m = sheet('Choose a model'), plans = list.some(x => x.plan);
-        const row = x => listRow(null, x.name || modelName(x.id), x.id, () => { cfg.model = x.id; m.shut(); fill(); }, x.cost ? h('span', {className: 'cost' + (x.plan ? ' plan' : '')}, x.cost) : x.id === cfg.model ? 'check' : null, x.id === cfg.model ? 'on' : '');
-        m.fill('Choose a model', nano && h('p', {className: 'soft'}, voice ? 'Prices are per 1,000 characters of text.' : 'Plan means your NanoGPT subscription covers it. Plan ×2 uses more of it. Prices are per million tokens: sent, then received.'),
-          searchList(list, x => `${x.id} ${x.name || ''}`, row, 'Search models', plans ? [['Plan', x => x.plan], ['Paid', x => !x.plan]] : []));
-      } catch (e) { msg.textContent = e.message; }
+      try { await modelPicker(kind, cfg, id => { cfg.model = id; fill(); }); } catch (e) { msg.textContent = e.message; }
       small.textContent = cfg.model; choose.disabled = false;
     });
     d.fill(title, field('Service', type),

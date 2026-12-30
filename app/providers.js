@@ -73,27 +73,80 @@ export async function chat(w, key, prompt) {
   if (!text) throw Object.assign(Error('The model returned an empty reply. Try again, or use another model.'), {unreadable: true});
   return text;
 }
+// Every list below becomes the same shape: id, name, cost to show, price to sort by, and the facets to filter on.
+const data = async (url, key) => (await (await request(url, {key})).json()).data || [];
+const num = x => x == null || x === '' || !(Number(x) >= 0) ? null : Number(x);
+const dollars = n => '$' + (n >= .1 || !n ? n.toFixed(2) : String(Number(n.toPrecision(2))));
+const TOKENS = ['Under $1', '$1 to $5', '$5 to $15', '$15 and up'], READS = ['Under 32K tokens', '32K to 128K', '128K to 1M', '1M and up'], CHARS = ['Under $0.02', '$0.02 to $0.05', '$0.05 and up'], COUNTS = ['Under 10', '10 to 50', '50 and up'];
+// Ranges keep this order in the filters. Everything else is listed by how common it is.
+export const BANDS = [...TOKENS, ...READS, ...CHARS, 'Priced another way', ...COUNTS];
+const band = (n, edges, names) => n == null ? [] : [names[edges.filter(e => n >= e).length]];
+const MAKERS = {gemini: 'Google', google: 'Google', openai: 'OpenAI', zhipu: 'Z.ai', 'z-ai': 'Z.ai', moonshot: 'Moonshot AI', moonshotai: 'Moonshot AI', 'x-ai': 'xAI', xai: 'xAI', doubao: 'ByteDance', bytedance: 'ByteDance',
+  deepseek: 'DeepSeek', minimax: 'MiniMax', nvidia: 'NVIDIA', nanogpt: 'NanoGPT', 'mistral ai': 'Mistral', mistralai: 'Mistral', elevenlabs: 'ElevenLabs', 'meta-llama': 'Meta', ibm: 'IBM', inclusionai: 'inclusionAI', stepfun: 'StepFun'};
+const maker = m => m ? MAKERS[m.toLowerCase()] || m[0].toUpperCase() + m.slice(1) : null;
+const SKILLS = [['Reasoning', c => c.reasoning], ['Structured replies', c => c.structured_output], ['Reads images', c => c.vision], ['Reads PDFs', c => c.pdf_upload], ['Hears audio', c => c.audio_input], ['Watches video', c => c.video_input], ['Uses tools', c => c.tool_calling], ['Batch jobs', c => c.batch_api]];
+function writer(m, {name, by, sent, received, plan, times = 1, single, skills = {}, reads, more = {}}) {
+  const cost = plan ? times > 1 ? `Plan ×${times}` : 'Plan' : single != null ? dollars(single) : sent != null && received != null ? sent || received ? `${dollars(sent)} · ${dollars(received)}` : 'Free' : single === null ? 'Not listed' : 'Varies';
+  const price = single ?? received;
+  return {id: m.id, name, plan: !!plan, cost, price: plan ? 0 : price ?? null, created: m.created || 0, reads: reads || 0, facets: {
+    Cost: plan != null ? [plan ? 'Plan' : cost === 'Free' ? 'Free' : 'Paid', ...plan && times > 1 ? [cost] : []] : [cost === 'Free' ? 'Free' : 'Paid'],
+    'Price per million received': band(price ?? null, [1, 5, 15], TOKENS),
+    Kind: more.kind || [], 'Content rules': more.rules || [], 'Good at': SKILLS.filter(([, test]) => test(skills)).map(([x]) => x),
+    'Reads at once': band(reads || null, [32e3, 128e3, 1e6], READS), Maker: [maker(by)].filter(Boolean)}};
+}
+const usable = m => m.available !== false && m.enabled !== false;
+const RULES = {unrestricted: 'Unrestricted', borderline: 'Borderline', softened: 'Softened', filtered: 'Filtered'};
 export async function writerModels(w, key) {
-  const nano = w.type === 'nano', list = (await (await request(w.base + (nano ? '/models?detailed=true' : '/models'), {key})).json()).data || [];
-  return byId(list.filter(m => !m.task || m.task === 'chat').map(m => nano ? {id: m.id, name: m.name, ...nanoCost(m)} : {id: m.id}));
+  if (w.type === 'nano') {
+    // A few subscription models are missing from the main list.
+    const [all, extra] = await Promise.all([data(w.base + '/models?detailed=true', key), data(w.base.replace('/api/v1', '/api/subscription/v1') + '/models?detailed=true', key).catch(() => [])]);
+    const ids = new Set(all.map(m => m.id));
+    return [...all, ...extra.filter(m => !ids.has(m.id)).map(m => ({...m, subscription: {included: true}}))].filter(usable).map(m => {
+      const p = m.pricing || {}, sent = num(p.prompt), received = num(p.completion);
+      // A few are priced per request or by kind of input, and have no token price.
+      return writer(m, {name: m.name, by: m.owned_by, sent: sent || null, received: received || null, plan: !!m.subscription?.included, times: m.subscription?.inputTokenMultiplier, skills: m.capabilities, reads: m.context_length,
+        more: {kind: [m.category && m.category !== 'More' && m.category.replace(' models', ''), m.open_weights && 'Open weights'].filter(Boolean)}});
+    });
+  }
+  if (w.type === 'spicy') {
+    const [list, shop] = await Promise.all([data(w.base + '/models', key), request(SPICY + '/api/v1/models?task=chat&limit=100', {key}).then(r => r.json()).then(x => x.data.items)]);
+    const info = new Map(shop.map(m => [m.model, m]));
+    return list.filter(m => m.task === 'chat' && usable(info.get(m.id) || {})).map(m => {
+      const s = info.get(m.id) || {}, p = s.startingPrice, has = x => m.supported_parameters?.includes(x);
+      return writer(m, {name: s.familyDisplayName, by: s.provider || m.owned_by, single: p?.unit === 'per_1k_tokens' && Number(p.price) ? Number(p.price) * 1000 : null, reads: m.context_length,
+        skills: {reasoning: has('reasoning_effort'), structured_output: has('response_format'), tool_calling: has('tools')}, more: {rules: [RULES[s.policyTier]].filter(Boolean)}});
+    });
+  }
+  const list = await data(w.base + '/models', key);
+  if (w.type !== 'openrouter') return list.map(m => ({id: m.id, created: m.created || 0, facets: {}}));
+  return list.filter(m => m.architecture?.output_modalities?.includes('text')).map(m => {
+    const p = m.pricing || {}, sees = x => m.architecture.input_modalities?.includes(x), has = x => m.supported_parameters?.includes(x), million = x => num(x) == null ? null : num(x) * 1e6;
+    const [by, name] = m.name?.includes(': ') ? m.name.split(/: (.*)/) : [m.id.split('/')[0].replace('~', ''), m.name];
+    return writer(m, {name, by, sent: million(p.prompt), received: million(p.completion), reads: m.context_length, more: {kind: m.is_open_weight ? ['Open weights'] : []},
+      skills: {reasoning: has('reasoning'), structured_output: has('structured_outputs'), tool_calling: has('tools'), vision: sees('image'), pdf_upload: sees('file'), audio_input: sees('audio'), video_input: sees('video')}});
+  });
 }
-const byId = list => list.sort((a, b) => a.id < b.id ? -1 : 1);
-const dollars = n => '$' + n.toFixed(n && n < .1 ? 3 : 2);
-// NanoGPT says which models its subscription covers, and what the others cost per million tokens in and out.
-function nanoCost({subscription: s, pricing: p}) {
-  if (s?.included) return {plan: true, cost: s.inputTokenMultiplier > 1 ? `Plan ×${s.inputTokenMultiplier}` : 'Plan'};
-  return {plan: false, cost: p?.prompt > 0 && p.completion > 0 ? `${dollars(p.prompt)} · ${dollars(p.completion)}` : 'Paid'};
-}
+// In English a byte is a character.
+const perThousand = p => p?.per_thousand_chars || p?.per_thousand_utf8_bytes || null;
 // NanoGPT lists music and effects next to speech. Keep speech models that have voices and fit our longest line.
 async function nanoVoices(v, key) {
-  const list = (await (await request(v.base + '/audio-models?type=tts&detailed=true', {key})).json()).data || [];
-  return list.filter(m => m.supported_parameters?.voices?.length && !m.pricing?.per_generation && (m.supported_parameters.max_chars || 1000) >= 1000);
+  return (await data(v.base + '/audio-models?type=tts&detailed=true', key)).filter(m => usable(m) && m.supported_parameters?.voices?.length && (m.supported_parameters.max_chars || 1000) >= 1000);
+}
+// Voice prices come per 1,000 characters where possible. Anything else names its unit.
+function speaker(id, {name, by, unit, price, voices, created, more = []}) {
+  const p = num(price) || null, chars = unit === 'per_1k_characters';
+  return {id, name, created: created || 0, price: chars ? p : null, cost: p == null ? '' : chars ? dollars(p) : unit === 'per_second' ? `${dollars(p * 60)} a minute` : unit === 'per_1k_tokens' ? `${dollars(p * 1000)} per 1M tokens` : `${dollars(p)} a line`, facets: {
+    'Price per 1,000 characters': chars ? band(p, [.02, .05], CHARS) : p ? ['Priced another way'] : [],
+    Voices: band(voices ?? null, [10, 50], COUNTS), 'Good at': more, Maker: [maker(by)].filter(Boolean)}};
 }
 export async function voiceModels(v, key) {
-  if (v.type === 'nano') return byId((await nanoVoices(v, key)).map(m => ({id: m.id, name: m.name, cost: m.pricing?.per_thousand_chars ? dollars(m.pricing.per_thousand_chars) : ''})));
-  if (v.type !== 'spicy') return (await writerModels(v, key)).filter(m => /tts|speech|voice|audio/i.test(m.id));
+  if (v.type === 'nano') return (await nanoVoices(v, key)).map(m => {
+    const p = m.pricing || {}, perK = perThousand(p), [unit, price] = perK ? ['per_1k_characters', perK] : p.per_second ? ['per_second', p.per_second]  : p.completion ? ['per_1k_tokens', p.completion / 1000] : ['per_request', p.per_generation], c = m.capabilities || {};
+    return speaker(m.id, {name: m.name, by: m.owned_by, unit, price, voices: m.supported_parameters.voices.length, created: m.created, more: [usesTags({model: m.id}) && 'Performance tags', c.voice_cloning && 'Voice cloning'].filter(Boolean)});
+  });
+  if (v.type !== 'spicy') return (await writerModels({...v, type: 'custom'}, key)).filter(m => /tts|speech|voice|audio/i.test(m.id));
   const x = await (await request(v.base + '/models?task=text-to-speech&limit=100', {key})).json();
-  return x.data.items.map(m => ({id: m.model}));
+  return x.data.items.filter(usable).map(m => speaker(m.model, {name: m.familyDisplayName, by: m.provider, ...m.startingPrice, more: [usesTags(m) && 'Performance tags', m.badges?.includes('reference_input') && 'Voice cloning'].filter(Boolean)}));
 }
 // SpicyAPI and NanoGPT publish what each model accepts, including its voices.
 export async function describe(v, key) {
@@ -101,7 +154,7 @@ export async function describe(v, key) {
     const m = (await nanoVoices(v, key)).find(x => x.id === v.model), p = m?.supported_parameters;
     if (!m) throw Error('NanoGPT has no voice model with that name.');
     const formats = [p.response_format?.values, p.output_formats].flat();
-    return {voices: p.voices, fields: null, rate: m.pricing?.per_thousand_chars || null, wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
+    return {voices: p.voices, fields: null, rate: perThousand(m.pricing), flat: m.pricing?.per_generation || null, wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
   }
   const x = await (await request(`${v.base}/models/${v.model}`, {key})).json(), p = x.data.inputSchema.properties;
   return {voices: p.voice_id?.enum || [], fields: {voice_id: !!p.voice_id, instructions: !!p.instructions, wav: !!p.output_format?.enum?.includes('wav')}};
@@ -120,8 +173,8 @@ export function takeRequest(v, book, row) {
 // Changing anything a voice hears gives the take a new key. Old audio stays available.
 export const takeKey = (v, book, row) => JSON.stringify([v.base, takeRequest(v, book, row), row.version]);
 
-// From the listed price per 1,000 characters, for services that give no quote.
-export const estimate = (v, req) => v.rate ? req.input.length / 1000 * v.rate : 0;
+// From the listed price per 1,000 characters or per line, for services that give no quote.
+export const estimate = (v, req) => req.input.length / 1000 * (v.rate || 0) + (v.flat || 0);
 
 async function spicy(v, key, path, body, idem) {
   const r = await request(`${v.base}/jobs/${path}`, {key, body, headers: idem ? {'Idempotency-Key': idem} : {}});
