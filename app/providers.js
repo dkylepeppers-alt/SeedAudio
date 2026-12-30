@@ -32,7 +32,43 @@ export function demosFor(v, demos) {
   if (v.type !== 'nano' || v.model !== NANO_SEED) return [];
   return demos.map(d => ({...d, clip: d.id, id: d.name.toLowerCase().replace(/ /g, '_') + '_en'})).filter(d => v.voices?.includes(d.id));
 }
-export const usesTags = v => /seed-(speech|tts)-3/i.test(v.model);
+// Which models perform tags, and how each one writes them. The script keeps one set of names, so switching models keeps the acting.
+// Some models read a tag they do not know aloud, so `only` lists everything such a model performs. '…' stands for the words a tag wraps.
+const laughs = x => ({laughs: x, laughing: x, 'laughing hysterically': x});
+const DIALECTS = [
+  [/seed-(speech|tts)-3/i, {exact: true}],
+  [/eleven(labs)?[-/](eleven[-_])?v[34]/i, {names: {whispering: '[whispers]', shouting: '[shouts]'}}],
+  [/heygen\/(heygen-)?voice|fish-audio\/(s2|drama)|gemini-(2\.5|3\.1).*tts/i, {}],
+  [/inworld\/realtime-tts-2(?!-flash)/i, {names: {...laughs('[laugh]'), sighs: '[sigh]', coughs: '[cough]', yawns: '[yawn]', inhales: '[breathe]', 'inhales deeply': '[breathe]', 'clears throat': '[clear throat]', whispering: '[whisper]'}}],
+  [/gemini-3\.8.*tts/i, {only: {...laughs('<laugh>'), giggles: '<giggle>', chuckles: '<chuckle>', sighs: '<sigh>', coughs: '<cough>', gasps: '<gasp>', groans: '<groan>', grunts: '<grunt>', sobs: '<sob>', cries: '<cry>', crying: '<cry>', whimpers: '<whimper>', screams: '<scream>', sneezes: '<sneeze>', yawns: '<yawn>', 'clears throat': '<throat-clearing>', 'clicks tongue': '<tsk>', inhales: '<breath>', 'inhales deeply': '<heavy breath>', exhales: '<exhales>', 'exhales sharply': '<exhales>', pants: '<pant>', panting: '<pant>', whispering: '<whispers>'}}],
+  [/grok-tts|xai-tts/i, {only: {...laughs('[laugh]'), chuckles: '[chuckle]', giggles: '[giggle]', cries: '[cry]', sobs: '[cry]', sighs: '[sigh]', inhales: '[inhale]', 'inhales deeply': '[inhale]', exhales: '[exhale]', 'exhales sharply': '[exhale]', pants: '[breath]', 'clicks tongue': '[tongue-click]', 'smacks lips': '[lip-smack]', whispering: '<whisper>…</whisper>'}}],
+  [/minimax[-/]speech-2\.8/i, {only: {...laughs('(laughs)'), chuckles: '(chuckle)', giggles: '(chuckle)', coughs: '(coughs)', 'clears throat': '(clear-throat)', groans: '(groans)', pants: '(pant)', panting: '(pant)', inhales: '(inhale)', 'inhales deeply': '(inhale)', exhales: '(exhale)', 'exhales sharply': '(exhale)', gasps: '(gasps)', sniffs: '(sniffs)', sighs: '(sighs)', 'smacks lips': '(lip-smacking)', sneezes: '(sneezes)'}}],
+  [/voxtral-mini-tts-3/i, {only: {...laughs('[laugh]'), 'laughing hysterically': '[laugh hard]', chuckles: '[chuckle]', sighs: '[sigh]', gasps: '[gasp]', sniffs: '[sniff]', coughs: '[cough]', yawns: '[yawn]', 'clears throat': '[throat clearing]', inhales: '[breath]', 'inhales deeply': '[breath]', exhales: '[breath]',
+    ...Object.fromEntries(['angry', 'bored', 'confident', 'curious', 'disappointed', 'disgusted', 'excited', 'frustrated', 'happy', 'sad', 'sarcastic', 'surprised', 'tired'].map(x => [x, `[emotion=${x}]`])),
+    nervous: '[emotion=anxious]', worried: '[emotion=anxious]', puzzled: '[emotion=confused]', thoughtful: '[emotion=reflective]', commanding: '[emotion=assertive]',
+    slow: '[pace=slow]', 'very slow': '[pace=very-slow]', fast: '[pace=fast]', hurried: '[pace=fast]', 'very fast': '[pace=very-fast]'}}],
+];
+const dialect = v => DIALECTS.find(([test]) => test.test(v.model))?.[1];
+export const usesTags = v => !!dialect(v);
+// How this model writes "[sighs]", or '' when it cannot perform it.
+export function tagWriter(v) {
+  const d = dialect(v);
+  if (!d) return null;
+  const write = tag => { const name = tag.slice(1, -1); return d.only ? d.only[name] || '' : d.names?.[name] || tag; };
+  return Object.assign(write, {exact: !!d.exact});
+}
+// The tags out of `tags` that this model performs.
+export function performed(v, tags) {
+  const write = tagWriter(v);
+  return new Set(write ? [...tags].filter(write) : []);
+}
+// The suggested model, or the newest of its family once the service has dropped it.
+const FAMILY = {writer: /gemini.*flash(?!-(lite|image|live|tts))/i, voice: /seed-(speech|tts)/i};
+export async function suggested(kind, cfg, key) {
+  const list = await (kind === 'voice' ? voiceModels : writerModels)(cfg, key).catch(() => []);
+  return list.some(m => m.id === cfg.model) ? cfg.model : newest(list.filter(m => FAMILY[kind].test(m.id)))?.id || cfg.model;
+}
+const newest = list => list.sort((a, b) => (b.id || b.model).localeCompare(a.id || a.model, 'en', {numeric: true}))[0];
 
 class HttpError extends Error {
   constructor(status, code, detail) {
@@ -66,10 +102,12 @@ async function request(url, {key, body, headers = {}, timeout = 60000}) {
   return r;
 }
 
-export async function chat(w, key, prompt) {
+// `spent` hears how much was used, also when the reply turns out to be empty.
+export async function chat(w, key, prompt, spent) {
   const r = await request(w.base + '/chat/completions', {key, timeout: 300000,
     body: {model: w.model, messages: [{role: 'user', content: prompt}]}});
-  const text = (await r.json()).choices?.[0]?.message?.content;
+  const x = await r.json(), text = x.choices?.[0]?.message?.content;
+  if (x.usage) spent?.(x.usage);
   if (!text) throw Object.assign(Error('The model returned an empty reply. Try again, or use another model.'), {unreadable: true});
   return text;
 }
@@ -88,12 +126,41 @@ const SKILLS = [['Reasoning', c => c.reasoning], ['Structured replies', c => c.s
 function writer(m, {name, by, sent, received, plan, times = 1, single, skills = {}, reads, more = {}}) {
   const cost = plan ? times > 1 ? `Plan ×${times}` : 'Plan' : single != null ? dollars(single) : sent != null && received != null ? sent || received ? `${dollars(sent)} · ${dollars(received)}` : 'Free' : single === null ? 'Not listed' : 'Varies';
   const price = single ?? received;
-  return {id: m.id, name, plan: !!plan, cost, price: plan ? 0 : price ?? null, created: m.created || 0, reads: reads || 0, facets: {
+  return {id: m.id, name, plan: !!plan, cost, sent, received: single ?? received, price: plan ? 0 : price ?? null, created: m.created || 0, reads: reads || 0, facets: {
     Cost: plan != null ? [plan ? 'Plan' : cost === 'Free' ? 'Free' : 'Paid', ...plan && times > 1 ? [cost] : []] : [cost === 'Free' ? 'Free' : 'Paid'],
     'Price per million received': band(price ?? null, [1, 5, 15], TOKENS),
     Kind: more.kind || [], 'Content rules': more.rules || [], 'Good at': SKILLS.filter(([, test]) => test(skills)).map(([x]) => x),
     'Reads at once': band(reads || null, [32e3, 128e3, 1e6], READS), Maker: [maker(by)].filter(Boolean)}};
 }
+// What one request cost in dollars, or null when the service lists no price. `rate` is the model's entry from the list above.
+export function chatCost(usage, rate) {
+  if (rate?.plan) return 0;
+  const told = num(usage.cost ?? usage.estimated_cost?.usd ?? usage.estimated_cost?.total ?? usage.estimated_cost);
+  if (told != null) return told;
+  if (rate?.received == null) return null;
+  // SpicyAPI lists only the price for text received. Text sent usually costs a fifth of that.
+  return ((num(usage.prompt_tokens) || 0) * (rate.sent ?? rate.received / 5) + (num(usage.completion_tokens) || 0) * rate.received) / 1e6;
+}
+// How capable each writer model is, from 0 to 100. OpenRouter publishes the Artificial Analysis Intelligence Index for current models.
+// Others are placed by their Design Arena rating, which follows the index closely.
+const scoreName = id => id.toLowerCase().replace(/^tee\//, '').replace(/(:.*|\/chat|-(it|instruct|preview|latest|thinking|reasoning|\d{6,8}|\d{4}-\d\d-\d\d))+$/, '');
+const squash = s => s.replace(/[^a-z0-9]/g, '');
+export async function scores() {
+  const list = await data('https://openrouter.ai/api/v1/models'), out = {}, both = [], rest = [];
+  for (const m of list) {
+    const b = m.benchmarks || {}, index = num(b.artificial_analysis?.intelligence_index), arena = (b.design_arena || []).filter(x => x.arena === 'models' && x.elo), elo = arena.length > 2 ? arena.reduce((n, x) => n + x.elo, 0) / arena.length : null;
+    const name = squash(scoreName(m.id).split('/').pop());
+    if (index != null) { out[name] = [Math.max(Math.round(index), out[name]?.[0] || 0), 1]; if (elo) both.push([elo, index]); } else if (elo) rest.push([name, elo]);
+  }
+  if (both.length > 9) {
+    const mean = i => both.reduce((n, x) => n + x[i], 0) / both.length, mx = mean(0), my = mean(1);
+    const slope = both.reduce((n, [x, y]) => n + (x - mx) * (y - my), 0) / both.reduce((n, [x]) => n + (x - mx) ** 2, 0);
+    for (const [name, elo] of rest) out[name] ??= [Math.max(1, Math.round(my + slope * (elo - mx))), 0];
+  }
+  return out;
+}
+// Returns [score, whether it was measured], or null. Some services leave the maker out of the name.
+export const scoreOf = (id, all) => { const [by, ...rest] = scoreName(id).split('/'), name = squash(rest.pop() || by); return all[name] || all[squash(by) + name] || null; };
 const usable = m => m.available !== false && m.enabled !== false;
 const RULES = {unrestricted: 'Unrestricted', borderline: 'Borderline', softened: 'Softened', filtered: 'Filtered'};
 export async function writerModels(w, key) {
@@ -109,7 +176,7 @@ export async function writerModels(w, key) {
     });
   }
   if (w.type === 'spicy') {
-    const [list, shop] = await Promise.all([data(w.base + '/models', key), request(SPICY + '/api/v1/models?task=chat&limit=100', {key}).then(r => r.json()).then(x => x.data.items)]);
+    const [list, shop] = await Promise.all([data(w.base + '/models', key), request(SPICY + '/api/v1/models?task=chat&limit=1000', {key}).then(r => r.json()).then(x => x.data.items)]);
     const info = new Map(shop.map(m => [m.model, m]));
     return list.filter(m => m.task === 'chat' && usable(info.get(m.id) || {})).map(m => {
       const s = info.get(m.id) || {}, p = s.startingPrice, has = x => m.supported_parameters?.includes(x);
@@ -135,7 +202,7 @@ async function nanoVoices(v, key) {
 // Voice prices come per 1,000 characters where possible. Anything else names its unit.
 function speaker(id, {name, by, unit, price, voices, created, more = []}) {
   const p = num(price) || null, chars = unit === 'per_1k_characters';
-  return {id, name, created: created || 0, price: chars ? p : null, cost: p == null ? '' : chars ? dollars(p) : unit === 'per_second' ? `${dollars(p * 60)} a minute` : unit === 'per_1k_tokens' ? `${dollars(p * 1000)} per 1M tokens` : `${dollars(p)} a line`, facets: {
+  return {id, name, created: created || 0, count: voices || 0, price: chars ? p : null, cost: p == null ? '' : chars ? dollars(p) : unit === 'per_second' ? `${dollars(p * 60)} a minute` : unit === 'per_1k_tokens' ? `${dollars(p * 1000)} per 1M tokens` : `${dollars(p)} a line`, facets: {
     'Price per 1,000 characters': chars ? band(p, [.02, .05], CHARS) : p ? ['Priced another way'] : [],
     Voices: band(voices ?? null, [10, 50], COUNTS), 'Good at': more, Maker: [maker(by)].filter(Boolean)}};
 }
@@ -145,24 +212,32 @@ export async function voiceModels(v, key) {
     return speaker(m.id, {name: m.name, by: m.owned_by, unit, price, voices: m.supported_parameters.voices.length, created: m.created, more: [usesTags({model: m.id}) && 'Performance tags', c.voice_cloning && 'Voice cloning'].filter(Boolean)});
   });
   if (v.type !== 'spicy') return (await writerModels({...v, type: 'custom'}, key)).filter(m => /tts|speech|voice|audio/i.test(m.id));
-  const x = await (await request(v.base + '/models?task=text-to-speech&limit=100', {key})).json();
+  const x = await (await request(v.base + '/models?task=text-to-speech&limit=1000', {key})).json();
   return x.data.items.filter(usable).map(m => speaker(m.model, {name: m.familyDisplayName, by: m.provider, ...m.startingPrice, more: [usesTags(m) && 'Performance tags', m.badges?.includes('reference_input') && 'Voice cloning'].filter(Boolean)}));
 }
+// Services label voices as "Emily (female, English)" or "Ara · female · multilingual". Without a label the ID is all there is.
+export function voiceInfo(id, label) {
+  const [name, ...rest] = (label || id.replace(/_+/g, ' ')).split(/\s*[·(),]\s*/).filter(Boolean), sex = rest.find(x => /^(fe)?male$/i.test(x));
+  return {id, name: name ? name[0].toUpperCase() + name.slice(1) : id, sex: sex && sex[0].toUpperCase() + sex.slice(1).toLowerCase(), accent: rest.find(x => x !== sex && !/^(multilingual|default)$/i.test(x))};
+}
+// OpenAI has no list of its voices. The older models know fewer of them.
+const OPENAI = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'], OPENAI_NEW = ['ballad', 'cedar', 'marin', 'verse'];
 // SpicyAPI and NanoGPT publish what each model accepts, including its voices.
 export async function describe(v, key) {
+  if (!['spicy', 'nano'].includes(v.type)) return {fields: null, rate: null, flat: null, names: null, voices: v.type !== 'openai' ? [] : /^tts-1/.test(v.model) ? OPENAI : [...OPENAI, ...OPENAI_NEW].sort()};
   if (v.type === 'nano') {
     const m = (await nanoVoices(v, key)).find(x => x.id === v.model), p = m?.supported_parameters;
     if (!m) throw Error('NanoGPT has no voice model with that name.');
     const formats = [p.response_format?.values, p.output_formats].flat();
-    return {voices: p.voices, fields: null, rate: perThousand(m.pricing), flat: m.pricing?.per_generation || null, wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
+    return {voices: p.voices, names: null, fields: null, rate: perThousand(m.pricing), flat: m.pricing?.per_generation || null, wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
   }
   const x = await (await request(`${v.base}/models/${v.model}`, {key})).json(), p = x.data.inputSchema.properties;
-  return {voices: p.voice_id?.enum || [], fields: {voice_id: !!p.voice_id, instructions: !!p.instructions, wav: !!p.output_format?.enum?.includes('wav')}};
+  return {voices: p.voice_id?.enum || [], names: p.voice_id?.['x-ui']?.enum_labels || null, rate: null, flat: null, fields: {voice_id: !!p.voice_id, instructions: !!p.instructions, wav: !!p.output_format?.enum?.includes('wav')}};
 }
 
-export function takeRequest(v, book, row) {
+export function takeRequest(v, book, row, write = tagWriter(v)) {
   const role = book.roles.find(r => r.name === row.role), voice = role?.voice_id;
-  const text = spokenText(row, book.pronunciation, usesTags(v));
+  const text = spokenText(row, book.pronunciation, write);
   const instructions = (row.instructions || role?.notes || 'Read naturally.').slice(0, 1000);
   if (v.type === 'nano') return {model: v.model, voice, input: text, instructions, ...(v.wav && {response_format: 'wav'})};
   if (v.type !== 'spicy') return {model: v.model, voice, input: text, instructions, response_format: 'wav'};
@@ -171,6 +246,13 @@ export function takeRequest(v, book, row) {
     ...(f.instructions && {instructions}), ...(f.wav && {output_format: 'wav'})}};
 }
 // Changing anything a voice hears gives the take a new key. Old audio stays available.
+// The key a take had before other models than Seed got their tags: the same words without them. Null when nothing changed.
+export function plainKey(v, book, row) {
+  const write = tagWriter(v);
+  if (!write || write.exact) return null;
+  const key = JSON.stringify([v.base, takeRequest(v, book, row, null), row.version]);
+  return key !== takeKey(v, book, row) ? key : null;
+}
 export const takeKey = (v, book, row) => JSON.stringify([v.base, takeRequest(v, book, row), row.version]);
 
 // From the listed price per 1,000 characters or per line, for services that give no quote.
@@ -240,4 +322,27 @@ export async function render(v, key, req, job, save, allowed) {
     await new Promise(r => setTimeout(r, Math.min(2000 + i * 500, 6000)));
   }
   throw Error('Still waiting. Render again to keep checking. You will not be charged twice.');
+}
+
+// ---------- sounds from a description, by ByteDance Seed Audio ----------
+export const SOUND_MODELS = {spicy: 'bytedance/seed-audio-1.5/text-to-audio', nano: 'bytedance/seed-audio-1.0'};
+// The listed price: per second, or the same for every sound. `most` is the highest amount one request can reach.
+export async function soundPrice(v, key) {
+  // Another Seed Audio takes over once the service has dropped this one.
+  const choose = (list, id) => { const on = list.filter(m => usable(m) && /seed-audio/i.test(m[id])); return on.find(m => m[id] === v.model) || newest(on); };
+  if (v.type === 'nano') {
+    const m = choose(await data(v.base + '/audio-models?detailed=true', key), 'id'), each = num(m?.pricing?.per_generation);
+    if (!m) throw Error('NanoGPT does not offer Seed Audio right now.');
+    return {model: m.id, each, most: each};
+  }
+  const x = choose((await (await request(v.base + '/models?task=text-to-audio&limit=1000', {key})).json()).data.items, 'model'), p = num(x?.startingPrice?.price);
+  if (!x) throw Error('SpicyAPI does not offer Seed Audio right now.');
+  // It reserves six minutes for each request and then charges for the length it made.
+  return {model: x.model, ...(x.startingPrice?.unit === 'per_second' ? {second: p, most: p * 360} : {each: p, most: p})};
+}
+export const soundCost = (price, seconds) => price.each ?? price.second * seconds;
+export function soundRequest(v, text, effect, seconds) {
+  const what = text.trim().replace(/[.\s]+$/, ''), prompt = `[0.0s:${seconds}.0s] ` + (effect ? `A single sound effect that starts right away: ${what}. Nobody speaks. Only this sound, close and clear, then silence.`
+    : `Steady background sound to sit quietly under a narrator: ${what}. Nobody speaks. The level stays even from start to end, with no sudden sounds.`);
+  return v.type === 'nano' ? {model: v.model, input: prompt} : {model: v.model, input: {prompt, output_format: 'mp3'}};
 }

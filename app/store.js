@@ -6,11 +6,16 @@ const db = () => opening ??= new Promise((ok, no) => {
   r.onsuccess = () => ok(r.result);
   r.onerror = () => no(r.error);
 });
+// Automatic saving listens here for anything worth keeping.
+export const changes = new EventTarget();
 async function run(store, mode, fn) {
   const tx = (await db()).transaction(store, mode);
   const req = fn(tx.objectStore(store));
   return new Promise((ok, no) => {
-    tx.oncomplete = () => ok(req.result);
+    tx.oncomplete = () => {
+      if (mode === 'readwrite' && (store === 'books' || store === 'audio')) changes.dispatchEvent(new Event('change'));
+      ok(req.result);
+    };
     tx.onerror = tx.onabort = () => no(tx.error);
   });
 }

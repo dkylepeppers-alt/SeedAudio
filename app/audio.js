@@ -54,11 +54,42 @@ function levels(x) {
   return out;
 }
 
+// Background sounds and effects lie under the takes as layers: {data, db, from, to, repeat}, in samples.
+const FADE = RATE * 2;
+function under(x, layers, at) {
+  const sum = Float32Array.from(x);
+  for (const l of layers) {
+    const gain = 32767 * 10 ** (l.db / 20), n = l.data.length, end = Math.min(x.length, l.to - at);
+    for (let k = Math.max(0, l.from - at); k < end; k++) {
+      const t = at + k - l.from;
+      sum[k] += l.data[t % n] * gain * (l.repeat ? Math.min(1, t / FADE, (l.to - at - k) / FADE) : 1);
+    }
+  }
+  return Int16Array.from(sum, v => Math.max(-32768, Math.min(32767, Math.round(v))));
+}
+// Any sound file as samples, for a background of your own.
+export async function samples(blob) {
+  const a = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await blob.arrayBuffer());
+  const out = new Float32Array(a.length);
+  for (let c = 0; c < a.numberOfChannels; c++) { const x = a.getChannelData(c); for (let i = 0; i < x.length; i++) out[i] += x[i] / a.numberOfChannels; }
+  return out;
+}
+
 // takes: [{id, load: () => Promise<Blob>, gap, db}]. Cues say when each take starts and ends, in seconds.
+// A take may bring `bed` {id, data, db}, which plays until a take brings another, and `fx` {data, db, wait}, heard right after it.
 export async function mix(takes, progress, wantWav = false) {
   const enc = new Mp3Encoder(1, RATE, 96), pcm = [], mp3 = [], cues = [];
   let samples = 0;
+  let layers = [], bed = null;
+  const lay = next => {
+    if (next?.id === bed?.id) return;
+    // Scenes cross-fade. The end of the last one is set by the closing silence.
+    for (const l of layers) if (l.repeat) l.to = Math.min(l.to, samples + FADE);
+    if (next) layers.push({...next, from: samples, to: Infinity, repeat: true});
+    bed = next;
+  };
   const add = x => {
+    if (layers.length) { x = under(x, layers, samples); layers = layers.filter(l => l.to > samples + x.length); }
     samples += x.length;
     if (wantWav) pcm.push(new Blob([x]));
     for (let i = 0; i < x.length; i += 1152) {
@@ -66,16 +97,21 @@ export async function mix(takes, progress, wantWav = false) {
       if (b.length) mp3.push(new Uint8Array(b));
     }
   };
-  add(new Int16Array(RATE / 2));
+  lay(takes[0]?.bed);
+  add(new Int16Array(bed ? FADE : RATE / 2));
   for (const [i, t] of takes.entries()) {
     const x = level(await decode(await (await t.load()).arrayBuffer()), t.db), start = samples / RATE;
     add(x);
     cues.push({id: t.id, start, end: samples / RATE, levels: levels(x)});
-    add(new Int16Array(24 * t.gap));
+    if (t.fx) layers.push({...t.fx, from: samples, to: samples + t.fx.data.length});
+    if (i + 1 < takes.length) lay(takes[i + 1].bed);
+    add(new Int16Array(Math.max(24 * t.gap, t.fx?.wait ? t.fx.data.length : 0)));
     progress(i + 1);
     await new Promise(r => setTimeout(r));
   }
-  add(new Int16Array(RATE / 2));
+  const tail = Math.max(bed ? FADE * 1.5 : RATE / 2, ...layers.filter(l => !l.repeat).map(l => l.to - samples));
+  for (const l of layers) l.to = Math.min(l.to, samples + tail);
+  add(new Int16Array(tail));
   mp3.push(new Uint8Array(enc.flush()));
   return {mp3: new Blob(mp3, {type: 'audio/mpeg'}), wav: wantWav ? wav(pcm) : null, seconds: samples / RATE, cues};
 }

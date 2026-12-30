@@ -74,9 +74,19 @@ export const hasWord = (row, word) => pronounce(unquote(row.source), {[word]: '\
 // What a row's text and the book's list say about one word. A line's own reading wins.
 export const wordsIn = (row, map) => Object.entries({...map, ...row.say}).filter(([w]) => hasWord(row, w));
 
-export const spokenText = (row, map, tags) => {
+// `write` turns a tag into what the voice model understands. Without it the tags are left out.
+export const spokenText = (row, map, write) => {
   const s = pronounce(row.text ?? unquote(row.source), row.say ? {...map, ...row.say} : map);
-  return tags ? s : stripTags(s).trim();
+  if (!write) return stripTags(s).trim();
+  if (write.exact) return s;
+  let out = '', close = '';
+  for (const [i, x] of s.split(/(\[[a-z ]+\])/).entries()) {
+    const tag = i % 2 ? write(x) : x, [open, shut] = tag.split('…');
+    if (!(i % 2)) out += x;
+    else if (shut == null) out += tag && ` ${tag} `;
+    else if (!close) { out += ` ${open}\0`; close = shut; }
+  }
+  return (out.trimEnd() + close).replace(/\0\s*/g, '').replace(/ {2,}/g, ' ').replace(/\[(\w+)=[\w-]+\] (?=\[\1=)/g, '').trim();
 };
 
 // A deleted line stays in the script, marked `cut`, so it can be brought back where it was.
@@ -160,7 +170,7 @@ Keep these existing roles and spell their names exactly the same:
 ${known || '- none'}
 
 For each role write notes: age, register, accent, pace and attitude in one or two sentences.
-${voices.length ? `Pick a different voice_id for each role from this list, matching gender, age and accent.${stars.size ? ' The user likes the voices marked FAVORITE. Use them first wherever they suit the character.' : ''}\n${voices.map(v => (typeof v === 'string' ? v : [v.id, v.sex, v.accent, v.kind, v.note].join(' | ')) + (stars.has(v.id ?? v) ? ' | FAVORITE' : '')).join('\n')}` : 'Set voice_id to null.'}
+${voices.length ? `Pick a different voice_id for each role from this list, matching gender, age and accent.${stars.size ? ' The user likes the voices marked FAVORITE. Use them first wherever they suit the character.' : ''}\n${voices.map(v => (typeof v === 'string' ? v : [v.id, v.sex, v.accent, v.kind, v.note].filter(Boolean).join(' | ')) + (stars.has(v.id ?? v) ? ' | FAVORITE' : '')).join('\n')}` : 'Set voice_id to null.'}
 
 Reply with only this JSON:
 {"roles":[{"name":"Narrator","notes":"...","voice_id":"..."}]}
@@ -171,7 +181,8 @@ ${source}
 </manuscript>`;
 }
 
-export function applyCast(book, reply, voiceIds) {
+// Notes are {text} plus where to go: `role`, `line` or `to`.
+export function applyCast(book, reply, voiceIds, voiceName = id => id) {
   const notes = [];
   const find = n => book.roles.find(r => r.name.toLowerCase() === n.toLowerCase());
   const known = new Map([...(voiceIds || [])].map(id => [id.toLowerCase(), id]));
@@ -183,8 +194,8 @@ export function applyCast(book, reply, voiceIds) {
     role.notes ||= String(x.notes || '');
     if (role.voice_id || !x.voice_id) continue;
     const given = String(x.voice_id).trim(), id = voiceIds ? known.get(given.toLowerCase()) : given;
-    if (!id) notes.push(`${name}: unknown voice "${given}"`);
-    else if (book.roles.some(r => r.voice_id === id)) notes.push(`${name}: ${id} is already taken`);
+    if (!id) notes.push({text: `${name}: AI chose a voice that does not exist`, role: name});
+    else if (book.roles.some(r => r.voice_id === id)) notes.push({text: `${name}: ${voiceName(id)} already plays ${book.roles.find(r => r.voice_id === id).name}`, role: name});
     else role.voice_id = id;
   }
   if (!find('Narrator')) book.roles.unshift({name: 'Narrator', notes: '', voice_id: null});
@@ -242,7 +253,7 @@ export function applySpeakers(book, batch, got) {
     if (!role) {
       // A character the casting step missed. They show up in Cast without a voice.
       book.roles.push(role = {name, notes: '', voice_id: null});
-      notes.push(`${name} is new and needs a voice`);
+      notes.push({text: `${name} is new and needs a voice`, role: name});
     }
     // Directions describe the speaker's voice, so a new speaker needs new ones.
     if (row.role !== role.name && row.instructions) { row.instructions = ''; delete row.text; }
@@ -469,8 +480,44 @@ export function problems(book, rows) {
   const out = [];
   for (const r of speeches(rows)) {
     const role = book.roles.find(x => x.name === r.role);
-    if (!role) out.push(`${r.id} needs a speaker`);
-    else if (!role.voice_id) out.push(`${role.name} needs a voice`);
+    if (!role) out.push({text: `Line ${rows.filter(x => !x.break && !x.cut).indexOf(r) + 1} needs a speaker`, line: r.id});
+    else if (!role.voice_id && !out.some(x => x.role === role.name)) out.push({text: `${role.name} needs a voice`, role: role.name});
   }
-  return [...new Set(out)];
+  return out;
+}
+
+// Background sounds and effects for a chapter. `beds` and `effects` name the ones that come with the app.
+export function soundPrompt(scenes, beds, effects) {
+  const list = x => Object.entries(x).map(([k, v]) => `${k} (${[v].flat()[0]})`).join(', ');
+  return `You are the sound designer of an audiobook. Choose background sound for the scenes inside <scenes>, and a few sound effects. Listeners should feel the place and never have to strain to hear the words.
+
+Background: at most one for each scene, playing softly under all of it. Choose what would really be heard there. Leave out a scene where silence is stronger or where the place is unclear.
+Effects: a single sound heard right after a line in which it happens, such as a door closing. Use very few, about one for every 200 words at most, and only for moments that matter. Never for something a character only talks about.
+
+Use a sound that comes with the app when it fits well: put its key in "use".
+- Backgrounds: ${list(beds)}
+- Effects: ${list(effects)}
+Otherwise describe a new one in "make", in one plain sentence: what is heard, how near, and what kind of room or weather. No speech, no words, no names of characters.
+
+Reply with one JSON object per line and nothing else, or with NONE. "name" is a label of two to four words.
+{"scene":1,"name":"Rain","use":"rain"}
+{"scene":2,"name":"Harbor at night","make":"Small waves against a stone pier, with a halyard tapping a mast in the distance"}
+{"after":"t0012","name":"Gate creaks","make":"An old iron gate slowly creaks open outdoors"}
+
+${DATA}
+<scenes>
+${scenes.map((rows, i) => `Scene ${i + 1}\n` + rows.map(r => JSON.stringify({id: r.id, line: r.source})).join('\n')).join('\n\n')}
+</scenes>`;
+}
+export function readSounds(reply, scenes, beds, effects) {
+  const s = clean(reply), all = [...s.matchAll(/\{[^{}]*\}/g)].map(m => firstObject(m[0])).filter(x => x && (x.scene != null || x.after != null)), out = [], seen = new Set();
+  if (!all.length && !/\bnone\b|\[\s*\]/i.test(s)) throw unreadable(reply);
+  for (const x of all) {
+    const effect = x.after != null, rows = effect ? scenes.flat().filter(r => r.id === lineId(x.after)) : scenes[Number(x.scene) - 1], id = rows?.[0]?.id;
+    const kind = Object.hasOwn(effect ? effects : beds, x.use) ? x.use : null, make = typeof x.make === 'string' ? stripTags(x.make).trim().slice(0, 400) : '';
+    if (!id || seen.has(effect + id) || !kind && !make) continue;
+    seen.add(effect + id);
+    out.push({id, effect, name: String(x.name || make).trim().slice(0, 40), ...kind ? {kind} : {make}});
+  }
+  return out;
 }

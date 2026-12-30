@@ -22,7 +22,7 @@ uv run python tools/build_app.py
 uv run python -m http.server -d _site
 ```
 
-Open <http://localhost:8000>. `uv run python tests/app.py shots` runs the full flow and saves phone-sized screenshots in an existing `shots` folder. Merges to `main` publish the app through GitHub Pages.
+Open <http://localhost:8000>. `uv run python tests/app.py shots` runs the full flow and saves phone-sized screenshots in an existing `shots` folder. `tests/library.py` does the same for whole books, listening, sounds and backups. Merges to `main` publish the app through GitHub Pages.
 
 `app/vendor/lamejs.js` is [@breezystack/lamejs](https://www.npmjs.com/package/@breezystack/lamejs) 1.2.7, copied unchanged. `app/fonts/` holds [Newsreader](https://www.npmjs.com/package/@fontsource-variable/newsreader) 6.0.2 and [Figtree](https://www.npmjs.com/package/@fontsource-variable/figtree) 6.0.0, Latin only, under the SIL Open Font License.
 
