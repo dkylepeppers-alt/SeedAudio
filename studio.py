@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / 'skills/seed-tts-script-writer/scripts'))
 from check import check, check_instructions
 from tools import engine
 MODEL = 'bytedance/seed-speech-3.0/text-to-speech'
+KEY_ENTRY = ('seed-audiobook-kit', 'spicyapi')
 SAFE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 def require(ok, why):
     if not ok:
@@ -353,11 +354,45 @@ def approve(c,pilot):
     write(c/'approved.json',{'pilot':[freeze(c,t) for t in pilot],'mix':data['wav_sha256'],'engine':engine.sha(ROOT/'tools/engine.py'),'audio':{q['id']:q['sha256'] for q in data['timeline']}})
     print('Approved pilot locked.')
 
+def keychain():
+    """The system credential store, or None without the optional keyring package."""
+    try:import keyring
+    except ImportError:return None
+    return keyring
+
+def ask_key():
+    return getpass.getpass('SpicyAPI key (hidden): ').strip()
+
+def login():
+    ring=keychain()
+    require(ring,'Install the keyring package first. See the API key section of README.md.')
+    require(sys.stdin.isatty(),'Run login yourself in a terminal')
+    k=ask_key()
+    engine.client(k)
+    try:ring.set_password(*KEY_ENTRY,k)
+    except ring.errors.KeyringError as e:raise ValueError('No usable system keychain. The runner will ask for the key instead.') from e
+    print('Key saved in',ring.get_keyring().name)
+
+def logout():
+    ring=keychain()
+    require(ring,'The keyring package is not installed, so no saved key can be reached.')
+    try:
+        found=ring.get_password(*KEY_ENTRY)
+        if found:ring.delete_password(*KEY_ENTRY)
+    except ring.errors.KeyringError as e:raise ValueError('Could not reach the system keychain. Nothing removed.') from e
+    print('Saved key removed.' if found else 'No saved key.')
+
+def saved_key():
+    ring=keychain()
+    if not ring:return ''
+    try:return ring.get_password(*KEY_ENTRY) or ''
+    except ring.errors.KeyringError:return ''
+
 def auth():
-    k=os.getenv('SPICY_API_KEY','')
+    k=os.getenv('SPICY_API_KEY','') or saved_key()
     if not k:
-        require(sys.stdin.isatty(),'Configure SPICY_API_KEY for this runner')
-        k=getpass.getpass('SpicyAPI key (hidden): ').strip()
+        require(sys.stdin.isatty(),'No API key. Run login once in a terminal, or set SPICY_API_KEY on a hosted runner.')
+        k=ask_key()
     return engine.client(k)
 
 @contextlib.contextmanager
@@ -370,7 +405,7 @@ def exclusive(c):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('cmd',choices='doctor init draft check web import-jobs quote render fetch status mix approve'.split())
+    p.add_argument('cmd',choices='doctor login logout init draft check web import-jobs quote render fetch status mix approve'.split())
     p.add_argument('chapter',nargs='?',type=Path)
     p.add_argument('--pilot',action='store_true',help='Use the exact continuous pilot selection')
     p.add_argument('--only',help='Comma-separated take IDs for targeted jobs')
@@ -388,6 +423,8 @@ def main():
             for item in names:require(item.encode() in listing,'Missing FFmpeg feature '+item)
         require(not check('[quiet]Test.','full',4096,'Test.'),'Check tag catalog')
         print('Offline checks passed.');return
+    if a.cmd=='login':login();return
+    if a.cmd=='logout':logout();return
     require(a.chapter,'Supply a chapter directory')
     c=a.chapter.resolve()
     require(not a.only or a.cmd in ('quote','render','fetch','status'),'--only is for selected jobs')

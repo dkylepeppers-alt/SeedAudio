@@ -51,7 +51,7 @@ python studio.py web examples/Signal/01
 
 ## Pilot and chapter
 
-Quoting sends the selected input to the service. Render is the paid operation. It shows the maximum and asks once per batch when running interactively. In unattended mode the runner needs an explicit --max-usd amount within the budget you authorized. The quote command is optional because render obtains missing quotes.
+Save your key once with the login command described in README.md, or enter it when asked. Quoting sends the selected input to the service. Render is the paid operation. It shows the maximum and asks once per batch when running interactively. In unattended mode the runner needs an explicit --max-usd amount within the budget you authorized. The quote command is optional because render obtains missing quotes.
 
 ```bash
 python studio.py quote books/Book/01 --pilot

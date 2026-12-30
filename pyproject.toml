@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "Full-cast audiobook production with Seed TTS 3.0"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []  # The runner uses only the standard library, plus curl and FFmpeg on PATH.
+dependencies = ["keyring>=25"]  # Only for the saved API key. The runner works without it.
 
 [dependency-groups]
 dev = [
