@@ -194,6 +194,7 @@ const bookMenu = () => menu(book.title, [
   }],
   ['Pronunciation', 'How names and odd words are said', editWords],
   ['Save a backup', 'Text, cast and script of all your books', backup],
+  ['Settings', 'AI services, API keys and backups', openSettings],
   ['Delete book', '', async () => {
     if (!await ask(`Delete “${book.title}”?`, 'Delete book', 'Its chapters, script and recordings will be gone for good.', null, 'main')) return;
     for (const c of book.chapters) await dropAudio(book, c);
@@ -443,6 +444,7 @@ const chapterMenu = () => menu(chapter.name, [
   isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', '', () => pasteSheet('cast')], ['Direct the script', '', () => pasteSheet('direct')]])],
   ['Pronunciation', 'How names and odd words are said', editWords],
   ['Rename chapter', '', async () => { const t = await askText('Chapter name', chapter.name); if (t) { chapter.name = t; await saveBook(); draw(); } }],
+  ['Settings', 'AI services, API keys and backups', openSettings],
   ['Delete chapter', '', async () => {
     if (!await ask(`Delete “${chapter.name}”?`, 'Delete chapter', 'Its script and recordings will be gone for good.')) return;
     await dropAudio(book, chapter);
@@ -818,14 +820,16 @@ async function openSettings() {
   };
   function fill() {
     const msg = h('p', {className: 'bad', role: 'alert'});
-    const hosts = [...new Set([settings.voice.base, settings.writer.base])].filter((b, i, a) => a.findIndex(x => P.hostOf(x) === P.hostOf(b)) === i);
+    // Every service has a place for its key, in use or not.
+    const hosts = [...[P.VOICES, P.WRITERS].flatMap(x => Object.values(x).map(p => p[1])), settings.voice.base, settings.writer.base]
+      .filter((b, i, a) => P.hostOf(b) && a.findIndex(x => P.hostOf(x) === P.hostOf(b)) === i);
     const lock = h('input', {type: 'checkbox', checked: !!S.vault.lock});
     lock.onchange = guard(msg, async () => { try { await S.vault.setLock(lock.checked); } finally { lock.checked = !!S.vault.lock; } });
     const pick = (label, small, kind) => listRow(null, label, `${small}: ${modelName(settings[kind].model)} on ${serviceName(settings[kind].base)}`, () => openService(kind, fill));
     d.fill('Settings', msg,
       h('h2', {}, 'AI models'), h('div', {className: 'group'}, pick('Writer', 'Casts and directs', 'writer'), pick('Voices', 'Performs the lines', 'voice')),
       h('h2', {}, 'API keys'), h('div', {className: 'group'},
-        hosts.map(b => listRow(null, serviceName(b), keyFor(b) ? 'Key saved. Tap to change it.' : 'Tap to add your key', guard(msg, async () => { if (await askKey(b)) fill(); }), keyFor(b) ? 'check' : 'plus')),
+        hosts.map(b => keyRow(b, guard(msg, async () => { const had = keyFor(b); if (!await askKey(b)) return; fill(); if (!had) offerService(b, fill); }))),
         canLock && h('label', {className: 'item switch'}, lock, h('span', {className: 'grow'}, 'Ask for my fingerprint', h('small', {}, 'Or your screen lock, before keys are used')))),
       h('p', {className: 'soft'}, 'Keys are encrypted on this phone and never included in backups.'),
       Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); fill(); } }, 'quiet wide bad'),
@@ -833,6 +837,31 @@ async function openSettings() {
       h('div', {className: 'row'}, btn('Save backup', backup, 'even'), filePick('Restore', '.json,application/json', f => { d.shut(); restore(f); })));
   }
   fill();
+}
+const keyRow = (base, onclick) => listRow(null, serviceName(base) + ' key', keyFor(base) ? 'Saved. Tap to change it.' : 'Tap to add your key', onclick, keyFor(base) ? 'check' : 'plus');
+// A new key usually means you want to use that service, so switching is one tap.
+function offerService(base, done) {
+  const name = serviceName(base), type = Object.keys(P.SUGGESTED.voice).find(k => P.hostOf(P.VOICES[k][1]) === P.hostOf(base));
+  if (!type || [settings.writer, settings.voice].some(x => P.hostOf(x.base) === P.hostOf(base))) return;
+  const use = (...kinds) => async () => {
+    try {
+      for (const kind of kinds) await useService(kind, {type, base: (kind === 'voice' ? P.VOICES : P.WRITERS)[type][1], model: P.SUGGESTED[kind][type]});
+      done(); draw();
+    } catch (e) { ask(e.message, 'OK'); }
+  };
+  menu(`Use ${name} now?`, [['For everything', 'Casting, directing and voices', use('writer', 'voice')], ['Only for casting and directing', modelName(P.SUGGESTED.writer[type]), use('writer')],
+    ['Only for voices', modelName(P.SUGGESTED.voice[type]), use('voice')], ['Not now', 'The key stays saved', () => {}]]);
+}
+async function useService(kind, cfg) {
+  const voice = kind === 'voice';
+  if (voice && ['spicy', 'nano'].includes(cfg.type)) Object.assign(cfg, await P.describe(cfg, await needKey(cfg.base)));
+  else {
+    if (cfg.type !== 'custom') await needKey(cfg.base);
+    if (voice) Object.assign(cfg, {fields: null, rate: null, voices: cfg.type === 'openai' ? ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'] : []});
+  }
+  if (voice) await swapVoices(settings.voice, cfg);
+  settings[kind] = cfg;
+  await S.put('kv', 'settings', settings);
 }
 // Each role remembers its voice per model, so switching back restores the old cast.
 async function swapVoices(from, to) {
@@ -856,11 +885,7 @@ function openService(kind, done) {
   async function apply() {
     if (!cfg.base.startsWith('https://') || !P.hostOf(cfg.base)) throw Error('Enter an https:// address.');
     if (!cfg.model) throw Error('Choose a model.');
-    if (voice && ['spicy', 'nano'].includes(cfg.type)) Object.assign(cfg, await P.describe(cfg, await needKey(cfg.base)));
-    else if (voice) Object.assign(cfg, {fields: null, rate: null, voices: cfg.type === 'openai' ? ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'] : []});
-    if (voice) await swapVoices(settings.voice, cfg);
-    settings[kind] = cfg;
-    await S.put('kv', 'settings', settings);
+    await useService(kind, cfg);
     d.shut(); done(); draw();
   }
   function fill() {
@@ -880,7 +905,7 @@ function openService(kind, done) {
     });
     d.fill(title, field('Service', type),
       cfg.type === 'custom' && field('Address', h('input', {type: 'url', value: cfg.base, placeholder: 'https://example.com/v1', autocapitalize: 'none', oninput: e => { cfg.base = e.target.value.trim().replace(/\/+$/, ''); }})),
-      h('div', {className: 'group'}, choose),
+      h('div', {className: 'group'}, P.hostOf(cfg.base) && keyRow(cfg.base, async () => { if (await askKey(cfg.base)) fill(); }), choose),
       btn('Type a model name', async () => { const m = await askText('Model name', cfg.model, {autocapitalize: 'none'}); if (m) { cfg.model = m; fill(); } }, 'quiet wide'),
       voice && h('p', {className: 'soft'}, 'Voices belong to one model. After changing it, choose new voices in Cast. Switch back and your old cast returns.'),
       msg, btn('Save', async e => { const b = e.currentTarget; b.disabled = true; try { await apply(); } catch (x) { msg.textContent = x.message; b.disabled = false; } }, 'main'));

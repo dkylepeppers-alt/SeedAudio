@@ -17,7 +17,7 @@ If a recording is interrupted, record again. Finished lines are kept, and submit
 
 ## Your key
 
-One [SpicyAPI](https://spicyapi.ai) or [NanoGPT](https://nano-gpt.com) key runs everything. The app starts with SpicyAPI; choose NanoGPT in Settings for the writer, the voices or both. The app asks for a key the first time it is needed, encrypts it on your phone and sends it only to that service. In Settings you can require your fingerprint or screen lock.
+One [SpicyAPI](https://spicyapi.ai) or [NanoGPT](https://nano-gpt.com) key runs everything. Add either one in **Settings > API keys**, and the app offers to switch to it. The app also asks for a key the first time it is needed. It encrypts each key on your phone and sends it only to its own service. In Settings you can require your fingerprint or screen lock.
 
 ## Other models and services
 

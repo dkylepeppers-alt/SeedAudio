@@ -374,7 +374,7 @@ def main():
         pg.reload()
         assert pg.evaluate("import('./store.js').then(async s => { await s.vault.load(); return s.vault.locked; })")
         tap("Settings")
-        pg.get_by_text("Key saved").wait_for()
+        pg.get_by_role("button", name=re.compile("^SpicyAPI key ?Saved")).wait_for()
 
         # Another voice model brings its own voices and drops Seed-only fields.
         pg.get_by_role("button", name=re.compile("^Voices")).click()
@@ -423,11 +423,25 @@ def main():
         tap("Back")
         heading("Your books")
         tap("Settings")
-        pg.get_by_role("button", name=re.compile("^Voices")).click()
-        pg.get_by_label("Service").select_option("nano")
-        pg.get_by_role("button", name=re.compile("^Seed Tts 3.0|^Seed TTS 3.0")).click()
+        # Its key has a place in Settings before the service is ever chosen, and adding it offers the switch.
+        pg.get_by_role("button", name=re.compile("^NanoGPT key ?Tap to add")).click()
         pg.get_by_label("Your NanoGPT key").fill(NANO_KEY)
         tap("Save")
+        heading("Use NanoGPT now?")
+        snap("nano-offer")
+        pg.get_by_role("button", name=re.compile("^For everything")).click()
+        pg.get_by_role("button", name=re.compile("^Writer.*NanoGPT")).wait_for()
+        pg.get_by_role("button", name=re.compile("^Voices.*Seed TTS 3.0 on NanoGPT")).wait_for()
+        pg.get_by_role("button", name=re.compile("^NanoGPT key ?Saved")).wait_for()
+        snap("nano-key")
+        # Back to SpicyAPI for writing, and the key is shown next to the service.
+        pg.get_by_role("button", name=re.compile("^Writer")).click()
+        pg.get_by_role("button", name=re.compile("^NanoGPT key ?Saved")).last.wait_for()
+        pg.get_by_label("Service").select_option("spicy")
+        tap("Save")
+        pg.get_by_role("button", name=re.compile("^Writer.*SpicyAPI")).wait_for()
+        pg.get_by_role("button", name=re.compile("^Voices")).click()
+        pg.get_by_role("button", name=re.compile("^Seed TTS 3.0")).click()
         heading("Choose a model")
         assert pg.get_by_text("some/music").count() == 0
         snap("nano-models")
@@ -455,6 +469,11 @@ def main():
 
         # Dialogue styles, apostrophes, and a chapter that was directed without casting.
         assert pg.evaluate(CORE_CHECKS) == "ok"
+
+        tap("More")
+        pg.get_by_role("button", name=re.compile("^Settings ?AI services")).click()
+        heading("API keys")
+        tap("Close")
 
         # A long chapter with a model that keeps breaking its replies still ends up complete, word for word.
         tap("Back")
