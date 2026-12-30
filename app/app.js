@@ -330,8 +330,8 @@ function libraryView() {
     h('div', {className: 'hero'}, art({id: 'welcome', cover: 0})),
     h('div', {className: 'welcome'}, h('h1', {}, 'Your story, performed by a full cast'),
       h('p', {className: 'soft'}, 'Paste a chapter or open a whole book. AI finds the characters, gives each one a voice and directs the performance. You press play.')),
-    h('div', {className: 'row'}, btn('Hear a sample', trySample, 'even'), btn('Restore backup', restoreMenu, 'even'))]};
-  return {action: ['New book', () => nav({view: 'new'}), 'plus'], body: [h('div', {className: 'head'}, h('h1', {}, 'Your books')), keepCard(),
+    h('div', {className: 'row'}, btn('Hear a sample', trySample, 'even'), btn('Restore backup', restoreMenu, 'even')), everySound().length > 0 && btn('Your sounds', soundsSheet, 'quiet wide', 'note')]};
+  return {action: ['New book', () => nav({view: 'new'}), 'plus'], body: [h('div', {className: 'head'}, h('h1', {}, 'Your books'), everySound().length > 0 && h('div', {className: 'tools'}, btn(`Your sounds · ${everySound().length}`, soundsSheet, 'chip', 'note'))), keepCard(),
     h('div', {className: 'shelf'}, recent().map(b => h('button', {type: 'button', onclick: e => { e.currentTarget.querySelector('.cover').style.viewTransitionName = 'cover'; openBook(b); }},
       tinted(cover(b), b), h('small', {}, b.chapters.length ? `${count(b.chapters.length, 'chapter')} · ${chapterState(lastHeard(b) || b.chapters.at(-1))[0]}` : 'No chapters yet'))))]};
 }
@@ -433,8 +433,9 @@ async function dropAudio(b, c) {
 }
 
 // ---------- keeping copies outside the browser ----------
-const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || []});
+const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || [], sounds: shelf});
 const keeper = {
+  sounds: () => everySound().map(({file, name}) => ({file, name})),
   books: () => ({text: booksText(), count: books.filter(b => !b.sample).length}),
   download: saveFile,
   // Finished chapters as they should appear in the folder, numbered in book order.
@@ -524,6 +525,10 @@ async function bringBack(from, onlyMissing) {
   if (Array.isArray(x.stars)) {
     settings.stars = [...new Set([...settings.stars || [], ...x.stars.filter(k => typeof k === 'string')])];
     await S.put('kv', 'settings', settings);
+  }
+  if (Array.isArray(x.sounds)) {
+    shelf.push(...x.sounds.filter(y => typeof y?.file === 'string' && y.file.startsWith('sound ') && typeof y.name === 'string' && !shelf.some(z => z.file === y.file)).map(({file, name, effect, text}) => ({file, name, effect: !!effect, text: typeof text === 'string' ? text : undefined})));
+    await S.put('kv', 'sounds', shelf);
   }
   books = await S.all('books');
   const takes = await K.recordings(from, have, (n, all) => say(`Bringing back recordings, ${n} of ${all}`));
@@ -1251,7 +1256,7 @@ async function openLine(r) {
       })),
     people, field('Words', words), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), magic('How to say it', how, 'Improve this direction', note => C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), note)),
     h('details', {}, h('summary', {}, 'Pause, volume and sound'), gapField, dbField,
-      listRow(icon('note'), 'Sound after this line', soundName(r.fx), () => { d.shut(); soundSheet('Sound after this line', 'Heard once, right after the line. Tap one to hear it.', r.fx, true, x => trialOf([r], null, x), async x => { if (x) r.fx = x; else delete r.fx; await saveBook(); draw(); }); })),
+      listRow(icon('note'), 'Sound after this line', soundName(r.fx), () => { d.shut(); effectSheet(r); })),
     h('div', {className: 'row'}, blob && btn('Play', e => hear(url, e.currentTarget), 'even', 'play'),
       btn(blob ? 'Record again' : 'Record this line', async () => {
         await save();
@@ -1356,7 +1361,8 @@ const scenes = c => {
 const sceneKey = (c, scene) => scene.find(r => c.scenes && Object.hasOwn(c.scenes, r.id))?.id;
 const bedOf = (c, scene) => { const k = sceneKey(c, scene), x = k ? c.scenes[k] : c.bed; return x || null; };
 const bedsOf = c => new Map(scenes(c).flatMap(scene => { const x = bedOf(c, scene); return scene.map(r => [r, x]); }));
-const soundName = x => x ? x.name || B.BEDS[x.kind]?.[0] || B.EFFECTS[x.kind] || 'Your sound' : 'None';
+// A sound renamed under Your sounds goes by its new name everywhere.
+const soundName = x => x ? x.file && shelf.find(y => y.file === x.file)?.name || x.name || B.BEDS[x.kind]?.[0] || B.EFFECTS[x.kind] || 'Your sound' : 'None';
 let heard = new Map();
 async function soundOf(x, effect) {
   if (!x) return null;
@@ -1400,10 +1406,57 @@ function shelfOf(effect) {
   return [...all].map(([file, name]) => ({file, name}));
 }
 
+const allSounds = effect => shelfOf(effect).map(x => ({...x, effect, text: shelf.find(y => y.file === x.file)?.text}));
+const everySound = () => [...allSounds(false), ...allSounds(true)];
+const usedIn = file => books.flatMap(b => b.chapters.filter(c => soundKeys({chapters: [c]}).includes(file)).map(c => ({b, c})));
+// Every sound you made or added, from all books: listen, rename, save or delete.
+function soundsSheet() {
+  const d = sheet('Your sounds'), where = x => { const at = usedIn(x.file); return !at.length ? 'Not used yet' : at.length > 1 ? `Used in ${count(at.length, 'chapter')}` : `Used in ${at[0].c.name}, ${at[0].b.title}`; };
+  const row = x => h('div', {className: 'pair'}, listRow(h('span', {className: 'face ' + (x.effect ? 'p3' : 'p2')}, icon('play')), x.name, '', async e => {
+    const lead = e.currentTarget.querySelector('.face'), blob = await S.get('audio', x.file);
+    if (blob) hear(clip(blob), lead); else say('This sound is no longer on your phone.', true);
+  }, null), iconBtn('more', `Options for ${x.name}`, () => menu(x.name, [
+    ['Rename', '', async () => {
+      const name = (await askText('Name of the sound', x.name, {maxLength: 60}))?.trim();
+      if (!name) return;
+      const own = shelf.find(y => y.file === x.file);
+      if (own) own.name = name; else shelf.push({file: x.file, name, effect: x.effect});
+      await S.put('kv', 'sounds', shelf);
+      paint(); draw();
+    }],
+    ['Save to Downloads', 'As an audio file', async () => { const blob = await S.get('audio', x.file); if (blob) saveFile(blob, fileName(x.name) + await K.kindOf(blob)); }],
+    ['Delete', '', () => remove(x), 'bad']])));
+  async function remove(x) {
+    const at = usedIn(x.file);
+    if (locked(true) || !await ask(`Delete “${x.name}”?`, 'Delete sound', at.length ? `It is used in ${count(at.length, 'chapter')} and will be taken out there. Putting ${at.length > 1 ? 'them' : 'it'} together again is free.` : 'No chapter uses it.')) return;
+    const is = y => y?.file === x.file;
+    for (const {b, c} of at) {
+      if (is(c.bed)) delete c.bed;
+      for (const k of Object.keys(c.scenes || {})) if (is(c.scenes[k])) c.scenes[k] = null;
+      for (const r of c.rows) if (is(r.fx)) delete r.fx;
+      await S.put('books', b.id, b);
+    }
+    voice.pause();
+    shelf = shelf.filter(y => !is(y));
+    await S.put('kv', 'sounds', shelf);
+    await S.del('audio', x.file);
+    have.delete(x.file);
+    paint(); draw();
+  }
+  function paint() {
+    const part = (title, list) => list.length > 0 && [h('h2', {}, title), h('div', {className: 'group'}, list.map(x => { const el = row(x), text = el.querySelector('.grow'); if (x.text && x.text !== x.name) text.append(h('small', {}, x.text)); text.append(h('small', {}, where(x))); return el; }))];
+    const any = everySound().length;
+    d.fill('Your sounds', h('p', {className: 'soft'}, any ? 'Everything you made or added, ready for any chapter. Tap one to hear it.' : 'Sounds you make or add will be kept here.'), part('Backgrounds', allSounds(false)), part('Effects', allSounds(true)));
+  }
+  d.done = () => voice.pause();
+  paint();
+}
+const soundsRow = open => { const n = everySound().length; return n > 0 && listRow(icon('play'), 'Your sounds', `${count(n, 'sound')} you made or added`, open(soundsSheet)); };
+
 // The sounds you have, under short keys the AI can answer with. What a sound was made from says more than its name.
 function ownSounds() {
   let n = 0;
-  const list = effect => Object.fromEntries(shelfOf(effect).slice(0, 60).map(x => ['my' + ++n, {...x, text: shelf.find(y => y.file === x.file)?.text}]));
+  const list = effect => Object.fromEntries(allSounds(effect).slice(0, 60).map(x => ['my' + ++n, x]));
   return {beds: list(false), effects: list(true)};
 }
 
@@ -1576,18 +1629,20 @@ function setScene(c, scene, x) {
   if (x !== undefined) c.scenes[scene[0].id] = x;
   if (!Object.keys(c.scenes).length) delete c.scenes;
 }
+const effectSheet = r => soundSheet('Sound after this line', 'Heard once, right after the line. Tap one to hear it.', r.fx, true, x => trialOf([r], null, x), async x => { if (x) r.fx = x; else delete r.fx; await saveBook(); draw(); });
 function bedSheet() {
   if (locked()) return;
   const c = chapter, list = scenes(c), done = async () => { await saveBook(); draw(); }, d = sheet('Background sound'), open = fn => () => { d.shut(); fn(); };
   const whole = () => soundSheet(list.length > 1 ? 'Whole chapter' : 'Background sound', 'Plays softly under the voices. Tap one to hear it.', c.bed, false, x => trialOf(lines(), x), async x => { if (x) c.bed = x; else delete c.bed; await done(); });
   d.fill('Background sound', h('p', {className: 'soft'}, list.length > 1 ? 'One sound for the whole chapter, or a different one for each scene. Scenes blend into each other.' : 'Plays softly under the voices.'),
     btn(c.ideas?.length ? `See ${count(c.ideas.length, 'suggested sound')}` : 'Let AI choose', open(suggestSounds), 'wide', 'spark'),
-    h('div', {className: 'group'}, listRow(icon('note'), 'Whole chapter', soundName(c.bed), open(whole))),
+    h('div', {className: 'group'}, listRow(icon('note'), 'Whole chapter', soundName(c.bed), open(whole)), soundsRow(open)),
     list.length > 1 && [h('h2', {}, 'Scenes'), h('div', {className: 'group'}, list.map((scene, i) => {
       const k = sceneKey(c, scene);
       return listRow(null, `${i + 1}. ${scene[0].source.slice(0, 60)}`, k ? soundName(c.scenes[k]) : c.bed ? `Same as the chapter: ${soundName(c.bed)}` : 'None', open(() => soundSheet(`Scene ${i + 1}`, 'Plays softly under this scene only. Tap one to hear it.', bedOf(c, scene), false, x => trialOf(scene, x), async x => { setScene(c, scene, x); await done(); },
         [d => k && btn('Same as the chapter', async () => { setScene(c, scene); await done(); d.shut(); }, 'quiet wide')])));
-    }))]);
+    }))],
+    lines().some(r => r.fx) && [h('h2', {}, 'After a line'), h('div', {className: 'group'}, lines().filter(r => r.fx).map(r => listRow(null, soundName(r.fx), `After “${r.source.slice(0, 60)}”`, open(() => effectSheet(r)))))]);
 }
 
 // ---------- the finished chapter ----------

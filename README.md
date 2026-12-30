@@ -19,7 +19,7 @@ If a recording is interrupted, record again. Finished lines are kept, and submit
 
 On the Listen tab, tap **Background** for a sound under the whole chapter or under each scene, and open any line to add an effect after it. Rain, sea, thunder, footsteps and others come with the app and cost nothing.
 
-Tap **Describe a sound** to have ByteDance Seed Audio make a new one from your words, or **Let AI choose** to get suggestions for the whole chapter, with your guidance if you like. It looks through the sounds you already have before suggesting new ones. Untick what you do not want, see the price, and add the rest. It uses the SpicyAPI or NanoGPT key you already have. Sounds you made stay available in every book.
+Tap **Describe a sound** to have ByteDance Seed Audio make a new one from your words, or **Let AI choose** to get suggestions for the whole chapter, with your guidance if you like. It looks through the sounds you already have before suggesting new ones. Everything you made or added is under **Your sounds** on the first screen and in **Background sound**, where you can listen, rename, save or delete. With automatic saving, they are also in a “Your sounds” folder under their own names. Untick what you do not want, see the price, and add the rest. It uses the SpicyAPI or NanoGPT key you already have. Sounds you made stay available in every book.
 
 ## Your key
 

@@ -165,7 +165,8 @@ export function askText(title, value = '', props = {}, ...more) {
     let answer = null;
     const input = h('input', {value, autocomplete: 'off', ariaLabel: title, enterKeyHint: 'done', ...props});
     const save = () => { if (input.value.trim()) { answer = input.value.trim(); d.shut(); } };
-    input.onkeydown = e => { if (e.key === 'Enter') save(); };
+    // Without this the same key press would also tap whatever gets the focus back.
+    input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); save(); } };
     const d = sheet(title, more, input, btn('Save', save, 'main'));
     d.done = () => ok(answer);
     input.focus();
