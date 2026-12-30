@@ -210,7 +210,7 @@ async function dropAudio(b, c) {
   }
   await S.del('audio', 'mix ' + c.id);
 }
-const backup = () => saveFile(new Blob([JSON.stringify({app: 'audiobook-studio', books})], {type: 'application/json'}), 'Audiobook backup.json');
+const backup = () => saveFile(new Blob([JSON.stringify({app: 'audiobook-studio', books, stars: settings.stars || []})], {type: 'application/json'}), 'Audiobook backup.json');
 async function restore(f) {
   let x;
   try { x = JSON.parse(await f.text()); } catch { x = {}; }
@@ -218,6 +218,10 @@ async function restore(f) {
   for (const b of x.books) {
     if (books.some(y => y.id === b.id) && !await ask(`Replace “${b.title}”?`, 'Use the backup copy')) continue;
     await S.put('books', b.id, b);
+  }
+  if (Array.isArray(x.stars)) {
+    settings.stars = [...new Set([...settings.stars || [], ...x.stars.filter(k => typeof k === 'string')])];
+    await S.put('kv', 'settings', settings);
   }
   books = await S.all('books');
   await nav({view: 'library'}, true);
@@ -273,9 +277,22 @@ function newView() {
 async function askWriter(prompt) {
   const w = settings.writer;
   const key = await needKey(w.base);
-  return C.parseReply(await P.chat(w, key, prompt));
+  // Busy services usually recover within seconds, so a long chapter should not stop for one.
+  for (const wait of [3, 10, 0]) {
+    try { return await P.chat(w, key, prompt); }
+    catch (e) { if (!wait || e.status !== 429 && !(e.status >= 500)) throw e; await new Promise(r => setTimeout(r, wait * 1000)); }
+  }
 }
 const voiceChoices = () => demoList().length ? demoList() : settings.voice.voices || [];
+// Stars follow a voice between services that share it. Other voices are remembered with their model.
+const starKey = id => demo(id)?.clip || `${settings.voice.model} ${id}`;
+const starred = id => !!settings.stars?.includes(starKey(id));
+const starredIds = () => new Set(voiceChoices().map(v => v.id ?? v).filter(starred));
+async function toggleStar(id) {
+  const k = starKey(id), was = settings.stars || [];
+  settings.stars = was.includes(k) ? was.filter(x => x !== k) : [...was, k];
+  await S.put('kv', 'settings', settings);
+}
 const voiceIds = () => {
   const v = settings.voice.voices?.length ? settings.voice.voices : demoList().length ? demoList().map(d => d.id) : null;
   return v && new Set(v);
@@ -294,24 +311,67 @@ function useCast(b, c, reply) {
     + (silent ? ` ${silent} still need${silent > 1 ? '' : 's'} a voice.` : '') + notesText(notes);
 }
 async function castNow() {
-  const b = book, c = chapter;
-  stage('Finding your characters', `Reading ${c.name}`);
-  const done = useCast(b, c, await askWriter(C.castPrompt(b, c.source, voiceChoices())));
+  const b = book, c = chapter, parts = C.sections(c.source), all = {roles: [], pronunciation: {}};
+  for (const [i, part] of parts.entries()) {
+    stage('Finding your characters', parts.length > 1 ? `Reading part ${i + 1} of ${parts.length}` : `Reading ${c.name}`);
+    // Later parts see who was found so far, so nobody is cast twice.
+    const known = {...b, roles: [...b.roles, ...all.roles.filter(r => !b.roles.some(x => x.name.toLowerCase() === String(r.name).toLowerCase())).map(r => ({name: r.name, notes: r.notes || '', voice_id: r.voice_id}))]};
+    for (let tries = 1; ; tries++) {
+      try {
+        const got = C.readCast(await askWriter(C.castPrompt(known, part, voiceChoices(), starredIds())));
+        const names = new Set(all.roles.map(r => String(r.name).toLowerCase()));
+        all.roles.push(...got.roles.filter(r => !names.has(String(r.name).toLowerCase())));
+        all.pronunciation = {...got.pronunciation, ...all.pronunciation};
+        break;
+      } catch (e) { if (!e.unreadable || tries === 3) throw e; }
+    }
+  }
+  const done = useCast(b, c, all);
   await S.put('books', b.id, b);
   return done;
 }
-async function directNow(job, again) {
-  const b = book, rows = chapter.rows, notes = [], parts = C.batches(rows);
-  const list = again ? parts : parts.filter(x => x.some(r => !r.role || !r.instructions));
-  for (const [i, part] of list.entries()) {
-    if (job.stopped) return notes;
-    stage('Directing the performance', part.find(C.isSpeech)?.source || part[0].source, i / list.length);
-    const prompt = C.directPrompt(b, rows, part, tagSet());
-    let reply;
-    try { reply = await askWriter(prompt); } catch (e) { if (e.status || !/JSON/.test(e.message)) throw e; reply = await askWriter(prompt); }
-    notes.push(...C.applyDirection(b, part, reply, tagSet()));
-    await S.put('books', b.id, b);
+const lostTags = n => n ? [`${count(n, 'tag')} did not fit and ${n > 1 ? 'were' : 'was'} left out`] : [];
+// Works through lines in small parts. Lines missing from a reply are asked for again, in smaller parts.
+async function eachPart(job, title, rows, size, prompt, apply) {
+  const b = book, notes = [], queue = C.batches(rows, size).map(part => ({part, tries: 1}));
+  let done = 0, fails = 0, lost = 0;
+  while (queue.length && !job.stopped) {
+    const {part, tries} = queue.shift();
+    stage(title, part.find(C.isSpeech)?.source || part[0].source, done / rows.length);
+    let missing = part, error = null;
+    try {
+      const got = apply(part, C.readLines(await askWriter(prompt(part))));
+      missing = got.missing;
+      notes.push(...got.notes);
+      lost += got.lost || 0;
+      await S.put('books', b.id, b);
+    } catch (e) { if (!e.unreadable) throw e; error = e; }
+    const none = missing.length === part.length;
+    done += part.length - missing.length;
+    fails = none ? fails + 1 : 0;
+    if (fails >= (done ? 7 : 3)) throw error || Error('The model keeps leaving out lines. Try again, or choose another writer model in Settings.');
+    if (!missing.length || tries === 4) continue;
+    const half = none ? Math.ceil(missing.length / 2) : missing.length;
+    queue.unshift(...C.batches(missing, half).map(part => ({part, tries: tries + 1})));
   }
+  return [...notes, ...lostTags(lost)];
+}
+const findSpeakers = (job, all) => {
+  const b = book, rows = chapter.rows;
+  return eachPart(job, 'Working out who says what', lines().filter(r => all || C.needsSpeaker(r)), C.SPEAKERS,
+    part => C.speakerPrompt(b, rows, part), (part, got) => C.applySpeakers(b, part, got));
+};
+const perform = (job, all) => {
+  const b = book, rows = chapter.rows;
+  return eachPart(job, 'Directing the performance', lines().filter(r => r.role && (all || C.needsDirection(r))), C.DIRECTIONS,
+    part => C.directPrompt(b, rows, part, tagSet()), (part, got) => C.applyDirection(part, got, tagSet()));
+};
+async function directNow(job, redo = '') {
+  const c = chapter, notes = [];
+  if (redo !== 'performance') notes.push(...await findSpeakers(job, redo === 'both'));
+  if (!job.stopped) notes.push(...await perform(job, !!redo));
+  const left = C.speeches(c.rows).filter(r => !r.role || !r.instructions).length;
+  if (left && !job.stopped) notes.push(`${count(left, 'line')} still to direct, tap Continue directing`);
   return notes;
 }
 // One tap from text to a cast and a directed script.
@@ -320,21 +380,26 @@ const prepare = () => work('Finding your characters', async job => {
   await go('cast');
   if (job.stopped) return 'Stopped. Your cast is saved.';
   const notes = await directNow(job);
-  return job.stopped ? 'Stopped. Finished parts are saved.' : found + notesText(notes);
+  return job.stopped ? 'Stopped. Finished parts are saved.' : found + notesText(notes).replace('Check:', found.includes('Check:') ? 'Also:' : 'Check:');
 });
 const autoCast = () => work('Finding your characters', castNow);
-const autoDirect = again => work('Directing the performance', async job => {
+const autoDirect = redo => work('Directing the performance', async job => {
   if (!isCast(chapter)) await castNow();
-  const notes = await directNow(job, again);
+  const notes = await directNow(job, redo);
   return job.stopped ? 'Stopped. Finished parts are saved.' : 'Script ready.' + notesText(notes);
 });
 const tagSet = () => P.usesTags(settings.voice) ? tags : new Set();
 
 function pasteSheet(kind) {
-  const cast = kind === 'cast', parts = cast ? [null] : C.batches(chapter.rows);
+  const cast = kind === 'cast', b = book, all = lines();
+  // Only what is still to do, or everything when the script is already finished.
+  const left = test => { const x = all.filter(test); return x.length || all.some(r => C.needsSpeaker(r) || C.needsDirection(r)) ? x : all; };
+  const who = left(C.needsSpeaker), how = left(r => !r.role || !r.instructions);
+  const parts = cast ? [null] : [...C.batches(who, C.SPEAKERS).map(part => ({part, who: true})), ...C.batches(how, C.DIRECTIONS).map(part => ({part}))];
   const d = sheet('');
   function step(i) {
-    const prompt = cast ? C.castPrompt(book, chapter.source, voiceChoices()) : C.directPrompt(book, chapter.rows, parts[i], tagSet());
+    const {part, who} = parts[i] || {};
+    const prompt = cast ? C.castPrompt(b, chapter.source, voiceChoices(), starredIds()) : who ? C.speakerPrompt(b, chapter.rows, part) : C.directPrompt(b, chapter.rows, part, tagSet());
     const area = h('textarea', {rows: 6, placeholder: 'Paste the whole reply here'}), msg = h('p', {className: 'bad', role: 'alert'});
     const copy = btn('Copy the request', async () => {
       try { await navigator.clipboard.writeText(prompt); copy.textContent = 'Copied ✓'; }
@@ -346,8 +411,15 @@ function pasteSheet(kind) {
       h('h2', {}, '2. Paste its reply here'), area, pasteInto(area), msg,
       btn(i + 1 < parts.length ? 'Use reply and continue' : 'Use reply', async () => {
         try {
-          const reply = C.parseReply(area.value);
-          const done = cast ? useCast(book, chapter, reply) : 'Script ready.' + notesText(C.applyDirection(book, parts[i], reply, tagSet()));
+          let done;
+          if (cast) done = useCast(b, chapter, C.readCast(area.value));
+          else {
+            const got = C.readLines(area.value);
+            if (!part.some(r => got.has(r.id))) throw Error('This reply is for different lines.');
+            const x = who ? C.applySpeakers(b, part, got) : C.applyDirection(part, got, tagSet());
+            const open = lines().filter(r => !r.role || !r.instructions).length;
+            done = (open ? `${count(open, 'line')} still to direct.` : 'Script ready.') + notesText([...x.notes, ...lostTags(x.lost)]);
+          }
           await saveBook(); draw();
           if (i + 1 < parts.length) return step(i + 1);
           d.shut();
@@ -365,7 +437,9 @@ const recorded = r => !!r.role && have.has(P.takeKey(settings.voice, book, r));
 const chapterMenu = () => menu(chapter.name, [
   ['Read the original text', count(wordsIn(chapter.source), 'word'), () => sheet(chapter.name, h('div', {className: 'full'}, chapter.source))],
   isCast(chapter) && ['Look for characters again', 'Keeps the cast you have', autoCast],
-  isCast(chapter) && ['Direct the script again', 'Replaces every speaker and direction', async () => { if (await ask('Direct the whole chapter again?', 'Replace directions', 'This replaces every speaker and direction in this chapter. Your words stay the same.')) autoDirect(true); }],
+  isCast(chapter) && ['Direct the script again', 'Your words stay the same', () => menu('Direct the script again', [
+    ['Only the performance', 'Keeps who says what. Replaces directions, pauses and tags.', () => autoDirect('performance')],
+    ['Speakers and performance', 'Starts over, including lines you changed', () => autoDirect('both')]])],
   isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', '', () => pasteSheet('cast')], ['Direct the script', '', () => pasteSheet('direct')]])],
   ['Pronunciation', 'How names and odd words are said', editWords],
   ['Rename chapter', '', async () => { const t = await askText('Chapter name', chapter.name); if (t) { chapter.name = t; await saveBook(); draw(); } }],
@@ -437,6 +511,9 @@ function editRole(r) {
 function pickVoice(role) {
   const ids = settings.voice.voices || [];
   const known = demoList(), named = new Set(known.map(d => d.id)), items = [...known, ...ids.filter(id => !named.has(id)).map(id => ({id, name: id}))];
+  // The voice in use comes first, then starred ones.
+  const rank = v => v.id === role.voice_id ? 0 : starred(v.id) ? 1 : 2;
+  items.sort((a, b) => rank(a) - rank(b));
   let pick = role.voice_id;
   const d = sheet('Voice for ' + role.name), yes = btn('', () => use(pick), 'main');
   const use = async id => {
@@ -453,18 +530,20 @@ function pickVoice(role) {
   const row = v => {
     const other = book.roles.find(r => r !== role && r.voice_id === v.id);
     const tone = v.sex === 'Female' ? 'p3' : v.sex === 'Male' ? 'p2' : 'p7';
-    return h('button', {type: 'button', className: 'item' + (v.id === pick ? ' on' : ''), onclick: e => {
+    const star = iconBtn('star', `Star ${v.name}`, async () => { await toggleStar(v.id); star.setAttribute('aria-pressed', starred(v.id)); }, 'icon star');
+    star.setAttribute('aria-pressed', starred(v.id));
+    return h('div', {className: 'pair'}, h('button', {type: 'button', className: 'item' + (v.id === pick ? ' on' : ''), onclick: e => {
       const el = e.currentTarget;
       d.querySelectorAll('.item.on').forEach(x => x.classList.remove('on'));
       el.classList.add('on');
       pick = v.id; label();
       if (v.note) hear(demoSrc(v.id), el.querySelector('.face'));
     }}, h('span', {className: 'face ' + tone}, v.name[0].toUpperCase(), v.note && badge()),
-    h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent].filter(Boolean).join(' · ')), v.note && h('small', {}, v.note), other && h('small', {}, `Used by ${other.name}`)));
+    h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent].filter(Boolean).join(' · ')), v.note && h('small', {}, v.note), other && h('small', {}, `Used by ${other.name}`))), star);
   };
   const accents = [...new Set(items.map(v => v.accent).filter(Boolean))];
   d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft'}, role.notes),
-    items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.kind, v.note].join(' '), row, 'Search voices', items.some(v => v.sex) ? ['Female', 'Male', ...accents] : []),
+    items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.kind, v.note, starred(v.id) && 'Starred'].filter(Boolean).join(' '), row, 'Search voices', ['Starred', ...items.some(v => v.sex) ? ['Female', 'Male', ...accents] : []]),
     own, items.length > 0 && h('div', {className: 'foot'}, yes));
   const end = d.onclose;
   d.onclose = () => { voice.pause(); end(); };
@@ -503,6 +582,7 @@ async function openLine(r) {
   const [dbField, db] = slider('Volume', r.gain_db, -12, 6, 1, v => (v > 0 ? '+' : '') + v + ' dB');
   const save = async () => {
     const t = words.value.trim(), before = JSON.stringify(r);
+    if (who !== r.role) r.who = !!who;
     r.role = who || null;
     r.instructions = how.value.trim();
     if (!t || t === C.unquote(r.source)) delete r.text; else r.text = t;

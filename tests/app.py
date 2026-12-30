@@ -15,7 +15,7 @@ NANO_KEY = "nano-key-654321"
 TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8")
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
-CORE_CHECKS = """import('./core.js').then(C => {
+CORE_CHECKS = r"""import('./core.js').then(C => {
   const lines = t => C.speeches(C.split(t)).map(r => (r.role ? 'N:' : '?:') + r.source).join('|');
   const same = (a, b) => { if (a !== b) throw Error(a + ' should be ' + b); };
   same(lines("‘Don’t go,’ said Ann. ‘It’s late.’"), "?:‘Don’t go,’|N:said Ann.|?:‘It’s late.’");
@@ -29,9 +29,31 @@ CORE_CHECKS = """import('./core.js').then(C => {
   C.reopen(c);
   same(C.speeches(c.rows).map(r => r.role).join(), 'Narrator,,Narrator');
   const book = {roles: [{name: 'Narrator', notes: '', voice_id: 'a'}], pronunciation: {}};
-  C.applyDirection(book, [c.rows[1]], {takes: [{id: 't0002', role: 'Ann', instructions: 'Firm.'}]}, new Set());
+  C.applySpeakers(book, [c.rows[1]], C.readLines('{"id":"t0002","role":"Ann"}'));
   same(book.roles.map(r => r.name).join(), 'Narrator,Ann');
   same(c.rows[1].role, 'Ann');
+  const tags = new Set(['[whispering]', '[sighs]', '[angry]']);
+  const put = (source, ...t) => C.placeTags(source, t, tags).text;
+  same(put('“Well, don’t you see it? See it now.”', {tag: '[Whispering]', before: "don't you"}, {tag: 'angry', before: 'see it now'}), 'Well, [whispering]don’t you see it? [angry]See it now.');
+  same(put('“He said (loudly) go.”', {tag: 'angry', before: 'loudly go'}, {tag: 'sighs', before: 'END'}), 'He said [angry](loudly) go.[sighs]');
+  same(put('“Go.”', {tag: 'made up', before: 'Go'}, {tag: 'angry', before: 'not there'}), 'Go.');
+  same(C.placeTags('Go.', [{tag: 'nope', before: 'Go'}], tags).lost + '', '1');
+  const row = {id: 't0001', role: 'Ann', source: '“I will not go there.”'};
+  C.applyDirection([row], C.readLines('{"takes":[{"id":"t0001","instructions":"Firm.","text":"I won’t. [angry]Not go there"}]}'), tags);
+  same(row.text, 'I will [angry]not go there.');
+  // Fenced, thinking aloud, inner quotes, raw line breaks, trailing commas, a cut-off end, and short IDs.
+  const broken = '<think>{"id":"t9","role":"No"}</think>Sure!\n```json\n{"takes":[{"id":"t1","instructions":"Say "no" firmly.\nThen stop.","gap_ms":90,"tags":[{"tag":"angry","before":"I will"}]},\n'
+    + '{"id":2,"instructions":"Calm.","gap_ms":100,},\n{"id":"t0003","instructions":"Cut off he';
+  const got = C.readLines(broken);
+  same([...got.keys()].join(), 't0001,t0002,t0003');
+  same(got.get('t0001').instructions + got.get('t0001').gap_ms + got.get('t0001').tags[0].tag, 'Say "no" firmly. Then stop.90angry');
+  same(got.get('t0002').instructions, 'Calm.');
+  same(got.get('t0003').instructions + '', 'undefined');
+  same(C.readLines('[{"role":"Ann","id":"t0004"}]').get('t0004').role, 'Ann');
+  same(C.readCast('{"roles":[{"name":"Ann","notes":"Old "salt".","voice_id":"x"},{"name":"Bo","no').roles.map(r => r.name + r.voice_id).join(), 'Annx');
+  try { C.readLines('I cannot help with that.'); same('read', 'refused'); } catch (e) { if (!e.unreadable || !e.message.includes('I cannot help')) throw e; }
+  const long = 'A line of text.\n'.repeat(6000);
+  same(C.sections(long).join(''), long);
   return 'ok';
 })"""
 
@@ -54,6 +76,7 @@ class Fake:
 
     def __init__(self):
         self.calls, self.tasks, self.lose, self.slow, self.nano_takes = [], {}, True, 0, []
+        self.chapter, self.asked, self.cast_prompt = False, [], ""
 
     def __call__(self, route):
         req = route.request
@@ -81,17 +104,28 @@ class Fake:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"inputSchema": {"properties": props}}})
         if path.endswith("/chat/completions"):
             prompt = req.post_data_json["messages"][0]["content"]
+            ids = [json.loads(x) for x in re.findall(r'^\{"id":"t\d+",.*"line".*$', prompt, re.M)]
+            say = lambda text: route.fulfill(headers=HEADERS, json={"choices": [{"message": {"content": text}}]})
+            if self.chapter:
+                return self.long(ids, prompt, say)
             if "You are casting" in prompt:
+                self.cast_prompt = prompt
                 assert TEXT.strip() in prompt
                 out = {"roles": [{"name": "Narrator", "notes": "Unhurried and observant.", "voice_id": "audiobookjeremy"},
                                  {"name": "Keeper", "notes": "Calm over a marine radio.", "voice_id": "joanne"},
                                  {"name": "Pilot", "notes": "Tired, relieved.", "voice_id": "bruce"}], "pronunciation": {"VHF": "V H F"}}
             else:
-                lines = [json.loads(x) for x in re.findall(r'^\{"id":"t\d+","line".*$', prompt, re.M)]
                 who = {"“Do you see the light?”": "Keeper", "“Almost,”": "Pilot"}
-                out = {"takes": [{"id": x["id"], "role": who.get(x["line"], "Narrator"), "instructions": "Read this calmly.", "gap_ms": 200} for x in lines]}
-                out["takes"][2]["text"] = "[quiet]Almost,"
-                out["takes"][0]["text"] = "[quiet]Somebody rewrote this."
+                if "marking up" in prompt:
+                    return say("\n".join(json.dumps({"id": x["id"], "role": who.get(x["line"], "Narrator")}) for x in ids))
+                takes = [{"id": x["id"], "instructions": "Read this calmly.", "gap_ms": 200, "tags": []} for x in ids]
+                assert [x["speaker"] for x in ids if x["line"] in who] == [who[x["line"]] for x in ids if x["line"] in who]
+                for t, x in zip(takes, ids):
+                    if x["line"] == "“Almost,”":
+                        t["tags"] = [{"tag": "quiet", "before": "almost"}]
+                    if "clicked" in x["line"]:
+                        t["tags"] = [{"tag": "quiet", "before": "somebody rewrote this"}]
+                out = {"takes": takes}
             return route.fulfill(headers=HEADERS, json={"choices": [{"message": {"content": "Here:\n```json\n" + json.dumps(out) + "\n```"}}]})
         if path.endswith("/quote"):
             data = {"quoteId": "q", "currency": "USD", "estimatedCost": "0.002", "maxCharge": "0.002", "expiresAt": "2099-01-01T00:00:00Z"}
@@ -108,6 +142,20 @@ class Fake:
             data = {"state": "processing"} if SHOTS and time.time() < self.slow else {"state": "succeeded", "settled": True, "cost": "0.002", "output": {"assets": [{"url": "https://media.example/a"}]}}
         route.fulfill(headers=HEADERS, json={"code": 200, "data": data})
 
+
+    def long(self, ids, prompt, say):
+        """A weak model: refuses once, cuts long replies off, breaks quotes and forgets lines."""
+        if "You are casting" in prompt:
+            self.cast_prompt = prompt
+            return say('{"roles":[{"name":"Narrator","notes":"Calm."},{"name":"Ann","notes":"Says "now" a lot.","voice_id":"joanne_en"},{"name":"Bo","notes":"Gru')
+        kind = "speakers" if "marking up" in prompt else "directions"
+        self.asked.append((kind, len(ids)))
+        if len(self.asked) == 1:
+            return say("I would be glad to help with your chapter!")
+        rows = ['{"id":"%s","role":"%s"}' % (x["id"], "Ann" if "Ann" in x["line"] else "Bo" if "“" in x["line"] else "Narrator") if kind == "speakers"
+                else '{"id":"%s","instructions":"Say "it" softly.","gap_ms":150,"tags":[{"tag":"quiet","before":"line number"}]}' % x["id"] for x in ids]
+        text = "\n".join(rows[1:] if len(rows) > 5 else rows)
+        say(text[:int(len(text) * 0.7)] if len(rows) > 20 else text)
 
     def nano(self, route, path):
         """NanoGPT returns the audio itself and lists music models among its voices."""
@@ -192,9 +240,9 @@ def main():
 
         # One tap casts and directs.
         tap("Prepare with AI")
-        message("Found Keeper, Pilot.")
+        message("Found Keeper, Pilot. Check: 1 tag did not fit")
         heading("Meet your cast")
-        assert sum("chat/completions" in c for c in fake.calls) == 2
+        assert sum("chat/completions" in c for c in fake.calls) == 3, fake.calls
         tap("Dismiss")
         snap("cast")
         tap("Hear Joanne")
@@ -203,10 +251,17 @@ def main():
         tap("Female")
         tap("British")
         pg.get_by_role("button", name=re.compile("^H ?Harriet")).click()
+        tap("Star Harriet")
         snap("voices")
         tap("Use Harriet")
         pg.get_by_role("button", name="Harriet", exact=True).click()
-        pg.get_by_placeholder("Search voices").fill("joanne")
+        tap("Star Joanne")
+        tap("Close")
+        pg.get_by_role("button", name="Harriet", exact=True).click()
+        tap("Starred")
+        assert pg.locator(".pair").count() == 2
+        assert pg.locator('.pair [aria-pressed="true"]').count() == 2
+        snap("starred")
         pg.get_by_role("button", name=re.compile("^J ?Joanne")).click()
         tap("Use Joanne")
         pg.get_by_role("button", name="Joanne", exact=True).wait_for()
@@ -333,7 +388,7 @@ def main():
         tab("cast")
         assert pg.get_by_role("button", name="Choose a voice").count() == 3
         pg.get_by_role("button", name="Choose a voice").nth(1).click()
-        pg.get_by_role("button", name=re.compile("ann$")).click()
+        pg.get_by_role("button", name=re.compile("^A ?ann$")).click()
         tap("Use ann")
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
@@ -400,6 +455,32 @@ def main():
 
         # Dialogue styles, apostrophes, and a chapter that was directed without casting.
         assert pg.evaluate(CORE_CHECKS) == "ok"
+
+        # A long chapter with a model that keeps breaking its replies still ends up complete, word for word.
+        tap("Back")
+        heading("Signal")
+        pg.get_by_role("button", name=re.compile("Add a chapter|New chapter")).first.click()
+        story = "\n\n".join(f"“Ann speaks line number {i}, clearly.”\n\n“Then comes line number {i}.”\n\nThey waited." for i in range(60))
+        pg.get_by_label("Text", exact=True).fill(story)
+        tap("Continue")
+        fake.chapter = True
+        tap("Prepare with AI")
+        pg.locator("#stage").wait_for(state="hidden", timeout=20000)
+        assert "joanne_en" in fake.cast_prompt and len(re.findall(r"\| FAVORITE$", fake.cast_prompt, re.M)) == 1
+        rows = pg.evaluate("""async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
+            const b = await new Promise(r => { const q = d.transaction('books').objectStore('books').getAll(); q.onsuccess = () => r(q.result); });
+            return b[0].chapters[1].rows; }""")
+        bad = [r for r in rows if not r["role"] or r["instructions"] != 'Say "it" softly.']
+        assert not bad, (len(bad), bad[:2], fake.asked, pg.locator("#message").text_content())
+        assert len(rows) == 180 and all(r["role"] and r["instructions"] == 'Say "it" softly.' for r in rows)
+        assert [r["role"] for r in rows[:3]] == ["Ann", "Bo", "Narrator"]
+        assert all(re.sub(r"\[[a-z ]+\]", "", r.get("text", r["source"].strip("“”"))) == r["source"].strip("“”") for r in rows)
+        assert rows[0]["text"] == "Ann speaks [quiet]line number 0, clearly."
+        assert len(fake.asked) < 40, fake.asked
+        tab("script")
+        heading("The script")
+        snap("long")
+        tab("cast")
 
         # The installed app still opens with no connection.
         pg.evaluate("navigator.serviceWorker.ready.then(() => 1)")

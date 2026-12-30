@@ -135,3 +135,5 @@ progress:indeterminate{animation:slide 1.6s linear infinite}
 ::view-transition-group(*){animation-duration:.3s;animation-timing-function:cubic-bezier(.2,.8,.2,1)}
 @keyframes up{from{transform:translateY(60px);opacity:0}}@keyframes fade{from{opacity:0}}@keyframes talk{to{transform:scaleY(1)}}@keyframes slide{from{background-position:100%}to{background-position:-100%}}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.pair{display:flex;align-items:center}.pair+.pair{border-top:1px solid var(--line)}.pair:has(.on){background:var(--fill)}.pair .item{flex:1;min-width:0;padding-right:4px}
+.star{flex:none;margin-right:8px;color:var(--soft)}.star[aria-pressed=true]{color:var(--act)}.star[aria-pressed=true] svg{fill:currentColor}
