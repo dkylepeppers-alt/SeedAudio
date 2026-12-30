@@ -513,18 +513,21 @@ export function problems(book, rows) {
   return out;
 }
 
-// Background sounds and effects for a chapter. `beds` and `effects` name the ones that come with the app.
-export function soundPrompt(scenes, beds, effects) {
+// Background sounds and effects for a chapter. `beds` and `effects` name the ones that come with the app, `own` the ones the user already has: {key: {file, name, text}}.
+export function soundPrompt(scenes, beds, effects, own = {beds: {}, effects: {}}) {
+  const mine = x => Object.entries(x).map(([k, v]) => `\n  ${k}: ${JSON.stringify(v.text && v.text !== v.name ? `${v.name}: ${v.text}` : v.name)}`).join(''), has = Object.keys(own.beds).length || Object.keys(own.effects).length;
   const list = x => Object.entries(x).map(([k, v]) => `${k} (${[v].flat()[0]})`).join(', ');
   return `You are the sound designer of an audiobook. Choose background sound for the scenes inside <scenes>, and a few sound effects. Listeners should feel the place and never have to strain to hear the words.
 
 Background: at most one for each scene, playing softly under all of it. Choose what would really be heard there. Leave out a scene where silence is stronger or where the place is unclear.
 Effects: a single sound heard right after a line in which it happens, such as a door closing. Use very few, about one for every 200 words at most, and only for moments that matter. Never for something a character only talks about.
 
-Use a sound that comes with the app when it fits well: put its key in "use".
+Making a new sound costs money, so look through the sounds that already exist first. When one of them fits, put its key in "use".${has ? ` Prefer the user's own where both fit.
+The user's own sounds:${Object.keys(own.beds).length ? `\n- Backgrounds:${mine(own.beds)}` : ''}${Object.keys(own.effects).length ? `\n- Effects:${mine(own.effects)}` : ''}
+Sounds that come with the app:` : ''}
 - Backgrounds: ${list(beds)}
 - Effects: ${list(effects)}
-Otherwise describe a new one in "make", in one plain sentence: what is heard, how near, and what kind of room or weather. No speech, no words, no names of characters.
+Only when none of these would sound right, describe a new one in "make", in one plain sentence: what is heard, how near, and what kind of room or weather. No speech, no words, no names of characters.
 
 Reply with one JSON object per line and nothing else, or with NONE. "name" is a label of two to four words.
 {"scene":1,"name":"Rain","use":"rain"}
@@ -536,15 +539,16 @@ ${DATA}
 ${scenes.map((rows, i) => `Scene ${i + 1}\n` + rows.map(r => JSON.stringify({id: r.id, line: r.source})).join('\n')).join('\n\n')}
 </scenes>`;
 }
-export function readSounds(reply, scenes, beds, effects) {
+export function readSounds(reply, scenes, beds, effects, own = {beds: {}, effects: {}}) {
   const s = clean(reply), all = [...s.matchAll(/\{[^{}]*\}/g)].map(m => firstObject(m[0])).filter(x => x && (x.scene != null || x.after != null)), out = [], seen = new Set();
   if (!all.length && !/\bnone\b|\[\s*\]/i.test(s)) throw unreadable(reply);
   for (const x of all) {
     const effect = x.after != null, rows = effect ? scenes.flat().filter(r => r.id === lineId(x.after)) : scenes[Number(x.scene) - 1], id = rows?.[0]?.id;
+    const mine = effect ? own.effects : own.beds, had = Object.hasOwn(mine, x.use) ? mine[x.use] : null;
     const kind = Object.hasOwn(effect ? effects : beds, x.use) ? x.use : null, make = typeof x.make === 'string' ? stripTags(x.make).trim().slice(0, 400) : '';
-    if (!id || seen.has(effect + id) || !kind && !make) continue;
+    if (!id || seen.has(effect + id) || !had && !kind && !make) continue;
     seen.add(effect + id);
-    out.push({id, effect, name: String(x.name || make).trim().slice(0, 40), ...kind ? {kind} : {make}});
+    out.push({id, effect, name: had?.name || String(x.name || make).trim().slice(0, 40), ...had ? {file: had.file} : kind ? {kind} : {make}});
   }
   return out;
 }

@@ -282,6 +282,22 @@ def main():
         tap("Save")
 
         # AI suggests sounds for the whole chapter, and only the ticked ones are made.
+        # What you already have comes first and costs nothing.
+        fake.sounds = '{"scene":1,"name":"Windy tower","use":"my1"}\n{"scene":2,"name":"Nothing","use":"my9"}'
+        pg.get_by_role("button", name=re.compile("^Wind in an old lighthouse|, Sea$")).last.click()
+        tap("Let AI choose")
+        tap("Start")
+        heading("Suggested sounds")
+        assert 'my1: "Wind in an old lighthouse"' in fake.prompts[-1] and "- Effects: " in fake.prompts[-1]
+        assert pg.locator("dialog .item").all_inner_texts() == ["Wind in an old lighthouse\nScene 1 · One of your sounds"]
+        pg.get_by_text("You already have these, so they cost nothing.").wait_for()
+        snap("own-idea")
+        before = len(fake.tasks)
+        tap("Add 1 sound")
+        message("1 sound added.")
+        first = min(next(iter(state()["books"].values()))["chapters"][0]["scenes"].items())[1]
+        assert first["name"] == "Wind in an old lighthouse" and first["file"].startswith("sound ") and len(fake.tasks) == before
+
         ids = {r["source"]: r["id"] for r in next(iter(state()["books"].values()))["chapters"][0]["rows"] if r.get("source")}
         fake.sounds = "\n".join(json.dumps(x) for x in [{"scene": 1, "name": "Rain", "use": "rain"}, {"scene": 2, "name": "Night shore", "make": "Waves on shingle at night."},
                                                         {"scene": 9, "name": "Nowhere", "make": "Lost"}, {"after": ids["She climbed the old stair slowly."], "name": "Slow steps", "make": "Slow steps on wood"},

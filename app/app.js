@@ -1385,11 +1385,11 @@ async function ownSound(f, effect) {
 }
 // Your own and made sounds, for use in any book.
 let shelf = [];
-async function shelve(blob, name, effect) {
+async function shelve(blob, name, effect, text) {
   const file = 'sound ' + crypto.randomUUID();
   await S.put('audio', file, blob);
   have.add(file);
-  shelf.unshift({file, name, effect});
+  shelf.unshift({file, name, effect, text});
   await S.put('kv', 'sounds', shelf);
   return {file, name, db: effect ? -6 : -20};
 }
@@ -1398,6 +1398,13 @@ function shelfOf(effect) {
   const all = new Map(shelf.filter(x => x.effect === effect && have.has(x.file)).map(x => [x.file, x.name]));
   for (const c of books.flatMap(b => b.chapters)) for (const x of effect ? c.rows.map(r => r.fx) : [c.bed, ...Object.values(c.scenes || {})]) if (x?.file && have.has(x.file) && !all.has(x.file)) all.set(x.file, x.name);
   return [...all].map(([file, name]) => ({file, name}));
+}
+
+// The sounds you have, under short keys the AI can answer with. What a sound was made from says more than its name.
+function ownSounds() {
+  let n = 0;
+  const list = effect => Object.fromEntries(shelfOf(effect).slice(0, 60).map(x => ['my' + ++n, {...x, text: shelf.find(y => y.file === x.file)?.text}]));
+  return {beds: list(false), effects: list(true)};
 }
 
 // ---------- sounds made from a description ----------
@@ -1424,7 +1431,7 @@ async function makeSound({v, key, price}, {text, name, effect, seconds}, b = boo
     if (dead || job.pending && Date.now() - job.at > 23 * 3600e3) await S.del('jobs', id);
     throw dead ? Error('This sound could not be made. Try describing it another way.') : e;
   } finally { stopHum(); }
-  const made = await shelve(new Blob([buf]), name || text.trim().replace(/\s+/g, ' ').slice(0, 40), effect);
+  const made = await shelve(new Blob([buf]), name || text.trim().replace(/\s+/g, ' ').slice(0, 40), effect, text.trim());
   await S.del('jobs', id);
   addCost(b, c, {sound: v.type === 'spicy' ? Number(job.cost ?? P.soundCost(price, seconds)) : price.each});
   return made;
@@ -1458,12 +1465,12 @@ async function describeSound(effect, use) {
   show();
 }
 // AI reads the chapter and suggests sounds. The list is kept with the chapter until you add or dismiss it.
-const briefSounds = () => brief('sounds', 'Let AI choose', 'AI reads the chapter and suggests backgrounds and a few effects. You pick which ones to add, and see the price first.', chooseSounds);
+const briefSounds = () => brief('sounds', 'Let AI choose', 'AI reads the chapter and suggests backgrounds and a few effects. It looks through the sounds you have before suggesting new ones. You pick which ones to add, and see the price first.', chooseSounds);
 const suggestSounds = () => chapter.ideas?.length ? !locked(true) && ideaSheet() : briefSounds();
 async function chooseSounds() {
   const job = await work('Choosing sounds', async ({book: b, chapter: c, guide}) => {
     stage('Choosing sounds', `Reading ${c.name}`);
-    const list = scenes(c), got = C.readSounds(await askWriter(C.guided(C.soundPrompt(list, B.BEDS, B.EFFECTS), guide)), list, B.BEDS, B.EFFECTS);
+    const list = scenes(c), own = ownSounds(), got = C.readSounds(await askWriter(C.guided(C.soundPrompt(list, B.BEDS, B.EFFECTS, own), guide)), list, B.BEDS, B.EFFECTS, own);
     if (!got.length) return 'AI would leave this chapter quiet.';
     c.ideas = got;
     await S.put('books', b.id, b);
@@ -1471,7 +1478,7 @@ async function chooseSounds() {
   if (job && chapter === job.chapter && chapter.ideas?.length) ideaSheet();
 }
 async function ideaSheet() {
-  const c = chapter, list = scenes(c), at = new Map(c.rows.map(r => [r.id, r])), ideas = c.ideas.filter(x => at.has(x.id) && !at.get(x.id).cut), on = new Set(ideas), d = sheet('Suggested sounds');
+  const c = chapter, list = scenes(c), at = new Map(c.rows.map(r => [r.id, r])), ideas = c.ideas.filter(x => at.has(x.id) && !at.get(x.id).cut && (!x.file || have.has(x.file))), on = new Set(ideas), d = sheet('Suggested sounds');
   const go = btn('', add, 'main'), sum = h('p', {className: 'soft', role: 'status'});
   let terms = null;
   const places = x => x.effect ? `After “${at.get(x.id).source.slice(0, 50)}”` : list.length > 1 ? `Scene ${list.findIndex(s => s.some(r => r.id === x.id)) + 1}` : 'Whole chapter';
@@ -1479,7 +1486,7 @@ async function ideaSheet() {
     const make = [...on].filter(x => x.make);
     go.disabled = !on.size || make.length > 0 && !terms;
     go.textContent = `Add ${count(on.size, 'sound')}` + (make.length && terms ? ` for about ${usd(make.reduce((n, x) => n + P.soundCost(terms.price, LENGTHS[x.effect][1]), 0))}` : '');
-    if (!make.length) sum.textContent = 'These come with the app and cost nothing.'; else if (terms) sum.textContent = `${count(make.length, 'sound')} will be made by ByteDance Seed Audio. ${priceNote(terms)}`;
+    if (!make.length) sum.textContent = 'You already have these, so they cost nothing.'; else if (terms) sum.textContent = `${count(make.length, 'sound')} will be made by ByteDance Seed Audio. ${priceNote(terms)}`;
   };
   async function add() {
     const chosen = [...on];
@@ -1487,7 +1494,7 @@ async function ideaSheet() {
     await addIdeas(chosen, terms);
   }
   d.fill('Suggested sounds', h('p', {className: 'soft'}, 'Untick anything you do not want. You can change each one later.'),
-    h('div', {className: 'group'}, ideas.map(x => { const box = h('input', {type: 'checkbox', checked: true, onchange: () => { if (box.checked) on.add(x); else on.delete(x); paint(); }}); return h('label', {className: 'item switch'}, box, h('span', {className: 'grow'}, x.name, h('small', {}, [places(x), x.make || 'Comes with the app'].join(' · ')))); })), sum,
+    h('div', {className: 'group'}, ideas.map(x => { const box = h('input', {type: 'checkbox', checked: true, onchange: () => { if (box.checked) on.add(x); else on.delete(x); paint(); }}); return h('label', {className: 'item switch'}, box, h('span', {className: 'grow'}, x.name, h('small', {}, [places(x), x.make || (x.file ? 'One of your sounds' : 'Comes with the app')].join(' · ')))); })), sum,
     btn('Ask again', () => { d.shut(); briefSounds(); }, 'quiet wide'), btn('Dismiss these', async () => { delete c.ideas; await saveBook(); d.shut(); }, 'quiet wide'), h('div', {className: 'foot'}, go));
   paint();
   if (ideas.some(x => x.make)) {
@@ -1504,7 +1511,7 @@ const addIdeas = (chosen, terms) => work('Adding sounds', async job => {
   await each([...chosen].sort((x, y) => !!x.make - !!y.make), 3, async x => {
     if (job.stopped || bad?.fatal) return;
     try {
-      const row = c.rows.find(r => r.id === x.id), got = x.kind ? {kind: x.kind, db: x.effect ? -6 : -20} : await makeSound(terms, {text: x.make, name: x.name, effect: x.effect, seconds: LENGTHS[x.effect][1]}, b, c, job);
+      const row = c.rows.find(r => r.id === x.id), db = x.effect ? -6 : -20, got = x.file ? {file: x.file, name: x.name, db} : x.kind ? {kind: x.kind, db} : await makeSound(terms, {text: x.make, name: x.name, effect: x.effect, seconds: LENGTHS[x.effect][1]}, b, c, job);
       if (x.effect) row.fx = got; else if (list.length < 2) c.bed = got; else setScene(c, list.find(s => s.includes(row)), got);
       c.ideas = c.ideas.filter(y => y !== x);
       if (!c.ideas.length) delete c.ideas;
