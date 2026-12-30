@@ -33,6 +33,7 @@ const ICONS = {
   spark: 'M12 3.500l1.9 5.6 5.6 1.9-5.6 1.900L12 18.500l-1.9-5.600L4.5 11l5.6-1.900zM19 16.500v4M17 18.500h4',
   paste: 'M9 5H6v15.500h12V5h-3M9 3.500h6v3.500H9z', file: 'M7 3.500h7l4 4v13H7zM13.5 3.500v4.500H18',
   share: 'M12 15V4M8 7.500L12 3.500l4 4M5 12.500v7.500h14v-7.5', save: 'M12 4v11M8 11.500l4 4 4-4M5 19.500h14',
+  moon: 'M19.500 14.500A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z', lines: 'M5 6.500h14M5 11h14M5 15.500h9M5 20h5', folder: 'M3.500 6.500h6l2 2.500h9v10.500h-17z', grip: 'M5 9h14M5 15h14', note: 'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z', alert: 'M12 4L2.500 20h19zM12 10v5M12 17.500v.1',
   back15: 'M4.5 12a7.5 7.5 0 1 0 2.7-5.800M7.5 2.500v4h4', fwd15: 'M19.5 12a7.5 7.5 0 1 1-2.7-5.800M16.5 2.500v4h-4',
 };
 export function icon(name) {
@@ -42,8 +43,8 @@ export function icon(name) {
 export const btn = (label, onclick, className = '', ic) => h('button', {type: 'button', onclick, className}, ic && icon(ic), label);
 export const iconBtn = (name, label, onclick, className = 'icon') => h('button', {type: 'button', className, ariaLabel: label, onclick}, icon(name));
 export const field = (label, input) => h('label', {}, label, input);
-export const filePick = (label, accept, use, className = 'button', ic) =>
-  h('label', {className}, ic && icon(ic), label, h('input', {type: 'file', className: 'file', accept, onchange: e => { if (e.target.files[0]) use(e.target.files[0]); e.target.value = ''; }}));
+export const filePick = (label, accept, use, className = 'button', ic, multiple = false) =>
+  h('label', {className}, ic && icon(ic), label, h('input', {type: 'file', className: 'file', accept, multiple, onchange: e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) use(multiple ? f : f[0]); }}));
 
 // ---------- cover art: a scene drawn from sound waves, different for every book ----------
 // hue, sky top, sky bottom, disc, far ridge, near ridge, bars
@@ -59,10 +60,58 @@ const SCENES = [
 ];
 export const SCENE_COUNT = SCENES.length;
 const hash = t => [...t].reduce((n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261);
+// A picture of your own: cropped square, small enough to travel inside a backup. Its main color tints the app.
+export async function ownPicture(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(url), size = 640, side = Math.min(img.naturalWidth, img.naturalHeight), c = Object.assign(document.createElement('canvas'), {width: size, height: size}), g = c.getContext('2d');
+    if (!side) throw Error();
+    // Book covers are tall, and their titles sit near the top.
+    g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 4, side, side, 0, 0, size, size);
+    const picture = c.toDataURL('image/jpeg', .85);
+    g.drawImage(c, 0, 0, size, size, 0, 0, 24, 24);
+    const px = g.getImageData(0, 0, 24, 24).data;
+    let a = 0, b = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const [r, gr, bl] = [0, 1, 2].map(k => (px[i + k] / 255) ** 2.2);
+      const l = Math.cbrt(.4122 * r + .5363 * gr + .0515 * bl), m = Math.cbrt(.2119 * r + .6807 * gr + .1074 * bl), n = Math.cbrt(.0883 * r + .2817 * gr + .63 * bl);
+      a += 1.978 * l - 2.4286 * m + .4506 * n; b += .026 * l + .7828 * m - .8087 * n;
+    }
+    return {picture, hue: Math.round((Math.atan2(b, a) * 180 / Math.PI + 360) % 360)};
+  } catch { throw Error('That picture could not be opened.'); } finally { URL.revokeObjectURL(url); }
+}
+const loadImage = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(Error('Picture')); i.src = src; });
+// The cover as a JPEG, for the lock screen and for finished files.
+export async function coverFile(b, size = 600) {
+  const c = Object.assign(document.createElement('canvas'), {width: size, height: size}), g = c.getContext('2d');
+  if (b.picture) g.drawImage(await loadImage(b.picture), 0, 0, size, size);
+  else {
+    const e = art(b);
+    e.setAttribute('width', size); e.setAttribute('height', size);
+    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(e)], {type: 'image/svg+xml'}));
+    try { g.drawImage(await loadImage(url), 0, 0, size, size); } finally { URL.revokeObjectURL(url); }
+    const shade = g.createLinearGradient(0, 0, 0, size * .62);
+    shade.addColorStop(0, '#0006'); shade.addColorStop(1, '#0000');
+    g.fillStyle = shade; g.fillRect(0, 0, size, size);
+    await document.fonts.load('600 60px Newsreader').catch(() => {});
+    const rows = [];
+    let px = size * .125;
+    for (; px > size * .05; px *= .88) {
+      g.font = `600 ${px}px Newsreader, Georgia, serif`;
+      rows.length = 0;
+      for (const w of b.title.split(/\s+/)) { const one = rows.length && rows.at(-1) + ' ' + w; if (one && g.measureText(one).width <= size * .84) rows[rows.length - 1] = one; else rows.push(w); }
+      if (rows.length < 5 && rows.every(r => g.measureText(r).width <= size * .84)) break;
+    }
+    g.fillStyle = '#fff'; g.textBaseline = 'top';
+    rows.slice(0, 6).forEach((r, i) => g.fillText(r, size * .08, size * .08 + i * px * 1.06));
+  }
+  return new Promise(ok => c.toBlob(ok, 'image/jpeg', .88));
+}
 const sceneOf = b => b.cover ?? hash(b.id) % SCENES.length;
-export const hueOf = b => SCENES[sceneOf(b)][0];
+export const hueOf = b => b.picture ? b.hue ?? 275 : SCENES[sceneOf(b)][0];
 let artId = 0;
 export function art(b) {
+  if (b.picture) return h('img', {src: b.picture, alt: '', className: 'art'});
   const [, top, low, disc, far, near, bars] = SCENES[sceneOf(b)], id = 'sky' + ++artId;
   let seed = hash(b.id) || 1;
   const rnd = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
@@ -84,7 +133,7 @@ export function art(b) {
     }));
 }
 export function cover(b, className = '') {
-  return h('span', {className: `cover ${className}${b.title.length > 22 ? ' long' : ''}`}, art(b), h('span', {className: 'cover-title'}, b.title));
+  return h('span', {className: `cover ${className}${b.title.length > 22 ? ' long' : ''}${b.picture ? ' own' : ''}`}, art(b), !b.picture && h('span', {className: 'cover-title'}, b.title));
 }
 
 // ---------- bottom sheets. They stack, and the phone's back button closes the top one ----------

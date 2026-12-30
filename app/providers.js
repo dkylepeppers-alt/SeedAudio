@@ -66,10 +66,12 @@ async function request(url, {key, body, headers = {}, timeout = 60000}) {
   return r;
 }
 
-export async function chat(w, key, prompt) {
+// `spent` hears how much was used, also when the reply turns out to be empty.
+export async function chat(w, key, prompt, spent) {
   const r = await request(w.base + '/chat/completions', {key, timeout: 300000,
     body: {model: w.model, messages: [{role: 'user', content: prompt}]}});
-  const text = (await r.json()).choices?.[0]?.message?.content;
+  const x = await r.json(), text = x.choices?.[0]?.message?.content;
+  if (x.usage) spent?.(x.usage);
   if (!text) throw Object.assign(Error('The model returned an empty reply. Try again, or use another model.'), {unreadable: true});
   return text;
 }
@@ -88,12 +90,41 @@ const SKILLS = [['Reasoning', c => c.reasoning], ['Structured replies', c => c.s
 function writer(m, {name, by, sent, received, plan, times = 1, single, skills = {}, reads, more = {}}) {
   const cost = plan ? times > 1 ? `Plan ×${times}` : 'Plan' : single != null ? dollars(single) : sent != null && received != null ? sent || received ? `${dollars(sent)} · ${dollars(received)}` : 'Free' : single === null ? 'Not listed' : 'Varies';
   const price = single ?? received;
-  return {id: m.id, name, plan: !!plan, cost, price: plan ? 0 : price ?? null, created: m.created || 0, reads: reads || 0, facets: {
+  return {id: m.id, name, plan: !!plan, cost, sent, received: single ?? received, price: plan ? 0 : price ?? null, created: m.created || 0, reads: reads || 0, facets: {
     Cost: plan != null ? [plan ? 'Plan' : cost === 'Free' ? 'Free' : 'Paid', ...plan && times > 1 ? [cost] : []] : [cost === 'Free' ? 'Free' : 'Paid'],
     'Price per million received': band(price ?? null, [1, 5, 15], TOKENS),
     Kind: more.kind || [], 'Content rules': more.rules || [], 'Good at': SKILLS.filter(([, test]) => test(skills)).map(([x]) => x),
     'Reads at once': band(reads || null, [32e3, 128e3, 1e6], READS), Maker: [maker(by)].filter(Boolean)}};
 }
+// What one request cost in dollars, or null when the service lists no price. `rate` is the model's entry from the list above.
+export function chatCost(usage, rate) {
+  if (rate?.plan) return 0;
+  const told = num(usage.cost ?? usage.estimated_cost?.usd ?? usage.estimated_cost?.total ?? usage.estimated_cost);
+  if (told != null) return told;
+  if (rate?.received == null) return null;
+  // SpicyAPI lists only the price for text received. Text sent usually costs a fifth of that.
+  return ((num(usage.prompt_tokens) || 0) * (rate.sent ?? rate.received / 5) + (num(usage.completion_tokens) || 0) * rate.received) / 1e6;
+}
+// How capable each writer model is, from 0 to 100. OpenRouter publishes the Artificial Analysis Intelligence Index for current models.
+// Others are placed by their Design Arena rating, which follows the index closely.
+const scoreName = id => id.toLowerCase().replace(/^tee\//, '').replace(/(:.*|\/chat|-(it|instruct|preview|latest|thinking|reasoning|\d{6,8}|\d{4}-\d\d-\d\d))+$/, '');
+const squash = s => s.replace(/[^a-z0-9]/g, '');
+export async function scores() {
+  const list = await data('https://openrouter.ai/api/v1/models'), out = {}, both = [], rest = [];
+  for (const m of list) {
+    const b = m.benchmarks || {}, index = num(b.artificial_analysis?.intelligence_index), arena = (b.design_arena || []).filter(x => x.arena === 'models' && x.elo), elo = arena.length > 2 ? arena.reduce((n, x) => n + x.elo, 0) / arena.length : null;
+    const name = squash(scoreName(m.id).split('/').pop());
+    if (index != null) { out[name] = [Math.max(Math.round(index), out[name]?.[0] || 0), 1]; if (elo) both.push([elo, index]); } else if (elo) rest.push([name, elo]);
+  }
+  if (both.length > 9) {
+    const mean = i => both.reduce((n, x) => n + x[i], 0) / both.length, mx = mean(0), my = mean(1);
+    const slope = both.reduce((n, [x, y]) => n + (x - mx) * (y - my), 0) / both.reduce((n, [x]) => n + (x - mx) ** 2, 0);
+    for (const [name, elo] of rest) out[name] ??= [Math.max(1, Math.round(my + slope * (elo - mx))), 0];
+  }
+  return out;
+}
+// Returns [score, whether it was measured], or null. Some services leave the maker out of the name.
+export const scoreOf = (id, all) => { const [by, ...rest] = scoreName(id).split('/'), name = squash(rest.pop() || by); return all[name] || all[squash(by) + name] || null; };
 const usable = m => m.available !== false && m.enabled !== false;
 const RULES = {unrestricted: 'Unrestricted', borderline: 'Borderline', softened: 'Softened', filtered: 'Filtered'};
 export async function writerModels(w, key) {
@@ -135,7 +166,7 @@ async function nanoVoices(v, key) {
 // Voice prices come per 1,000 characters where possible. Anything else names its unit.
 function speaker(id, {name, by, unit, price, voices, created, more = []}) {
   const p = num(price) || null, chars = unit === 'per_1k_characters';
-  return {id, name, created: created || 0, price: chars ? p : null, cost: p == null ? '' : chars ? dollars(p) : unit === 'per_second' ? `${dollars(p * 60)} a minute` : unit === 'per_1k_tokens' ? `${dollars(p * 1000)} per 1M tokens` : `${dollars(p)} a line`, facets: {
+  return {id, name, created: created || 0, count: voices || 0, price: chars ? p : null, cost: p == null ? '' : chars ? dollars(p) : unit === 'per_second' ? `${dollars(p * 60)} a minute` : unit === 'per_1k_tokens' ? `${dollars(p * 1000)} per 1M tokens` : `${dollars(p)} a line`, facets: {
     'Price per 1,000 characters': chars ? band(p, [.02, .05], CHARS) : p ? ['Priced another way'] : [],
     Voices: band(voices ?? null, [10, 50], COUNTS), 'Good at': more, Maker: [maker(by)].filter(Boolean)}};
 }
@@ -240,4 +271,25 @@ export async function render(v, key, req, job, save, allowed) {
     await new Promise(r => setTimeout(r, Math.min(2000 + i * 500, 6000)));
   }
   throw Error('Still waiting. Render again to keep checking. You will not be charged twice.');
+}
+
+// ---------- sounds from a description, by ByteDance Seed Audio ----------
+export const SOUND_MODELS = {spicy: 'bytedance/seed-audio-1.5/text-to-audio', nano: 'bytedance/seed-audio-1.0'};
+// The listed price: per second, or the same for every sound. `most` is the highest amount one request can reach.
+export async function soundPrice(v, key) {
+  if (v.type === 'nano') {
+    const m = (await data(v.base + '/audio-models?detailed=true', key)).find(m => m.id === v.model), each = num(m?.pricing?.per_generation);
+    if (!m || !usable(m)) throw Error('NanoGPT does not offer Seed Audio right now.');
+    return {each, most: each};
+  }
+  const x = (await (await request(`${v.base}/models/${v.model}`, {key})).json()).data, p = num(x.startingPrice?.price);
+  if (!usable(x)) throw Error('SpicyAPI does not offer Seed Audio right now.');
+  // It reserves six minutes for each request and then charges for the length it made.
+  return x.startingPrice?.unit === 'per_second' ? {second: p, most: p * 360} : {each: p, most: p};
+}
+export const soundCost = (price, seconds) => price.each ?? price.second * seconds;
+export function soundRequest(v, text, effect, seconds) {
+  const what = text.trim().replace(/[.\s]+$/, ''), prompt = `[0.0s:${seconds}.0s] ` + (effect ? `A single sound effect that starts right away: ${what}. Nobody speaks. Only this sound, close and clear, then silence.`
+    : `Steady background sound to sit quietly under a narrator: ${what}. Nobody speaks. The level stays even from start to end, with no sudden sounds.`);
+  return v.type === 'nano' ? {model: v.model, input: prompt} : {model: v.model, input: {prompt, output_format: 'mp3'}};
 }

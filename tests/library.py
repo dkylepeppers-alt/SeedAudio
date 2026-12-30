@@ -1,0 +1,443 @@
+"""Whole books, listening, sounds and safe keeping in Chromium. Every provider is simulated. Run: python tests/library.py [screenshot folder]"""
+import functools, http.server, io, json, os, re, subprocess, sys, tempfile, threading, zipfile
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from app import KEY, Fake, Quiet, build_app
+
+SHOTS = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+
+PAGE = '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>x</title></head><body>{}</body></html>'
+
+
+def epub(cover, locked=False):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>')
+        if locked:
+            z.writestr("META-INF/encryption.xml", '<encryption xmlns:e="http://www.w3.org/2001/04/xmlenc#"><e:EncryptedData><e:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/></e:EncryptedData></encryption>')
+        z.writestr("OPS/book.opf", """<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>The Lamp Room</dc:title><dc:creator>M. Quill</dc:creator></metadata>
+<manifest><item id="n" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c" href="c.png" media-type="image/png" properties="cover-image"/>
+<item id="r" href="t/rights.xhtml" media-type="application/xhtml+xml"/><item id="a" href="t/one%20two.xhtml" media-type="application/xhtml+xml"/><item id="b" href="t/three.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="r"/><itemref idref="a"/><itemref idref="b"/></spine></package>""")
+        z.writestr("OPS/nav.xhtml", PAGE.format("""<nav epub:type="toc"><ol><li><a href="t/rights.xhtml">Copyright</a></li><li><a href="t/one%20two.xhtml">Part One</a><ol>
+<li><a href="t/one%20two.xhtml#c1">The Stair</a></li><li><a href="t/one%20two.xhtml#c2">The Glass</a></li></ol></li><li><a href="t/three.xhtml">The Sea</a></li></ol></nav>"""))
+        z.writestr("OPS/t/rights.xhtml", PAGE.format("<p>All rights reserved.</p>"))
+        z.writestr("OPS/t/one two.xhtml", PAGE.format("""<h1>Part One</h1><section id="c1"><h2>The Stair</h2><p>She climbed the <i>old</i> stair&#160;slowly.<a epub:type="noteref" href="#n">1</a></p><p>It creaked.</p><hr/>
+<p>Night came.</p></section><section id="c2"><h2>The Glass</h2><p>The glass was cold.<br/>It hummed.</p></section>"""))
+        z.writestr("OPS/t/three.xhtml", PAGE.format("<h2>The Sea</h2><p>The sea was loud.</p><p>* * *</p><p>Then it was not.</p>"))
+        z.writestr("OPS/c.png", cover)
+    return b.getvalue()
+
+
+def docx():
+    para = lambda text, style="": f'<w:p>{f"""<w:pPr><w:pStyle w:val="{style}"/></w:pPr>""" if style else ""}<w:r><w:t>{text}</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>'
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/styles.xml", '<w:styles xmlns:w="urn:w"><w:style w:styleId="berschrift1"><w:name w:val="heading 1"/></w:style></w:styles>')
+        z.writestr("word/document.xml", '<w:document xmlns:w="urn:w"><w:body>' + para("First", "berschrift1") + para("One word.") + para("Second", "berschrift1") + para("Two words.") + "</w:body></w:document>")
+    return b.getvalue()
+
+
+CHECKS = r"""async ([epub, locked, docx]) => {
+  const I = await import('./import.js'), Z = await import('./zip.js'), B = await import('./beds.js'), P = await import('./providers.js');
+  const same = (a, b) => { a = JSON.stringify(a); b = JSON.stringify(b); if (a !== b) throw Error(a + ' should be ' + b); };
+  const file = (x, name) => new File([typeof x === 'string' && !name.endsWith('txt') ? Uint8Array.from(atob(x), c => c.charCodeAt(0)) : x], name);
+  const book = await I.readBook(file(epub, 'x.epub'));
+  same([book.title, book.author, book.picture.type], ['The Lamp Room', 'M. Quill', 'image/png']);
+  same(book.chapters.map(c => [c.name, c.text, c.extra]), [['Copyright', 'All rights reserved.', true],
+    ['The Stair', 'Part One\n\nThe Stair\n\nShe climbed the old stair slowly.\n\nIt creaked.\n\n*\n\nNight came.', false], ['The Glass', 'The Glass\n\nThe glass was cold.\n\nIt hummed.', false], ['The Sea', 'The Sea\n\nThe sea was loud.\n\n*\n\nThen it was not.', false]]);
+  let error = ''; try { await I.readBook(file(locked, 'x.epub')); } catch (e) { error = e.message; }
+  same(error, 'This book is copy protected, so other apps cannot read it.');
+  same((await I.readBook(file(docx, 'My_doc.docx'))).chapters.map(c => [c.name, c.text]), [['First', 'First\n\nOne word.'], ['Second', 'Second\n\nTwo words.']]);
+  const text = 'My Book\n\nContents\n\nChapter 1\n\nChapter 2\n\nEpilogue\n\nChapter 1\nThe Start\n\nPart of him wanted to go.\n\nPart two of the plan failed.\n\nChapter 2: Later\n\nIt ended.\n\nEpilogue\n\nDone.';
+  const parts = I.splitText(text);
+  same(parts.map(c => [c.name, c.extra]), [['Opening pages', true], ['Contents', true], ['Chapter 1', false], ['Chapter 2: Later', false], ['Epilogue', false]]);
+  same(parts.map(c => c.text).join(' ').split(/\s+/), text.split(/\s+/));
+  same(I.splitText('# Title\n\n## One\n\nA.\n\n## Two\n\nB.').map(c => [c.name, c.text]), [['Opening pages', 'Title'], ['One', 'One\n\nA.'], ['Two', 'Two\n\nB.']]);
+  same(I.splitText('Just a story.\n\nNothing else.').length, 1);
+  const back = await Z.unzip(await Z.zip([{name: 'a/é.txt', load: async () => new Blob(['hello'])}, {name: 'b', load: async () => new Blob([])}]));
+  same([[...back.keys()], await (await back.get('a/é.txt')()).text()], [['a/é.txt', 'b'], 'hello']);
+  // Every sound is audible, never clips and repeats without a jump.
+  for (const k of Object.keys(B.BEDS)) {
+    const x = B.bed(k), rms = Math.sqrt(x.reduce((n, v) => n + v * v, 0) / x.length);
+    let step = 0; for (let i = 1; i < 48000; i++) step = Math.max(step, Math.abs(x[i] - x[i - 1]));
+    if (!(Math.abs(rms - .114) < .001) || x.some(v => !(Math.abs(v) < 3)) || Math.abs(x[0] - x.at(-1)) > step * 1.5 + .01) throw Error(`${k} ${rms} ${step} ${x[0] - x.at(-1)}`);
+  }
+  for (const k of Object.keys(B.EFFECTS)) { const x = B.effect(k); const top = x.reduce((m, v) => Math.max(m, Math.abs(v)), 0); if (!(top > .5 && top < .71)) throw Error(k + top); }
+  same(P.soundRequest({type: 'nano', model: P.SOUND_MODELS.nano}, 'A bell. ', true, 3).input.startsWith('[0.0s:3.0s] A single sound effect that starts right away: A bell. Nobody'), true);
+  same(P.soundCost({each: .3}, 45), .3);
+  same(P.scoreOf('TEE/gemma4-31b:thinking', {gemma431b: [30, 1]}), [30, 1]);
+  same(P.scoreOf('mistral/5-flash/chat', {gemini35flash: [40, 1], mistral5flash: [37, 1]}), [37, 1]);
+  same(P.scoreOf('gemma-4-31b-it-fabled', {gemma431b: [30, 1]}), null);
+  same(P.chatCost({prompt_tokens: 1e6, completion_tokens: 1e5}, {sent: 1, received: 5}), 1.5);
+  same(P.chatCost({prompt_tokens: 1e6, cost: .3}, {plan: true}), 0);
+  same(P.chatCost({prompt_tokens: 1}, null), null);
+  return 'ok';
+}"""
+
+DB = """const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
+  const all = s => new Promise(r => { const o = d.transaction(s).objectStore(s), k = o.getAllKeys(), v = o.getAll(); v.onsuccess = () => r(k.result.map((x, i) => [x, v.result[i]])); });"""
+SNAPSHOT = "async () => { " + DB + """ return {books: Object.fromEntries(await all('books')), audio: (await all('audio')).map(x => x[0]), places: Object.fromEntries(await all('kv')).places, settings: Object.fromEntries(await all('kv')).settings}; }"""
+FILES = """async name => { const out = {}, walk = async (dir, at) => { for await (const f of dir.values()) if (f.kind === 'directory') await walk(f, at + f.name + '/'); else out[at + f.name] = (await f.getFile()).size; };
+  await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle(name, {create: true}), ''); return out; }"""
+
+
+def main():
+    import base64
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
+        tmp = Path(tmp)
+        site = tmp / "site"
+        build_app.build(site)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(site)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        b = p.chromium.launch(executable_path=os.getenv("CHROMIUM") or None, args=["--autoplay-policy=no-user-gesture-required"])
+        ctx = b.new_context(viewport={"width": 360, "height": 740}, device_scale_factor=2 if SHOTS else 1, is_mobile=True, has_touch=True, accept_downloads=True, color_scheme=os.getenv("SCHEME", "light"))
+        fake, errors = Fake(), []
+        fake.fail = fake.lose = False
+        ctx.route(re.compile("^https://"), fake)
+        # The folder picker cannot be driven from a test, so it answers with a folder inside the browser.
+        ctx.add_init_script("window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('Audiobooks', {create: true});")
+        pg = ctx.new_page()
+        pg.set_default_timeout(6000)
+        pg.on("dialog", lambda d: d.accept())
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and "Content Security" in m.text else None)
+        shot = 0
+
+        def snap(name):
+            nonlocal shot
+            assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth"), name + " scrolls sideways"
+            small = pg.evaluate("""[...document.querySelectorAll('button,.button,select')].filter(e => e.offsetParent && !e.closest('[inert]'))
+                .filter(e => { const r = e.getBoundingClientRect(); return r.height < 44 || r.width < 44; }).map(e => e.ariaLabel || e.textContent)""")
+            assert not small, f"{name} has small tap targets: {small}"
+            if SHOTS:
+                shot += 1
+                pg.wait_for_timeout(450)
+                pg.screenshot(path=str(SHOTS / f"{shot:02}-{name}.png"))
+
+        tap = lambda name: pg.get_by_role("button", name=name, exact=True).last.click()
+        row = lambda text: pg.get_by_role("button", name=re.compile(text)).last.click()
+        heading = lambda text: pg.get_by_role("heading", name=text, exact=True).wait_for()
+        tab = lambda name: pg.locator(f'[data-tab="{name}"]').click()
+        message = lambda text: pg.locator("#message", has_text=text).wait_for()
+        state = lambda: pg.evaluate(SNAPSHOT)
+
+        def until(ready, what=""):
+            for _ in range(160):
+                if ready():
+                    return
+                pg.wait_for_timeout(50)
+            raise AssertionError(what or pg.locator("body").inner_text()[:600])
+
+        pg.goto(f"http://localhost:{server.server_port}/")
+        heading("Your story, performed by a full cast")
+        art = base64.b64decode(pg.evaluate("""() => { const c = document.createElement('canvas'); c.width = 60; c.height = 90; const g = c.getContext('2d'); g.fillStyle = '#c03020'; g.fillRect(0, 0, 60, 90); return c.toDataURL().split(',')[1]; }"""))
+        enc = lambda x: base64.b64encode(x).decode()
+        assert pg.evaluate(CHECKS, [enc(epub(art)), enc(epub(art, True)), enc(docx())]) == "ok"
+
+        # A whole EPUB becomes a book. Pages nobody reads aloud start unticked.
+        tap("Start a book")
+        pg.locator("input[type=file]").set_input_files({"name": "lamp.epub", "mimeType": "application/epub+zip", "buffer": epub(art)})
+        heading("The Lamp Room")
+        assert not pg.get_by_label("Copyright").is_checked() and pg.get_by_label("The Stair").is_checked()
+        snap("import")
+        tap("Add 3 chapters")
+        message("3 chapters added. Open one to prepare it.")
+        book = next(iter(state()["books"].values()))
+        assert book["author"] == "M. Quill" and book["picture"].startswith("data:image/jpeg") and (book["hue"] < 50 or book["hue"] > 340), book["hue"]
+        snap("book")
+
+        # Directing is covered elsewhere, so the chapters are given a script here.
+        pg.evaluate("async () => { " + DB + """ const [[id, b]] = await all('books'); b.roles = [{name: 'Narrator', notes: 'Calm.', voice_id: 'joanne'}, {name: 'Sea', notes: 'Vast.', voice_id: 'bruce'}];
+            for (const c of b.chapters) { c.cast = c.words = true; for (const r of c.rows) if (!r.break) Object.assign(r, {role: /sea|glass/i.test(r.source) ? 'Sea' : 'Narrator', instructions: 'Softly.'}); }
+            const t = d.transaction('books', 'readwrite'); t.objectStore('books').put(b, id); await new Promise(r => { t.oncomplete = r; }); }""")
+        pg.reload()
+        for i, name in enumerate(["The Stair", "The Glass"]):
+            pg.get_by_role("button", name=re.compile(f"^{name}")).click()
+            tab("script")
+            tap("Record the chapter")
+            if not i:
+                pg.get_by_label("Your SpicyAPI key").fill(KEY)
+                tap("Save")
+            tap("Record")
+            pg.locator(".wave").wait_for()
+            tap("Back")
+            heading("The Lamp Room")
+        assert state()["books"][book["id"]]["spent"]["takes"] == 8
+
+        # The small player follows you around, and remembers where you were in each chapter.
+        assert pg.locator("#mini").is_visible()
+        snap("mini")
+        pg.locator("#mini .play").click()
+        pg.get_by_role("button", name="Stop listening").click()
+        assert pg.locator("#mini").is_hidden()
+        pg.get_by_role("button", name=re.compile("^The Stair")).click()
+        pg.locator(".wave").wait_for()
+        pg.get_by_label("Position").fill("5")
+        until(lambda: 4.9 < next(v for k, v in state()["places"].items() if "t" in v and v["t"])["t"] < 5.6)
+        tap("Speed")
+        row("^2×")
+        until(lambda: state()["settings"].get("speed") == 2)
+        pg.reload()
+        pg.locator(".wave").wait_for()
+        until(lambda: 4.9 < float(pg.get_by_label("Position").input_value()) < 5.6, "The place was not kept")
+        assert pg.get_by_role("button", name="Speed").text_content() == "2×"
+        snap("player")
+
+        # Reading along marks the line being spoken, and a tap jumps to another.
+        pg.locator(".now").click()
+        pg.locator(".reading").wait_for()
+        pg.locator(".line[aria-current]", has_text="It creaked.").wait_for()
+        pg.locator(".line", has_text="She climbed").click()
+        pg.locator(".line[aria-current]", has_text="She climbed").wait_for()
+        pg.locator('#mini .play[aria-label="Pause"]').wait_for()
+        snap("read")
+        # At the end the next finished chapter starts by itself, and the page follows.
+        pg.evaluate("document.querySelector('.reading .line:last-of-type')")
+        pg.locator(".line", has_text="Night came.").click()
+        pg.locator(".line[aria-current]", has_text="The Glass").wait_for(timeout=9000)
+        assert pg.locator("#title").text_content() == "The Glass"
+        tap("Back")
+        pg.locator(".wave").wait_for()
+        tap("Sleep timer")
+        snap("sleep")
+        row("^At the end of this chapter")
+        pg.get_by_text("Stops after this chapter").wait_for()
+        tap("Back")
+        heading("The Lamp Room")
+        pg.get_by_text("Finished").first.wait_for()
+
+        # A bed for the chapter, another for one scene, and an effect after one line.
+        pg.get_by_role("button", name=re.compile("^The Stair")).click()
+        pg.locator(".wave").wait_for()
+        tap("Background")
+        row("^Whole chapter")
+        row("^Rain")
+        until(lambda: not pg.locator("dialog [role=status]").text_content())
+        snap("sound")
+        tap("Save")
+        tap("Rain")
+        row("^2. Night came")
+        row("^Sea")
+        tap("Save")
+        tab("script")
+        snap("script")
+        pg.locator(".line", has_text="It creaked.").click()
+        pg.get_by_text("Pause, volume and sound").click()
+        snap("line")
+        row("^Sound after this line")
+        row("^Knock on a door")
+        tap("Save")
+        pg.locator(".line", has_text="It creaked.").locator(".sound").wait_for()
+        calls = len(fake.calls)
+        tap("Listen")
+        tap("Put the chapter together")
+        pg.locator(".wave").wait_for()
+        pg.get_by_role("button", name="Rain, Sea", exact=True).wait_for()
+        assert len(fake.calls) == calls
+        tap("Save or share")
+        with pg.expect_download() as d:
+            row("^Save MP3")
+        d.value.save_as(tmp / "one.mp3")
+        info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", tmp / "one.mp3"], capture_output=True, check=True).stdout)
+        assert {k: info["format"]["tags"][k] for k in ("title", "album", "artist", "track")} == {"title": "The Stair", "album": "The Lamp Room", "artist": "M. Quill", "track": "1/3"}
+        assert any(s["codec_type"] == "video" for s in info["streams"]), "The cover is missing"
+
+        # Filters and quick playback in the script.
+        tab("script")
+        assert pg.locator(".sift").count() == 0, "One narrator leaves nothing to filter"
+        pg.get_by_label("Play this line").first.click()
+        pg.locator(".hear.playing").wait_for()
+
+        # A sound made from a description. A lost reply never buys it twice, and closing the sheet keeps the words.
+        tab("listen")
+        pg.locator(".wave").wait_for()
+        pg.get_by_role("button", name="Rain, Sea", exact=True).click()
+        row("^Whole chapter")
+        tap("Describe a sound")
+        pg.get_by_text("About $0.10").wait_for()
+        pg.get_by_label("Length").select_option("15")
+        pg.get_by_text("About $0.06").wait_for()
+        pg.get_by_label("What it sounds like").fill("Wind in an old lighthouse")
+        snap("describe")
+        pg.locator("dialog").last.get_by_label("Close").click()
+        tap("Describe a sound")
+        until(lambda: pg.get_by_label("What it sounds like").count() and pg.get_by_label("What it sounds like").input_value() == "Wind in an old lighthouse")
+        assert pg.get_by_label("Length").input_value() == "15"
+        fake.lose, before = True, len(fake.tasks)
+        tap("Make it")
+        pg.get_by_role("heading", name="Your sounds").wait_for()
+        pg.get_by_role("button", name="Wind in an old lighthouse", pressed=True).wait_for()
+        assert len(fake.tasks) == before + 1
+        made = list(fake.tasks.values())[-1]
+        assert made["model"] == "bytedance/seed-audio-1.5/text-to-audio" and made["input"]["prompt"].startswith("[0.0s:15.0s] ")
+        until(lambda: not pg.locator("dialog [role=status]").text_content())
+        snap("made")
+        tap("Save")
+
+        # AI suggests sounds for the whole chapter, and only the ticked ones are made.
+        ids = {r["source"]: r["id"] for r in next(iter(state()["books"].values()))["chapters"][0]["rows"] if r.get("source")}
+        fake.sounds = "\n".join(json.dumps(x) for x in [{"scene": 1, "name": "Rain", "use": "rain"}, {"scene": 2, "name": "Night shore", "make": "Waves on shingle at night."},
+                                                        {"scene": 9, "name": "Nowhere", "make": "Lost"}, {"after": ids["She climbed the old stair slowly."], "name": "Slow steps", "make": "Slow steps on wood"},
+                                                        {"after": ids["It creaked."], "name": "Stair creaks", "make": "One old wooden stair creaks"}])
+        pg.get_by_role("button", name=re.compile("^Wind in an old lighthouse|, Sea$")).last.click()
+        tap("Let AI choose")
+        heading("Suggested sounds")
+        assert pg.locator("dialog .item").count() == 4
+        pg.locator("dialog .item", has_text="Slow steps").click()
+        pg.get_by_role("button", name="Add 3 sounds for about $0.13").wait_for()
+        snap("ideas")
+        before = len(fake.tasks)
+        tap("Add 3 sounds for about $0.13")
+        message("3 sounds added.")
+        assert len(fake.tasks) == before + 2
+        c = next(iter(state()["books"].values()))["chapters"][0]
+        assert "ideas" not in c and [r["fx"]["name"] for r in c["rows"] if r.get("fx")] == ["Stair creaks"]
+        assert sorted(x.get("name") or x["kind"] for x in c["scenes"].values()) == ["Night shore", "rain"]
+        tab("script")
+
+        # Recording a line again keeps the first take, so the two can be compared.
+        pg.locator(".line", has_text="Night came.").click()
+        tap("Record again")
+        tap("Record")
+        heading("Compare takes")
+        assert pg.locator(".take").count() == 2
+        pg.get_by_role("heading", name="Compare takes").scroll_into_view_if_needed()
+        snap("takes")
+        tap("Use")
+        pg.get_by_text("In use", exact=True).wait_for()
+        now = [r for r in state()["books"][book["id"]]["chapters"][0]["rows"] if r.get("source") == "Night came."][0]
+        assert now["version"] == 1 and now["takes"][0]["version"] == 2
+        audio = len(state()["audio"])
+        tap("Keep only the one in use")
+        tap("Delete")
+        pg.get_by_role("heading", name="Compare takes").wait_for(state="detached")
+        assert len(state()["audio"]) == audio - 1
+        # Saying no to the price leaves the line as it was.
+        tap("Record again")
+        tap("Cancel")
+        message("Nothing was bought.")
+        assert "takes" not in [r for r in state()["books"][book["id"]]["chapters"][0]["rows"] if r.get("source") == "Night came."][0]
+        pg.locator(".sift .chip", has_text="Not recorded").wait_for(state="detached")
+
+        # The whole book in one file, with a mark at every chapter.
+        tap("Back")
+        heading("The Lamp Room")
+        tap("More")
+        snap("menu")
+        # The first chapter changed since it was joined, so it is joined again on the way.
+        row("^Save the whole book")
+        pg.get_by_text("1 chapter not finished yet").wait_for()
+        snap("whole")
+        with pg.expect_download() as d:
+            tap("Save MP3")
+        d.value.save_as(tmp / "book.mp3")
+        info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_format", "-show_chapters", "-of", "json", tmp / "book.mp3"], capture_output=True, check=True).stdout)
+        assert [c["tags"]["title"] for c in info["chapters"]] == ["The Stair", "The Glass"], info
+        real = float(subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "a", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", tmp / "book.mp3"], capture_output=True, check=True, text=True).stdout.strip().strip(",")) * .024
+        assert abs(float(info["chapters"][-1]["end_time"]) - real) < .1, (info["chapters"], real)
+        tap("More")
+        row("^What it cost")
+        pg.get_by_text("Recordings", exact=True).wait_for()
+        snap("cost")
+        tap("Close")
+
+        # A folder that keeps itself up to date.
+        pg.get_by_text("Keep your recordings safe").wait_for()
+        snap("keep")
+        tap("Choose a folder")
+        message("Done. New work is saved to “Audiobooks” from now on.")
+        files = pg.evaluate(FILES, "Audiobooks")
+        takes = [k for k in state()["audio"] if not k.startswith("mix ")]
+        assert sum("/Recordings/" in f for f in files) == len(takes)
+        assert "The Lamp Room/01 The Stair.mp3" in files and "The Lamp Room/02 The Glass.mp3" in files and not any("/03" in f for f in files), files
+        tap("Arrange")
+        grip = pg.get_by_label("Move The Glass")
+        grip.focus()
+        grip.press("ArrowUp")
+        snap("arrange")
+        pg.wait_for_timeout(350)
+        box, top = grip.bounding_box(), pg.get_by_label("Move The Sea").bounding_box()
+        pg.mouse.move(box["x"] + 20, box["y"] + 20)
+        pg.mouse.down()
+        pg.mouse.move(box["x"] + 20, top["y"] + 45, steps=6)
+        pg.wait_for_timeout(120)
+        pg.mouse.up()
+        tap("Done")
+        assert [c["name"] for c in state()["books"][book["id"]]["chapters"]] == ["The Stair", "The Sea", "The Glass"]
+        until(lambda: "The Lamp Room/03 The Glass.mp3" in pg.evaluate(FILES, "Audiobooks"), "The folder did not follow the new order")
+        assert "The Lamp Room/02 The Glass.mp3" not in pg.evaluate(FILES, "Audiobooks")
+
+        # Everything comes back from the folder after the browser's data is gone.
+        tap("Settings") if pg.get_by_role("button", name="Settings", exact=True).count() else None
+        before = state()
+        pg.evaluate("async () => { " + DB + """ const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); for (const s of ['books', 'audio']) t.objectStore(s).clear(); for (const k of ['keep', 'places']) t.objectStore('kv').delete(k); await new Promise(r => { t.oncomplete = r; }); }""")
+        pg.goto(f"http://localhost:{server.server_port}/?again")
+        heading("Your story, performed by a full cast")
+        tap("Restore backup")
+        row("^From a folder")
+        message(f"Backup restored, with {len(takes)} recordings.")
+        after = state()
+        assert after["books"] == before["books"] and sorted(after["audio"]) == sorted(takes)
+        pg.locator(".shelf button").click()
+        row("^The Stair")
+        tap("Put the chapter together")
+        pg.locator(".wave").wait_for()
+
+        # The same as one file.
+        tap("Back")
+        tap("More")
+        row("^Settings")
+        snap("settings")
+        with pg.expect_download() as d:
+            row("^Save a full backup")
+        d.value.save_as(tmp / "all.zip")
+        with zipfile.ZipFile(tmp / "all.zip") as z:
+            assert z.testzip() is None and len(z.namelist()) == len(takes) + 2 and KEY.encode() not in z.read("Audiobook Studio backup/books.json")
+        message("Backup saved to Downloads.")
+        tap("More")
+        row("^Delete book")
+        tap("Delete book")
+        heading("Your story, performed by a full cast")
+        assert all(k.startswith("sound ") for k in state()["audio"]), "Made sounds stay for other books, takes go"
+        tap("Restore backup")
+        with pg.expect_file_chooser() as c:
+            row("^From a backup file")
+        c.value.set_files(tmp / "all.zip")
+        message("Backup restored")
+        assert sorted(state()["audio"]) == sorted(takes)
+        kept = lambda x: {k: {**v, "opened": 0} for k, v in x["books"].items()}
+        assert kept(state()) == kept(before)
+        pg.locator(".shelf button").click()
+        tap("More")
+        row("^Settings")
+        row("^Storage")
+        pg.get_by_text("There is nothing to clear.").wait_for()
+        tap("Close")
+
+        # The sample plays with no key and no download from a provider.
+        if (site / "sample.mp3").exists():
+            pg.evaluate("async () => { " + DB + """ const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); for (const s of ['books', 'audio', 'kv']) t.objectStore(s).clear(); await new Promise(r => { t.oncomplete = r; }); }""")
+            pg.goto(f"http://localhost:{server.server_port}/?sample")
+            calls = len(fake.calls)
+            tap("Hear a sample")
+            pg.locator(".wave").wait_for()
+            tap("Play")
+            pg.locator('.go[aria-label="Pause"]').wait_for()
+            snap("sample")
+            pg.locator(".now").click()
+            pg.locator(".line[aria-current]").wait_for()
+            assert len(fake.calls) == calls
+        assert not errors, errors
+        b.close()
+        server.shutdown()
+    print("PASS. Whole books, listening, sounds and safe keeping. No paid calls.")
+
+
+if __name__ == "__main__":
+    main()

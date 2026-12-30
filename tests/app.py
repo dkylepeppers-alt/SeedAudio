@@ -104,6 +104,11 @@ class Fake:
             return self.nano(route, url.split("nano-gpt.com", 1)[1])
         if url.startswith("https://nano-gpt.com/api/v1/"):
             return self.nano(route, url.split("/api/v1", 1)[1])
+        if url == "https://openrouter.ai/api/v1/models":
+            assert "authorization" not in req.headers
+            arena = lambda elo: {"design_arena": [{"arena": "models", "elo": elo}] * 4}
+            known = [{"id": f"y/known-{i}", "benchmarks": {**arena(1200 + 20 * i), "artificial_analysis": {"intelligence_index": 20 + 2 * i}}} for i in range(12)]
+            return route.fulfill(headers=HEADERS, json={"data": [*known, {"id": "x/model-7:batch", "benchmarks": {"artificial_analysis": {"intelligence_index": 61}}}, {"id": "x/model-3", "benchmarks": arena(1300)}]})
         assert url.startswith("https://api.spicyapi.ai/"), url
         path = url.split(".ai", 1)[1]
         self.calls.append(path)
@@ -121,7 +126,7 @@ class Fake:
             props = {"text": {}, "voice_id": {"enum": ["ann", "bob", "cid"]}}
             if "seed-speech-3.0" in path:
                 props = {"text": {}, "voice_id": {}, "instructions": {}, "output_format": {"enum": ["mp3", "wav"]}}
-            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"inputSchema": {"properties": props}}})
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"inputSchema": {"properties": props}, "startingPrice": {"unit": "per_second", "price": "0.004"}}})
         if path.endswith("/chat/completions") and self.drop:
             self.drop -= 1
             return route.abort()
@@ -146,6 +151,8 @@ class Fake:
                 assert '"line": "[quiet]Almost,"' in prompt or '"line":"[quiet]Almost,"' in prompt
                 return say("\n".join(json.dumps({"id": x["id"], "tags": [{"tag": "sighs", "before": "almost"}] if "Almost" in x["line"]
                            else [{"tag": "sighs", "before": "see the light"}] if "light" in x["line"] else []}) for x in ids))
+            if "sound designer" in prompt:
+                return say(self.sounds)
             if "Find the words" in prompt:
                 return say('{"word":"VHF","say":"V H F","why":"radio initials"}\n{"word":"nowhere","say":"no wear"}\n{"word":"light","say":"LITE","why":"a lamp","id":"t2"}')
             if "You are casting" in prompt:
@@ -325,12 +332,17 @@ def main():
         fake.hold, fake.drop = False, 1
         fake.held.clear()
         tap("Continue")
-        message("Found Keeper, Pilot. Check: 2 tricky words respelled, see Pronunciation; 1 tag did not fit")
+        message("Found Keeper, Pilot. 2 things to check.")
+        tap("See")
+        heading("Things to check")
+        pg.get_by_role("button", name=re.compile("^2 tricky words respelled: VHF, light")).wait_for()
+        pg.get_by_role("button", name=re.compile("^1 tag did not fit and was left out")).wait_for()
+        snap("check")
+        tap("Close")
         heading("Meet your cast")
         assert sum("chat/completions" in c for c in fake.calls) == 6, fake.calls
         # Guidance reaches every step, also after the app was closed.
         assert len(fake.prompts) == 4 and all(p.count("Keep it salty & cost $& nothing.") == 1 for p in fake.prompts)
-        tap("Dismiss")
         snap("cast")
         tap("Hear Joanne")
         pg.locator(".playing").wait_for()
@@ -454,7 +466,7 @@ def main():
         snap("ready")
         tap("Record the chapter")
         tap("Record")
-        message("1 had a problem")
+        message("1 had a problem. Tap record to try again. 3 things to check.")
         snap("problem")
         tap("Record the rest")
         fake.slow = time.time() + 2
@@ -493,14 +505,10 @@ def main():
         snap("library")
         pg.locator(".shelf button").click()
         heading("Signal")
-        pg.get_by_text("Ready to listen").wait_for()
+        pg.locator("#view").get_by_text(re.compile("Ready to listen|left · |Finished · ")).wait_for()
         snap("book")
         tap("More")
         snap("book-menu")
-        with pg.expect_download() as d:
-            pg.get_by_role("button", name=re.compile("^Save a backup")).click()
-        assert KEY not in d.value.path().read_text(encoding="utf-8")
-        tap("More")
         pg.get_by_role("button", name=re.compile("^Change the cover")).click()
         snap("covers")
         tap("Cover 6")
@@ -510,7 +518,7 @@ def main():
         # Changing a pause makes the mix out of date. Rebuilding is free.
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
-        pg.get_by_text("Pause and volume").click()
+        pg.get_by_text("Pause, volume and sound").click()
         pg.get_by_label("Pause after").fill("900")
         tap("Close")
         before = len(fake.calls)
@@ -589,6 +597,8 @@ def main():
         heading("Your books")
         tap("Settings")
         # Its key has a place in Settings before the service is ever chosen, and adding it offers the switch.
+        pg.get_by_text(re.compile("^Add another service")).click()
+        snap("services")
         pg.get_by_role("button", name=re.compile("^NanoGPT key ?Tap to add")).click()
         pg.get_by_label("Your NanoGPT key").fill(NANO_KEY)
         tap("Save")
@@ -607,7 +617,7 @@ def main():
         assert sorted(set(pg.locator(".cost").all_text_contents())) == ["$1.25 · $20.00", "Plan", "Plan ×2", "Varies"]
         snap("plan")
         pg.get_by_role("button", name="Plan", exact=True).click()
-        assert pg.locator(".cost").all_text_contents() == ["Plan", "Plan", "Plan ×2"]
+        assert sorted(pg.locator(".cost").all_text_contents()) == ["Plan", "Plan", "Plan ×2"]
         pg.get_by_role("button", name="Plan", exact=True).click()
         pg.get_by_role("button", name="Paid", exact=True).click()
         assert pg.locator(".cost").count() == 10 and pg.locator(".cost.plan").count() == 0
@@ -620,16 +630,23 @@ def main():
         tap("Show 3 models")
         pg.get_by_label("Sort by").select_option("fresh")
         assert pg.locator(".long .item b").all_text_contents() == ["Model 10", "Model 8", "Model 6"]
+        pg.get_by_label("Sort by").select_option("able")
         pg.get_by_text("3 of 13 models").wait_for()
         snap("filtered")
         tap("Filters · 2")
         tap("Clear filters")
         tap("Show 13 models")
+        # Measured scores come first, then estimated ones, then models nobody has scored, newest first.
+        pg.get_by_text(re.compile("^Score 61 · x/model-7")).wait_for()
+        pg.get_by_text(re.compile("^Score about 30 · x/model-3")).wait_for()
+        assert pg.locator(".long .item b").all_text_contents()[:4] == ["Model 7", "Model 3", "Model 11", "Model 10"]
+        snap("capable")
+        pg.get_by_label("Sort by").select_option("cheap")
         # The list is kept, and fetched again only when asked.
         pg.get_by_role("button", name="Close").last.click()
         pg.get_by_role("button", name=re.compile("^Gemini 3.8 Flash")).click()
         heading("Choose a model")
-        assert fake.lists == 2
+        assert fake.lists == 2 and pg.get_by_label("Sort by").input_value() == "cheap"
         tap("Refresh the list")
         until(lambda: fake.lists == 3)
         pg.get_by_role("button", name=re.compile("^Model 1 ?x.model-1 ?Plan")).click()
