@@ -1,0 +1,221 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https:; media-src blob:; form-action 'none'; base-uri 'none'">
+<title>Seed TTS · Pilot</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f4ec;color:#183931;font:16px/1.5 system-ui,sans-serif}header{background:#113c34;color:#fff}main,header>div{padding:18px;max-width:780px;margin:auto}header>div{padding-block:26px}.cap{font-size:11px;font-weight:750;letter-spacing:1.7px;text-transform:uppercase}header .cap{color:#a6dec7}h1,h2{font-family:Georgia,serif;font-weight:400;margin:3px 0;line-height:1.15}h1{font-size:44px;letter-spacing:-1.6px}h1 span{color:#ffc97c;font-size:22px;letter-spacing:0}h2{font-size:27px}p{margin:7px 0}.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.spread{justify-content:space-between}.small,small{font-size:13px;color:#536b62}header p{font-size:14px;color:#d6e9df}.roles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:18px}.role{padding-left:9px;border-left:3px solid var(--c);font-size:14px}.role span{color:#cae2d6}section,details{background:white;border-radius:14px;border:1px solid #dadfd6;margin-bottom:14px;padding:15px}button,.button,input,textarea{font:inherit;color:inherit;padding:10px 12px;min-height:44px;border:1px solid #cdd8d1;border-radius:10px;background:white;max-width:100%}button,.button{cursor:pointer;display:inline-block;text-decoration:none;text-align:center;font-size:14px;font-weight:660}button:disabled{opacity:.48;cursor:default}.primary{background:#125643;color:white;border:0;flex:1}.gold{background:#ffce82;color:#23362a;border:0}input,textarea{width:100%;background:#fbfbf8}textarea{resize:vertical;display:block;margin:4px 0 10px;line-height:1.42}label{font-size:13px;font-weight:650}#key{margin:6px 0 10px}summary{cursor:pointer;font-weight:650;min-height:28px}#excerpt{font:18px/1.55 Georgia,serif;white-space:pre-wrap}#info{margin:12px 0 0;padding:11px;background:#e8f3eb;color:#154d3e;border-radius:9px;font-size:14px;overflow-wrap:anywhere}#info.warn{background:#fff0d5;color:#7a3517}progress{width:100%;accent-color:#19644f;height:9px;margin-top:12px}#takes details{padding:12px 14px;border-left:4px solid var(--c);margin-bottom:9px}#takes summary{font-size:15px}#takes .line{font:17px/1.42 Georgia,serif;display:block;padding:5px 0;font-weight:400;white-space:pre-wrap}.seq{font-size:12px;letter-spacing:1px;color:#617569;margin-right:7px}.state{display:block;font-size:12px;font-weight:550;color:#38735c;overflow-wrap:anywhere}.links{display:flex;flex-wrap:wrap;gap:8px;margin-block:10px}.links a{color:#116652;font-size:14px}audio{width:100%;margin-top:6px}a{color:#205d4d}#tools{margin:22px 0 10px}[hidden]{display:none!important}footer{padding:16px 0 32px}code{overflow-wrap:anywhere}#meter{font-variant-numeric:tabular-nums}button:active{transform:translateY(1px)}@media(max-width:440px){main,header>div{padding:14px}section{padding:13px}h1{font-size:39px}.role span{display:block}.role{font-size:14px}}
+</style></head><body>
+<header><div><div class="cap">Seed TTS 3.0 &nbsp; / &nbsp; Audition</div>
+<h1><span id="title"></span></h1>
+<p id="summary"></p>
+<div id="cast" class="roles"></div></div></header>
+<main>
+<details><summary>Read the manuscript excerpt</summary><p id="excerpt"></p></details>
+<section>
+<div class="row spread"><h2>Render the scene</h2><span class="small" id="meter"></span></div>
+<p class="small">Use one tab. Save the take sheet after rendering to reuse jobs in the chapter. The free quote uses your edited takes. Only the gold render button submits paid jobs.</p>
+<label for="key">SpicyAPI key</label><input type="password" id="key" placeholder="Enter on this device" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off">
+<div class="row"><button class="primary" id="quote">Get free quote</button><button id="clear">Clear key</button></div>
+<p class="small">The key goes only to api.spicyapi.ai. This file never saves it. Quotes and renders send the script and directions to SpicyAPI.</p>
+<div id="info" role="status" aria-live="polite"></div>
+<progress max="1" id="progress" value="0"></progress>
+<div class="row"><button hidden id="go" class="primary gold">Render</button><button hidden id="pause">Pause submissions</button></div>
+<p class="small" id="cost"></p><p class="small" id="cache"></p>
+<div id="result" hidden><audio id="audio" controls></audio><div class="row"><a id="final" class="button primary" download="Pilot.wav">Save pilot WAV</a><small id="duration"></small></div></div>
+</section>
+<div class="row spread" id="tools"><h2>Performance script</h2><button id="export">Save take sheet</button></div>
+<p class="small">Tap a line to see both fields. Adjust unsubmitted takes before quoting. Each gap follows its take. The take sheet includes voice IDs, directions, text, timing and job records.</p>
+<div id="takes"></div>
+<footer class="small">Names and cues stay outside the spoken words. The player trims long edge silence, balances levels and adds the planned gaps. The finished file is mono WAV at 24 kHz.<p><a target="_blank" rel="noopener noreferrer" href="https://spicyapi.ai/models/seed-speech-3-0">SpicyAPI model</a> · <a target="_blank" rel="noopener noreferrer" href="https://docs.spicyapi.ai/docs/quotes-and-compatibility">Quote details</a></p></footer></main>
+<script>
+'use strict';
+const scene=__PILOT_JSON__;
+const $=id=>document.getElementById(id), list=scene.takes, rate=24000, storage='seed.pilot.'+scene.uid, base='https://api.spicyapi.ai/api/v1/jobs/';
+$('title').textContent=scene.title;
+$('summary').textContent=list.length+' takes · '+new Set(list.map(t=>t.speaker)).size+' voices';
+$('progress').max=list.length;
+const colors=Object.fromEntries([...new Set(list.map(t=>t.speaker))].map((v,i)=>[v,['#79b2e3','#d89bca','#d5aa50','#69bf9e'][i%4]]));
+const wait=ms=>new Promise(r=>setTimeout(r,ms)), pad=i=>String(i).padStart(2,'0');
+const states=[], clips=[], done=[], q=[], el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+let busy=false, paused=false, ctx, wavURL, cacheOK=true, inMemory=false;
+function info(msg,w=false){$('info').textContent=msg;$('info').className=w?'warn':''}
+function stale(){q.length=0;$('go').hidden=true}
+function save(){
+ if(!cacheOK)return;
+ try{localStorage.setItem(storage,JSON.stringify({jobs:states,inputs:list.map(t=>t.request.input)}))}
+ catch{cacheOK=false;$('cache').textContent='Storage unavailable. Keep this tab open and save the take sheet before closing.'}
+}
+function restore(){
+ try{
+ const s=JSON.parse(localStorage.getItem(storage)||'null');if(!s)return;
+ for(const t of list){const old=s.inputs[t.i-1];if(old.voice_id!==t.request.input.voice_id)throw Error();t.request.input.text=old.text;t.request.input.instructions=old.instructions;states[t.i]=s.jobs[t.i]}
+ }catch{cacheOK=false;$('cache').textContent='Use one tab for this run. Browser storage is unavailable. Keep a copy of the take sheet.'}
+}
+function resetQuote(){stale();info('Ready for a fresh quote. Accepted jobs keep their original IDs.')}
+function renderRows(){
+ $('excerpt').textContent=scene.source;
+ const speakers=new Set();
+ for(const t of list){
+ const i=t.i,inp=t.request.input;
+ if(!speakers.has(t.speaker)){
+ speakers.add(t.speaker);const c=el('div',t.speaker+'  ','role');c.style.setProperty('--c',colors[t.speaker]);c.append(el('span',t.voice));$('cast').append(c)
+ }
+ const d=el('details'),sum=el('summary');d.style.setProperty('--c',colors[t.speaker]);
+ const line=el('span',inp.text,'line'),state=el('span','','state');state.id='state'+i;
+ sum.append(el('span',pad(i),'seq'),document.createTextNode(t.speaker+' · '+t.voice),line,state);
+ d.append(sum,el('p','Voice ID  ·  '+inp.voice_id+'   /   Gap  '+t.gap+' ms','small'));
+ for(const [k,label] of [['instructions','Delivery instructions'],['text','Script']]){
+ let a=el('textarea');a.value=inp[k];a.id=k+i;a.rows=Math.max(2,Math.ceil(inp[k].length/37));a.maxLength=k==='text'?4096:1000;
+ const l=el('label',label);l.htmlFor=a.id;
+ a.oninput=()=>{inp[k]=a.value;line.textContent=inp.text;save();resetQuote();refresh()};
+ d.append(l,a)
+ }
+ const links=el('div',null,'links');links.id='links'+i;d.append(links);$('takes').append(d)
+ }
+}
+function refresh(){
+ let n=0,chars=0,settled=0,cost=0;
+ for(const t of list){const i=t.i,j=states[i]||{};chars+=Array.from(t.request.input.text).length;
+ if(clips[i])n++;
+ if(j.settled&&j.cost!=null){cost+=Number(j.cost);settled++}
+ $('state'+i).textContent=clips[i]?'Ready · '+(clips[i].length/rate).toFixed(1)+' s':done[i]||j.state||'';
+ for(const k of ['instructions','text'])$(k+i).readOnly=busy||!!j.idem;
+ }
+ $('meter').textContent=n+' / '+list.length+' ready';$('progress').value=n;
+ $('cost').textContent=chars.toLocaleString()+' text characters'+(settled?' · $'+cost.toFixed(5)+' settled across '+settled+' takes':'');
+ $('quote').disabled=busy||n===list.length;$('clear').disabled=busy;$('key').disabled=busy;$('go').disabled=busy;
+}
+function exportSheet(){
+ const a=el('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({uid:scene.uid,source:scene.source,takes:list.map(t=>({...t,gap_ms:t.gap,job:states[t.i]||null}))},null,2)],{type:'application/json'}));a.download='Pilot-Takes.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+}
+function validate(){
+ if(!$('key').value.trim())throw Error('Enter your SpicyAPI key on this device.');
+ for(const t of list){const x=t.request.input;if(!x.text.trim()||!x.instructions.trim()||x.text.length>4096||x.instructions.length>1000)throw Error('Review the length of take '+pad(t.i)+'.')}
+}
+async function api(path,payload,idem){
+ const headers={'Authorization':'Bearer '+$('key').value.trim()};
+ if(idem)headers['Idempotency-Key']=idem;
+ if(payload)headers['Content-Type']='application/json';
+ const r=await fetch(base+path,{method:payload?'POST':'GET',headers,body:payload?JSON.stringify(payload):undefined,credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(45000)});
+ const obj=await r.json().catch(()=>({}));
+ if(!r.ok||Number(obj.code)!==200||!obj.data){
+ const e=Error('SpicyAPI '+(obj.code||r.status)+'. '+(r.status===401?'Check the API key.':r.status===403?'Check the key’s model and task permissions.':r.status===429?'Rate limit reached. Wait before resuming.':Number(obj.code)===40901?'Quote expired or changed. Get a fresh quote.':'Check the task log in SpicyAPI.'));
+ e.code=Number(obj.code);throw e}
+ return obj.data
+}
+async function run(fn){
+ if(busy)return;busy=true;paused=false;refresh();
+ try{validate();await fn()}catch(e){stale();info(e instanceof TypeError?'Connection failed. Check the network and use the same key to resume.':e.message,true)}
+ finally{busy=false;$('pause').hidden=true;refresh()}
+}
+function money(x){return '$'+Number(x).toFixed(6).replace(/0{0,4}$/,'')}
+function pending(){return list.filter(t=>!clips[t.i]&&!states[t.i]?.taskId)}
+async function quotes(){
+ stale();let total=0;let expiry=Infinity;const items=pending();
+ for(let k=0;k<items.length;k++){
+ const t=items[k],i=t.i,j=states[i];
+ if(j?.idem&&!j.taskId)throw Error('Take '+i+' has uncertain status. Save the take sheet and check the original job before retrying.');
+ info('Getting free quotes · '+(k+1)+' of '+items.length);
+ let o=await api('quote',t.request);
+ if(o.currency!=='USD'||!o.quoteId||!Number.isFinite(+o.estimatedCost)||+o.estimatedCost<0||!Number.isFinite(Date.parse(o.expiresAt)))throw Error('Unexpected quote. No new jobs were submitted.');
+ q[i]=o;total+=Number(o.maxCharge??o.estimatedCost);expiry=Math.min(expiry,Date.parse(o.expiresAt));
+ }
+ if(!Number.isFinite(total))throw Error('Invalid total.');
+ if(items.length){
+ info('Maximum for '+items.length+' pending takes is '+money(total)+' USD. Earliest quote expires at '+new Date(expiry).toLocaleTimeString()+'. Accepted jobs cannot be canceled.');
+ $('go').textContent='Render · '+money(total)+' USD'
+ }else{info('Retrieve previously accepted jobs. No new render charges.');$('go').textContent='Resume downloads'}
+ $('go').hidden=false
+}
+async function submit(t){
+ const i=t.i, quote=q[i];
+ if(!quote||Date.parse(quote.expiresAt)<Date.now()+3000)throw Error('Refresh the quote to continue. Earlier task IDs are retained.');
+ const j=states[i]??={quoteId:quote.quoteId,price:quote.estimatedCost,idem:crypto.randomUUID?.()??Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),at:Date.now()};
+ if(Date.now()-j.at>23*3600000)throw Error('Verify take '+i+' in the console. Its retry window is ending.');
+ j.state='Checking submission';j.maximum=quote.maxCharge??quote.estimatedCost;save();
+ const accepted=await api('createTask',{...t.request,quoteId:quote.quoteId,expectedCost:quote.estimatedCost},j.idem);
+ if(!accepted.taskId)throw Error('Missing task ID. Check your task log for take '+i);
+ j.taskId=accepted.taskId;j.state=accepted.state||'queued';save();refresh()
+}
+function trim(x){
+ let peak=0;for(const v of x)peak=Math.max(peak,Math.abs(v));
+ if(x.length<rate*.09||peak<.001)throw Error('Very short or silent audio. Review this take.');
+ const threshold=Math.max(.0006,peak*.006);let a=0,b=x.length;
+ while(a<b&&Math.abs(x[a])<threshold)a++;
+ while(b>a&&Math.abs(x[b-1])<threshold)b--;
+ a=Math.max(0,a-960);b=Math.min(x.length,b+1440);
+ const part=x.slice(a,b),rms=[];
+ for(let i=0;i<part.length;i+=480){let s=0;for(let k=i;k<Math.min(i+480,part.length);k++)s+=part[k]**2;const r=Math.sqrt(s/480);if(r>peak*.045)rms.push(r)}
+ rms.sort((a,b)=>a-b);
+ const gain=Math.min(.89/peak,Math.max(.55,Math.min(2.4,.114/(rms[Math.floor(rms.length*.55)]||.114))));
+ for(let k=0;k<part.length;k++)part[k]*=gain*Math.min(1,k/72,(part.length-k-1)/72);
+ return part
+}
+async function readClip(i,buffer){
+ const decoded=await ctx.decodeAudioData(buffer);
+ const part=trim(decoded.getChannelData(0));clips[i]=part;done[i]='';refresh();
+ const link=$('links'+i);link.replaceChildren();let play=el('audio');play.controls=true;play.src=URL.createObjectURL(wave(part));link.append(play);
+ if(list.every(t=>clips[t.i]))finish()
+}
+function wave(samples){
+ const raw=new ArrayBuffer(44+2*samples.length),dv=new DataView(raw);
+ function str(idx,s){for(let i=0;i<s.length;i++)dv.setUint8(idx+i,s.charCodeAt(i))}
+ const word=(i,x)=>dv.setUint16(i,x,true),long=(i,x)=>dv.setUint32(i,x,true);
+ str(0,'RIFF');long(4,raw.byteLength-8);str(8,'WAVEfmt ');long(16,16);word(20,1);word(22,1);long(24,rate);long(28,2*rate);word(32,2);word(34,16);str(36,'data');long(40,raw.byteLength-44);
+ for(let i=0;i<samples.length;i++)dv.setInt16(44+i*2,Math.round(samples[i]*32767),true);
+ return new Blob([raw],{type:'audio/wav'})
+}
+function finish(){
+ const out=new Float32Array(2400+list.reduce((a,t)=>a+clips[t.i].length+24*t.gap,0));
+ let pos=2400;
+ for(const t of list){const c=clips[t.i];out.set(c,pos);pos+=c.length+24*t.gap}
+ if(wavURL)URL.revokeObjectURL(wavURL);
+ wavURL=URL.createObjectURL(wave(out));$('audio').src=wavURL;$('final').href=wavURL;
+ $('result').hidden=false;$('duration').textContent=(out.length/rate).toFixed(1)+' seconds';
+ $('key').value='';info('All selected takes are assembled. Play the scene and save the WAV before closing this page.');
+ refresh()
+}
+async function checkJob(t){
+ const i=t.i,j=states[i];
+ if(!j?.taskId||clips[i]||done[i])return;
+ const x=await api('recordInfo?taskId='+encodeURIComponent(j.taskId));
+ j.state=x.state;j.settled=x.settled;j.cost=x.cost;save();refresh();
+ if(['expired','failed'].includes(x.state))throw Error('Take '+i+' '+x.state+' ('+(x.errorCode||'see console')+'). No automatic resubmission. Task '+j.taskId);
+ if(x.state!=='succeeded')return;
+ const url=x.output?.assets?.[0]?.url;
+ if(!url||new URL(url).protocol!=='https:')throw Error('No audio URL for take '+i+'. Resume to refresh.');
+ try{
+ const res=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(40000)});
+ if(!res.ok)throw Error();await readClip(i,await res.arrayBuffer())
+ }catch{
+ done[i]='Tap to load the finished WAV';const l=$('links'+i);l.replaceChildren();let link=el('a','Download take '+pad(i));link.href=url;link.target='_blank';link.rel='noreferrer noopener';let file=el('input');file.type='file';file.accept='audio/*,.wav';
+ file.onchange=async()=>{try{if(file.files[0])await readClip(i,await file.files[0].arrayBuffer())}catch{info('Check the selected audio file.',true)}};
+ l.append(link,el('span','Choose that downloaded file below.','small'),file);refresh()
+ }
+}
+async function render(){
+ $('go').hidden=true;$('pause').hidden=false;
+ ctx??=new OfflineAudioContext(1,1,rate);
+ for(const t of list)if(!clips[t.i])done[t.i]='';
+ const start=Date.now();
+ while(!paused){
+ const active=list.filter(t=>states[t.i]?.taskId&&!clips[t.i]&&!done[t.i]);
+ const need=pending();
+ if(!active.length&&!need.length)break;
+ if(Date.now()-start>12*60000)throw Error('Still waiting. Use the same key to resume.');
+ info('Rendering · '+clips.filter(Boolean).length+' of '+list.length+' loaded. Keep this page open.');
+ for(const t of need.slice(0,Math.max(0,3-active.length))){if(paused)break;await submit(t)}
+ if(paused)break;
+ await wait(2400);
+ for(const t of list){if(paused)break;await checkJob(t)}
+ }
+ stale();
+ if(list.every(t=>clips[t.i]))return;
+ if(paused)info('Paused. Accepted tasks continue at SpicyAPI. Get a new quote to resume.');
+ else info('Some browser downloads need a manual import. Open each marked take, save its WAV and select it in that row. No need to regenerate.',true)
+}
+$('pause').onclick=()=>{paused=true;info('Finishing the current request…')};
+$('clear').onclick=()=>{$('key').value='';resetQuote()};
+$('key').oninput=resetQuote;
+$('quote').onclick=()=>run(quotes);$('go').onclick=()=>run(render);$('export').onclick=exportSheet;
+restore();renderRows();refresh();
+info(states.some(Boolean)?'Previous jobs found. Use the same API key to resume.':'All selected roles are assigned. Preview or edit the script below.');
+</script></body></html>

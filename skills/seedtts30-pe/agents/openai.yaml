@@ -1,0 +1,14 @@
+interface:
+  display_name: Dola SeedTTS 3.0 Text Enhancement
+  short_description: Add expressive Audio Tags while preserving the original text
+  default_prompt: Use $seedtts30-pe to add English Audio Tags to my SeedTTS 3.0 text
+    while preserving its wording, language, and meaning.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

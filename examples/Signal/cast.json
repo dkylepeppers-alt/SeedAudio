@@ -1,0 +1,9 @@
+{
+  "project": "Signal",
+  "model": "bytedance/seed-speech-3.0/text-to-speech",
+  "roles": [
+    {"name": "Narrator", "notes": "Unhurried, observant. Let the radio carry the tension.", "voice_id": "audiobookjeremy", "picks": ["audiobookjeremy","audiobooknick"]},
+    {"name": "Keeper", "notes": "A precise voice over a marine radio. Calm under pressure.", "voice_id": "joanne", "picks": ["joanne","mel"]},
+    {"name": "Pilot", "notes": "Tired but relieved. Speaks into a headset.", "voice_id": "bruce", "picks": ["bruce","alex"]}
+  ]
+}

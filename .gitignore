@@ -1,0 +1,26 @@
+books/
+.env
+.env.*
+*.key
+*.tmp
+**/jobs/
+**/exports/
+**/approved.json
+**/requests.json
+**/report.json
+**/pilot.html
+**/.studio-lock/
+__pycache__/
+
+# Python and test tooling
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local editor, agent and system files
+.DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json
+CLAUDE.local.md
+_site/

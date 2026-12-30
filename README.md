@@ -1,1 +1,60 @@
-# SeedAudio
+# Audiobook Studio
+
+[![CI](https://github.com/dkylepeppers-alt/SeedAudio/actions/workflows/ci.yml/badge.svg)](https://github.com/dkylepeppers-alt/SeedAudio/actions/workflows/ci.yml)
+
+Turn your writing into a full-cast audiobook from your phone.
+
+**[Open the app](https://dkylepeppers-alt.github.io/SeedAudio/)**, then choose **Add to Home screen** in your browser's menu.
+
+## How it works
+
+1. **Text:** paste a chapter or open a text file.
+2. **Cast:** an AI finds the characters and suggests voices. Play the demos and change any you like.
+3. **Script:** the AI marks who says each line and how. Your words stay the same. Tap a line to edit it.
+4. **Listen:** record a short sample, then the whole chapter. You see the price first. Save an MP3 or WAV.
+
+If a recording is interrupted, record again. Finished lines are kept, and submitted ones are picked up without paying twice.
+
+## Your key
+
+One [SpicyAPI](https://spicyapi.ai) key runs everything. The app asks for it the first time it is needed, encrypts it on your phone and sends it only to SpicyAPI. In Settings you can require your fingerprint or screen lock.
+
+## Other models and services
+
+Change these in Settings.
+
+| Job | Services |
+| --- | --- |
+| Writer, for casting and directing | SpicyAPI (Claude, GPT, Gemini and others), OpenRouter, OpenAI, Google Gemini, or any OpenAI-compatible service |
+| Voices | Any SpicyAPI text-to-speech model, OpenAI, or any service with an OpenAI-compatible speech endpoint |
+
+The default voices are Seed TTS 3.0, the only ones with demos and acting cues such as `[whispering]`. A service must allow browser apps to work here.
+
+To cast and direct without a writer key, tap **Use a chat app** and copy the request into ChatGPT, Gemini, Claude or another chat app.
+
+## Your data
+
+Books, recordings and keys stay in your browser. Clearing the site's data deletes them, so save a backup from the book menu. Backups hold your books and scripts, not recordings or keys. Text goes only to the services you choose.
+
+## Command line
+
+The original kit also runs from a terminal with Python 3.10 or later, curl and FFmpeg. Start with [START-HERE.md](START-HERE.md). The app and the command line keep separate projects.
+
+## What's in the repo
+
+```text
+app/                 The phone app
+studio.py            Command-line runner
+START-HERE.md        Command-line walkthrough
+AGENTS.md            Command-line instructions for AI models
+MODEL-HANDOFF.md     Single-file version for text-only models
+Casting.html         Offline casting page and source of the voice demos
+docs/                Plan format and command-line reference
+skills/              Script-writing and tagging skills
+templates/           Blank book files
+examples/Signal/     Sample chapter
+tools/               Audio engine, voice catalog and app builder
+tests/               Offline tests
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to change the project.
