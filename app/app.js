@@ -3,6 +3,7 @@ import * as P from './providers.js';
 import * as S from './store.js';
 import * as A from './audio.js';
 import * as K from './keep.js';
+import * as U from './update.js';
 import * as X from './export.js';
 import * as B from './beds.js';
 import {sayFigures} from './figures.js';
@@ -31,6 +32,18 @@ function say(text, bad = false, act = null) {
   $('undo').textContent = act?.[0] || '';
   $('undo').onclick = () => { say(''); act[1](); };
   if (text && !bad) hideTimer = setTimeout(() => say(''), act ? 12000 : 5000);
+}
+// Work outside the working screen that an update must not cut short, opening the app included, and trips to a file picker or the share sheet.
+let holds = 1, picker = false;
+async function held(fn) { holds++; try { return await fn(); } finally { holds--; } }
+addEventListener('pointerdown', () => { picker = false; }, true);
+addEventListener('click', e => { if (e.target.type === 'file') picker = true; }, true);
+const UPDATE = 'Update', typing = () => document.activeElement?.matches('input,textarea,select');
+const calm = () => !working && !holds && !picker && !K.state.busy && player.paused && voice.paused && route.view !== 'new' && !document.querySelector('dialog') && !typing() && ($('status').hidden || $('undo').textContent === UPDATE);
+async function update() { say('Updating'); if (!await U.apply()) say('The app is busy in another tab. The update waits until that is done.'); }
+// Waits its turn behind other messages and a running job.
+function offer() {
+  if (working || !$('status').hidden) setTimeout(offer, 3000); else say('A new version is ready.', false, [UPDATE, update]);
 }
 // Shows where the running job is. `done` of `total` counts lines, or whatever `unit` says.
 function stage(title, note = '', done = null, total = 0, unit = 'line') {
@@ -269,7 +282,8 @@ const demoSrc = id => new URL(`voices/${demo(id).clip}.mp3`, location.href).href
 const SAMPLE = 'The lamp went out just after midnight. Nobody spoke. Then, somewhere below, a door opened.';
 let samples = new Set();
 const sampleKey = id => `demo ${settings.voice.base} ${settings.voice.model} ${id}`;
-async function hearVoice(id, button, tell = text => say(text, !!text && !/^Making/.test(text))) {
+const hearVoice = (...x) => held(() => hearing(...x));
+async function hearing(id, button, tell = text => say(text, !!text && !/^Making/.test(text))) {
   if (demo(id)) return hear(demoSrc(id), button);
   const v = settings.voice, k = sampleKey(id), b = book, c = chapter;
   let blob = await S.get('kv', k);
@@ -491,19 +505,20 @@ const keeper = {
 };
 const keepLine = () => {
   const k = K.state, where = k.mode === 'folder' ? `“${k.handle.name}”` : 'Downloads';
-  return !k.mode ? 'Books, recordings and finished chapters, without you doing anything' : k.paused ? 'Paused. Your phone wants you to allow it again.' : k.gone ? `The folder ${where} is gone. Choose it again.`
+  return !k.mode ? 'Books, recordings and finished chapters, without you doing anything' : k.paused ? k.asked ? `Paused. Your phone needs your OK to use ${where}.` : 'Carries on with your next tap' : k.gone ? `The folder ${where} is gone. Choose it again.`
     : k.error ? `Could not save: ${k.error}` : k.busy ? `Saving to ${where}` : k.at ? `Everything is in ${where}. Saved ${ago(k.at)}.` : `Saves to ${where} after each recording`;
 };
 // A card only when something needs you: nothing is saved yet, or saving has stopped.
 function keepCard() {
   const k = K.state, paid = books.some(b => !b.sample && (b.spent?.takes || b.spent?.sounds)) || shelf.some(x => x.text) || [...have].some(x => !/^(mix|sound) /.test(x));
-  const card = (title, text, ...buttons) => h('div', {className: 'card keep'}, h('div', {className: 'row'}, icon('folder'), h('div', {className: 'grow'}, h('b', {}, title), h('small', {}, text))), h('div', {className: 'row'}, buttons));
-  if (k.mode && k.paused) return card('Automatic saving is paused', `Allow the app to use “${k.handle.name}” again.`, btn('Turn back on', () => K.resume().catch(e => say(e.message, true)), 'even strong'));
-  if (k.mode && (k.gone || k.error)) return card('Automatic saving stopped', keepLine(), btn(k.gone ? 'Choose a folder' : 'Try again', k.gone ? chooseFolder : () => K.save(), 'even strong'));
+  const card = (title, text, ...buttons) => h('div', {className: 'card keep'}, h('div', {className: 'row'}, icon('folder'), h('div', {className: 'grow'}, h('b', {}, title), h('small', {}, text))), h('div', {className: 'row'}, buttons.filter(Boolean)));
+  if (k.mode && k.paused) return k.asked ? card('Automatic saving is paused', `Allow the app to use “${k.handle.name}” again, or save to Downloads, which needs no folder permission.`, btn('Use Downloads', useDownloads, 'even quiet'), btn('Turn back on', () => K.resume().catch(e => say(e.message, true)), 'even strong')) : null;
+  if (k.mode && (k.gone || k.error)) return card('Automatic saving stopped', keepLine(), !k.gone && k.mode === 'folder' && btn('Change folder', chooseFolder, 'even quiet'), btn(k.gone ? 'Choose a folder' : 'Try again', k.gone ? chooseFolder : () => K.save(), 'even strong'));
   if (k.mode || !paid || Date.now() - k.later < 14 * 864e5) return null;
   return card('Keep your recordings safe', 'They are only in this browser. Clearing its data would delete them.', btn('Not now', async () => { await K.later(); draw(); }, 'even quiet'), btn(K.canFolder() ? 'Choose a folder' : 'Save automatically', K.canFolder() ? chooseFolder : useDownloads, 'even strong'));
 }
-async function chooseFolder() {
+const chooseFolder = () => held(choosing);
+async function choosing() {
   let got;
   try { got = await K.choose(); } catch (e) { if (e.name !== 'AbortError') say('That folder cannot be used. Try another, or make a new one.', true); return; }
   let {handle, old} = got;
@@ -516,14 +531,15 @@ async function chooseFolder() {
   await K.use(handle, old);
   draw();
   if (!K.state.paused && !K.state.error && !K.state.gone) say(`Done. New work is saved to “${handle.name}” from now on.`);
+  else say(keepLine(), true);
 }
 async function useDownloads() { await K.downloads(); draw(); say('From now on, new work goes to Downloads after each recording. If your browser asks, allow it to save several files.'); K.save(); }
 function keepMenu() {
   const k = K.state;
   if (!k.mode) return K.canFolder() ? chooseFolder() : useDownloads();
   if (k.gone) return chooseFolder();
-  if (k.paused) return K.resume();
-  menu('Automatic saving', [['Save now', keepLine(), () => K.save()], K.canFolder() && [k.mode === 'folder' ? 'Change the folder' : 'Use a folder instead', 'Files already saved stay where they are', chooseFolder], ['Turn off', 'Files already saved stay on your phone', async () => { await K.off(); draw(); }]]);
+  if (k.paused) return K.resume().catch(e => say(e.message, true));
+  menu('Automatic saving', [['Save now', keepLine(), async () => { say('Saving'); await K.save(); say(keepLine(), !!(K.state.error || K.state.gone)); }], K.canFolder() && [k.mode === 'folder' ? 'Change the folder' : 'Use a folder instead', 'Files already saved stay where they are', chooseFolder], k.mode === 'folder' && ['Save to Downloads instead', 'Needs no folder permission. Recordings arrive as zip files after each job.', useDownloads], ['Turn off', 'Files already saved stay on your phone', async () => { await K.off(); draw(); }]]);
 }
 async function backup() {
   await work('Making a backup', async job => {
@@ -533,13 +549,14 @@ async function backup() {
     return 'Backup saved to Downloads.';
   });
 }
-const pickFiles = use => { const x = filePick('', '.zip,.json,application/zip,application/json', use, 'button', null, true); x.querySelector('input').click(); };
+const pickFiles = use => { const x = filePick('', '.zip,.json,application/zip,application/json', use, 'button', null, true); picker = true; x.querySelector('input').click(); };
 function restoreMenu() {
   const files = () => pickFiles(async f => restore(() => K.openFiles(f)));
   if (!K.canFolder()) return files();
   menu('Restore a backup', [['From a folder', 'The one you chose for automatic saving', () => restore(K.openFolder)], ['From a backup file', 'If it came in parts, choose all of them', files]]);
 }
-async function restore(open) {
+const restore = open => held(() => restoring(open));
+async function restoring(open) {
   if (locked(true)) return;
   try {
     const from = await open();
@@ -1684,7 +1701,8 @@ const ideaLength = (s, x) => { const list = P.soundLengths(s, x.effect); return 
 // The first words of a description, never cut in the middle of one.
 const shortName = text => { const t = text.trim().replace(/\s+/g, ' '); return (t.length > 40 ? t.slice(0, 41).replace(/\s+\S*$/, '').slice(0, 40) : t).replace(/[\s.,;:]+$/, ''); };
 // The job record stays until the sound is safely stored, so asking for the same one again picks it up and never pays twice.
-async function makeSound({s, key}, {text, name, effect, seconds, follow = .3}, b = book, c = chapter, on = null) {
+const makeSound = (...x) => held(() => soundMaking(...x));
+async function soundMaking({s, key}, {text, name, effect, seconds, follow = .3}, b = book, c = chapter, on = null) {
   if (effect && !s.effects) throw Error(NO_EFFECTS(s));
   const req = P.soundRequest(s, text, effect, seconds, follow === .3 ? 0 : follow), id = 'sound ' + JSON.stringify([s.base, req]), job = await S.get('jobs', id) || {}, save = j => S.put('jobs', id, j);
   let buf, most = (P.soundMost(s, seconds) ?? Infinity) + 1e-6;
@@ -2259,7 +2277,7 @@ const infoOf = async b => ({album: b.title, author: b.author, picture: await pic
 const chapterMp3 = async (b, c, mix) => X.chapterFile(mix.mp3, {...await infoOf(b), title: c.name, track: `${b.chapters.indexOf(c) + 1}/${b.chapters.length}`});
 const exportName = () => fileName(`${book.title} - ${chapter.name}${mixed.sample ? ' sample' : ''}`);
 const shareable = file => navigator.canShare?.({files: [file]});
-const share = file => navigator.share({files: [file], title: file.name.replace(/\.mp3$/, '')}).catch(e => { if (e.name !== 'AbortError') say('Your phone could not share this file. Save it instead.', true); });
+const share = file => (picker = true) && navigator.share({files: [file], title: file.name.replace(/\.mp3$/, '')}).catch(e => { if (e.name !== 'AbortError') say('Your phone could not share this file. Save it instead.', true); });
 async function exportMenu() {
   const name = exportName(), mix = mixed, file = new File([await chapterMp3(book, chapter, mix)], name + '.mp3', {type: 'audio/mpeg'}), rows = mix.sample ? sampleOf() : lines();
   menu('Save or share', [
@@ -2334,11 +2352,29 @@ async function openSettings() {
       spare.length > 0 && h('details', {className: 'fold'}, h('summary', {}, used.length ? `Add another service · ${spare.length}` : 'Add a key'), spare.map(row)),
       h('p', {className: 'soft'}, 'Keys are encrypted on this phone and never included in backups.'),
       Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (!locked(true) && await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); fill(); } }, 'quiet wide bad'),
-      h('h2', {}, 'Your books'), h('div', {className: 'group'}, listRow(icon('folder'), K.state.mode ? 'Automatic saving is on' : K.canFolder() ? 'Save to a folder automatically' : 'Save to Downloads automatically', keepLine(), () => { d.shut(); keepMenu(); }),
+      h('h2', {}, 'Your books'), h('div', {className: 'group'}, listRow(icon('folder'), K.state.mode ? `Automatic saving is ${K.state.paused && K.state.asked ? 'paused' : 'on'}` : K.canFolder() ? 'Save to a folder automatically' : 'Save to Downloads automatically', keepLine(), () => { d.shut(); keepMenu(); }),
         listRow(icon('save'), 'Save a full backup', 'Everything in one file, recordings included', () => { d.shut(); backup(); }), listRow(icon('file'), 'Restore a backup', 'From a folder or a file', () => { d.shut(); restoreMenu(); }),
-        listRow(icon('bin'), 'Storage', 'See what recordings take up, and clear old ones', () => { d.shut(); storageSheet(); })));
+        listRow(icon('bin'), 'Storage', 'See what recordings take up, and clear old ones', () => { d.shut(); storageSheet(); })),
+      U.supported && [h('h2', {}, 'This app'), h('div', {className: 'group'}, updateRow(d))]);
   }
   fill();
+}
+// New versions arrive by themselves. This is for whoever would rather not wait.
+function updateRow(d) {
+  const row = listRow(icon('refresh'), U.state.ready ? 'Update now' : 'Check for updates', U.state.ready ? 'A new version is ready. You stay where you are.' : 'New versions install by themselves', async () => {
+    const note = row.querySelector('small'), tell = text => { note.textContent = text; };
+    if (row.ariaBusy === 'true') return;
+    row.ariaBusy = 'true';
+    try {
+      tell('Checking');
+      if (!U.state.ready && !await U.check()) tell('You have the newest version');
+      else if (working || holds) tell('A new version is ready. It can install once the current job is finished.');
+      else { d.shut(); await update(); }
+    } catch { tell(navigator.onLine ? 'Could not check just now. Try again in a minute.' : 'You are offline. Try again once you are connected.'); }
+    row.ariaBusy = 'false';
+  }, null);
+  row.querySelector('small').setAttribute('role', 'status');
+  return row;
 }
 // Recordings no script uses any more, split by whether they belong to the voice model in use.
 async function storageSheet() {
@@ -2687,13 +2723,16 @@ try {
   history.replaceState(to, '');
   await open(to);
   K.start(keeper, () => { if (['library', 'book'].includes(route.view) && !document.querySelector('dialog') && (K.state.paused || K.state.gone || K.state.error || document.querySelector('.keep'))) draw(); });
-  navigator.serviceWorker?.register('sw.js').catch(() => {});
+  const at = await U.start({calm, flush: K.flush, changed: offer});
+  if (at !== null) { scrollTo(0, at); say('Updated to the newest version.'); }
   // The phone closed the app in the middle of something.
   // Another tab may still be busy with it, so this only counts when nothing is running.
   const idle = await navigator.locks.request('studio-work', {ifAvailable: true}, x => !!x);
   const cut = idle && await S.get('kv', 'unfinished'), b = cut && books.find(x => x.id === cut.book), c = b?.chapters.find(x => x.id === cut.chapter);
   if (cut) await S.del('kv', 'unfinished');
-  if (c && await ask('Pick up where you left off?', 'Continue', `“${c.name}” was interrupted. Everything finished so far is saved.`)) {
+  const again = c && ask('Pick up where you left off?', 'Continue', `“${c.name}” was interrupted. Everything finished so far is saved.`);
+  holds--;
+  if (await again) {
     book = b;
     await openChapter(c, true);
     const rows = id => lines().filter(r => id.includes(r.id));
@@ -2702,4 +2741,8 @@ try {
     await ({cast: autoCast, words: autoWords, sounds: chooseSounds, tags: () => tagPass(rows(cut.ids), cut.fresh), record: () => recordAndMix(cut.sample ? sampleOf() : lines()), line: () => record(rows([cut.id])),
       direct: () => autoDirect(cut.redo), prepare: () => isCast(c) ? autoDirect() : prepare()})[cut.kind]();
   }
-} catch (e) { say('The app could not start: ' + e.message, true); }
+} catch (e) {
+  say('The app could not start: ' + e.message, true);
+  // A version that will not open must still let the next one in.
+  U.start({calm: () => !working, flush: () => {}, changed: () => {}});
+}

@@ -6,8 +6,8 @@ const DIR = 'Audiobook Studio backup';
 export const canFolder = () => typeof window.showDirectoryPicker === 'function';
 // mode: '', 'folder' or 'downloads'. takes: recordings already saved. files: finished chapters already saved, by chapter.
 const FRESH = {mode: '', handle: null, takes: [], files: {}, sounds: {}, books: '', index: 0, at: 0, part: 0, later: 0};
-export const state = {...FRESH, paused: false, gone: false, busy: false, error: ''};
-let source, notice = () => {}, timer = 0, dirty = false, running = null;
+export const state = {...FRESH, paused: false, gone: false, busy: false, error: '', asked: false};
+let source, notice = () => {}, timer = 0, dirty = false, running = null, asking = null;
 
 const remember = () => S.put('kv', 'keep', Object.fromEntries(Object.keys(FRESH).map(k => [k, state[k]])));
 const names = new Map();
@@ -29,9 +29,25 @@ const inspect = async () => {
 };
 
 const dirOf = (root, path) => path.reduce(async (d, name) => (await d).getDirectoryHandle(name, {create: true}), Promise.resolve(root));
-async function write(root, path, blob) {
-  const dir = await dirOf(root, path.slice(0, -1)), w = await (await dir.getFileHandle(path.at(-1), {create: true})).createWritable();
+async function put(root, path, blob) {
+  const dir = await dirOf(root, path.slice(0, -1)), file = await dir.getFileHandle(path.at(-1), {create: true}), w = await file.createWritable();
   try { await w.write(blob); await w.close(); } catch (e) { await w.abort?.().catch(() => {}); throw e; }
+  // Saved means it is really there.
+  if ((await file.getFile()).size !== blob.size) throw Error(`“${path.at(-1)}” did not arrive in the folder.`);
+}
+// A file that never finishes must not hold up everything after it.
+const within = (ms, work, text) => { let t; return Promise.race([work, new Promise((ok, no) => { t = setTimeout(() => no(Error(text)), ms); })]).finally(() => clearTimeout(t)); };
+const write = (root, path, blob) => within(12e4, put(root, path, blob), `Your phone did not finish writing “${path.at(-1)}”.`);
+// What the folder really holds, looked at once per visit. Anything missing is saved again.
+let looked = false;
+async function look(root) {
+  const there = await listing(root), has = async path => { try { let d = root; for (const p of path.slice(0, -1)) d = await d.getDirectoryHandle(p); await d.getFileHandle(path.at(-1)); return true; } catch (e) { if (e.name !== 'NotFoundError') throw e; return false; } };
+  state.takes = state.takes.filter(n => there.has(n));
+  if (!await has([DIR, 'books.json'])) state.books = '';
+  if (!await has([DIR, 'recordings.json'])) state.index = -1;
+  for (const [id, f] of Object.entries(state.files)) if (!await has(f.path)) delete state.files[id];
+  for (const [file, as] of Object.entries(state.sounds)) if (!await has(['Your sounds', as])) delete state.sounds[file];
+  looked = true;
 }
 async function erase(root, path) {
   try {
@@ -69,6 +85,7 @@ async function toFolder() {
   const data = source.books();
   // An empty app never overwrites or clears a backup.
   if (!data.count) return;
+  if (!looked) await look(root);
   if (data.text !== state.books) { await write(root, [DIR, 'books.json'], new Blob([data.text], {type: 'application/json'})); state.books = data.text; }
   let fresh = 0;
   for (const key of keys) {
@@ -134,7 +151,9 @@ export function save() {
       await navigator.locks.request('studio-keep', async () => { do { dirty = false; await (state.mode === 'folder' ? toFolder() : toDownloads()); } while (dirty && state.mode === 'folder'); });
       state.error = ''; state.gone = false;
     } catch (e) {
-      if (e.name === 'NotAllowedError' || e.name === 'SecurityError') state.paused = true;
+      const refused = e.name === 'NotAllowedError' || e.name === 'SecurityError';
+      if (refused && !await allowed()) { state.paused = true; state.asked = false; }
+      else if (refused) state.error = 'Your phone does not let the app write there. Another folder may work.';
       else if (e.name === 'NotFoundError') state.gone = true;
       else state.error = e.name === 'QuotaExceededError' ? 'Your phone is out of space.' : e.message;
     }
@@ -145,21 +164,36 @@ export function save() {
 export const finished = () => state.mode === 'downloads' && save();
 const soon = () => { if (state.mode === 'folder' && !timer) timer = setTimeout(save, 4000); };
 S.changes.addEventListener('change', soon);
-document.addEventListener('visibilitychange', () => { if (document.hidden && timer) save(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); else if (timer) save(); });
+// Finishes whatever is still on its way to the folder.
+export const flush = () => within(1e4, Promise.resolve(timer ? save() : running), '').catch(() => {});
+
+// A phone may take the folder back when the app was closed or away for long, and only a tap may ask for it again.
+const allowed = async () => await state.handle.queryPermission?.({mode: 'readwrite'}) === 'granted';
+async function check() {
+  if (state.mode !== 'folder' || state.paused || await allowed()) return;
+  Object.assign(state, {paused: true, asked: false});
+}
+// So the first tap does, wherever it lands. If the answer is no, the app says so and leaves it at that.
+document.addEventListener('click', e => {
+  if (state.mode === 'folder' && state.paused && !state.asked && !e.target.closest('input,label,.keep')) resume().catch(() => {});
+}, true);
 
 export async function start(from, changed) {
   source = from; notice = changed;
   Object.assign(state, await S.get('kv', 'keep'));
   if (state.mode !== 'folder') return;
-  state.paused = await state.handle.queryPermission?.({mode: 'readwrite'}) !== 'granted';
+  await check();
   if (!state.paused) soon();
   notice();
 }
-// Android may ask again after the app was closed. This has to come from a tap.
-export async function resume() {
-  if (await state.handle.requestPermission({mode: 'readwrite'}) !== 'granted') return;
-  state.paused = false;
-  await save();
+// This has to come from a tap.
+export function resume() {
+  return asking ??= (async () => {
+    try { state.paused = await state.handle.requestPermission({mode: 'readwrite'}) !== 'granted'; }
+    finally { state.asked = true; asking = null; notice(); }
+    await save();
+  })();
 }
 export async function later() { state.later = Date.now(); await remember(); }
 export async function off() { await running; Object.assign(state, structuredClone(FRESH), {paused: false, gone: false, error: ''}); await remember(); notice(); }
