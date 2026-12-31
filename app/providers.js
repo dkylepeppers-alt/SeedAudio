@@ -68,11 +68,13 @@ export function tagWriter(v) {
 }
 export const readsIpa = v => !!dialect(v)?.ipa;
 // Whether the model gets the direction beside the words. Without it, only the words and tags carry the performance.
-export const directed = v => v.fields ? !!v.fields.instructions : v.type === 'openrouter' ? !!v.directs : !(v.type === 'nano' && dialect(v)?.open);
+// NanoGPT names it in a model's settings or description, which is read when the model is chosen and once a day after that.
+const FOLLOWS = /seed-(speech|tts)|gemini.*tts|gpt-4o.*tts|qwen3-tts-(fast|value)|qwen-audio-3\.1-tts-plus/i;
+export const directed = v => v.fields ? !!v.fields.instructions : v.type === 'openrouter' ? !!v.directs : v.type !== 'nano' || (v.directs ?? FOLLOWS.test(v.model));
 // The tags out of `tags` that this model performs.
 export function performed(v, tags) {
   const write = tagWriter(v), d = dialect(v), can = new Set(write ? [...tags].filter(write) : []);
-  if (!d?.open) return can;
+  if (!d?.open) return Object.assign(can, {told: directed(v)});
   return Object.assign(can, {open: true, effects: !!d.effects, told: directed(v), listed: new Set(can), has: hearable});
 }
 // A tag in free words: short, and something you can hear.
@@ -252,7 +254,7 @@ export async function describe(v, key) {
     const m = (await nanoVoices(v, key)).find(x => x.id === v.model), p = m?.supported_parameters;
     if (!m) throw Error('NanoGPT has no voice model with that name.');
     const formats = [p.response_format?.values, p.output_formats].flat();
-    return {voices: p.voices, names: null, fields: null, rate: perThousand(m.pricing), flat: m.pricing?.per_generation || null, wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
+    return {voices: p.voices, names: null, fields: null, rate: perThousand(m.pricing), flat: m.pricing?.per_generation || null, directs: 'instructions' in p || /\binstructions?\b|via prompt/i.test(m.description || '') || FOLLOWS.test(v.model), wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
   }
   const x = await (await request(`${v.base}/models/${v.model}`, {key})).json(), p = x.data.inputSchema.properties;
   return {voices: p.voice_id?.enum || [], names: p.voice_id?.['x-ui']?.enum_labels || null, rate: null, flat: null, fields: {voice_id: !!p.voice_id, instructions: !!p.instructions, wav: !!p.output_format?.enum?.includes('wav')}};

@@ -931,6 +931,7 @@ async function swapScript(b, c) {
   // Someone removed since then leaves their lines open.
   for (const r of rows) if (r.role && !b.roles.some(x => x.name === r.role)) r.role = null;
   c.redone = now;
+  [c.voiceModel, c.redoneFor] = [c.redoneFor, c.voiceModel];
   delete c.retagged;
   await S.put('books', b.id, b); draw();
   say('The other version of the script is back.', false, ['Undo', () => swapScript(b, c)]);
@@ -968,7 +969,7 @@ const autoWords = async () => {
 };
 async function directNow(job, redo = '') {
   const c = job.chapter, notes = [];
-  if (redo && !job.saved?.redone) { c.redone = scriptNow(c); if (job.saved) job.saved.redone = true; await S.put('books', job.book.id, job.book); await keepPlace(job); }
+  if (redo && !job.saved?.redone) { c.redone = scriptNow(c); c.redoneFor = c.voiceModel; if (job.saved) job.saved.redone = true; await S.put('books', job.book.id, job.book); await keepPlace(job); }
   if (!redo && !c.words) {
     // A problem here should not hold up the rest of the script.
     try {
@@ -982,6 +983,7 @@ async function directNow(job, redo = '') {
   if (redo !== 'performance') notes.push(...await findSpeakers(job, redo === 'both'));
   if (!job.stopped) notes.push(...await perform(job, !!redo));
   const left = C.speeches(c.rows).filter(r => !r.role || !r.instructions).length;
+  if (!left && !job.stopped && (redo || !c.voiceModel)) writtenFor(c);
   if (settings.retag && tagSet().size && !left && !job.stopped) {
     const more = await retag(job, C.speeches(c.rows).filter(r => !recordedIn(job.book, r)), false);
     notes.push(...more.notes);
@@ -1043,14 +1045,26 @@ const prepare = async () => !settings.writer.model ? void (await ready('writer')
   return job.stopped ? 'Stopped. Finished parts are saved.' : {text: found.text, notes: [...found.notes, ...notes]};
 }, {steps: ['Finding your characters', ...STEPS, secondPass()], resume: {kind: 'prepare'}});
 const autoCast = () => work('Finding your characters', async job => { const x = await castNow(job); return {...x, notes: [...figureNote(job.chapter), ...x.notes]}; }, {resume: {kind: 'cast'}});
-const autoDirect = redo => {
+const autoDirect = async redo => {
+  // Without a voice model there is no knowing what it can perform.
+  if (!await ready('voice')) return;
   const uncast = !isCast(chapter);
   return work(uncast ? 'Finding your characters' : redo === 'performance' ? STEPS[2] : redo || chapter.words ? STEPS[1] : STEPS[0], async job => {
     const cast = uncast ? (await castNow(job)).notes : [], notes = await directNow(job, redo);
     return job.stopped ? 'Stopped. Finished parts are saved.' : {text: 'Script ready.', notes: [...cast, ...notes], act: redo && ['Undo', () => swapScript(job.book, job.chapter)]};
   }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], STEPS[2], secondPass()], resume: {kind: 'direct', redo: redo || ''}});
 };
-const tagSet = () => P.performed(settings.voice, tags);
+// What the chosen voice model can do with a script. Every request that directs or tags lines goes by this.
+const tagSet = () => Object.assign(P.performed(settings.voice, tags), {name: settings.voice.model && modelName(settings.voice.model), voice: id => { const x = voiceInfo(id); return [x.name, x.sex, x.accent].filter(Boolean).join(', '); }});
+const abilities = () => { const t = tagSet(); return JSON.stringify([!!t.told, !!t.open, !!t.effects, [...t].sort()]); };
+// A script is written for one voice model. This is set once a chapter is directed, and compared when another model is chosen.
+const writtenFor = c => { c.voiceModel = {name: tagSet().name, can: abilities()}; };
+const otherVoice = c => c.voiceModel && settings.voice.model && c.voiceModel.can !== abilities();
+function fitScript() {
+  if (locked(true)) return;
+  const now = tagSet();
+  brief('direct', `Direct for ${now.name}`, `This script was directed for ${chapter.voiceModel.name}. ${now.name} ${now.told ? now.size ? 'follows directions and performs tags' : 'follows directions but performs no tags' : now.size ? 'hears only words and tags' : 'hears only the words'}, so directing it again will suit it better. Who says what stays.` + redoNote(), () => autoDirect('performance'), 'performance');
+}
 
 // The same first step for whoever prepares a chapter without a writer model.
 function figuresByHand() {
@@ -1342,7 +1356,7 @@ function scriptView() {
   let last;
   return {action: done ? recordAction() : [ready ? 'Continue directing' : 'Direct with AI', () => brief('direct', ready ? 'Continue directing' : 'Direct the script', ready ? `AI works on the ${count(all.length - ready, 'line')} still to do.` : 'AI works out who says each line and how.', () => autoDirect()), 'spark'], body: [
     h('div', {className: 'head'}, h('div', {className: 'between'}, h('h1', {}, 'The script'), btn('Tools', tools, 'chip', 'gear')), h('p', {className: 'soft'}, done ? 'Tap any line to change who says it and how.' : `${ready} of ${count(all.length, 'line')} ready.`),
-      h('div', {className: 'tools'}, checkChip(), some && btn(showing, choose, 'chip drop' + (by ? ' lit' : '')))),
+      h('div', {className: 'tools'}, checkChip(), done && otherVoice(chapter) && btn(`Directed for ${chapter.voiceModel.name}`, fitScript, 'chip note', 'spark'), some && btn(showing, choose, 'chip drop' + (by ? ' lit' : '')))),
     h('div', {className: 'page'}, shown.map((r, i) => {
       if (r.break && (!i || shown[i - 1].break)) return null;
       if (r.break) { last = null; return h('p', {className: 'break'}, '•••'); }
@@ -1477,7 +1491,7 @@ async function openLine(r) {
       C.applyTags([draft], got, tagSet(), false);
       if (C.tagCount(draft) <= had) throw Error('This line is fine without more tags.');
       return draft.text;
-    }}) : field('Words', words), tagSet().open && h('p', {className: 'soft'}, tagSet().effects ? 'Put a direction or a sound in brackets where it belongs, like [barely a whisper] or [door slams]. The voice makes both.' : 'Put a direction in brackets where it belongs, in your own words, like [barely a whisper].'), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), magic('How to say it', how, 'Improve this direction', note => C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), note)),
+    }}) : field('Words', words), tagSet().open && h('p', {className: 'soft'}, tagSet().effects ? 'Put a direction or a sound in brackets where it belongs, like [barely a whisper] or [door slams]. The voice makes both.' : 'Put a direction in brackets where it belongs, in your own words, like [barely a whisper].'), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), magic('How to say it', how, 'Improve this direction', note => C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), note, tagSet())),
     undirectable(settings.voice) && h('p', {className: 'soft'}, `${modelName(settings.voice.model)} hears only the words${tagSet().size ? ' and tags. The wand on the words turns this direction into tags.' : ', not this direction.'}`),
     listRow(icon('note'), 'Sound after this line', soundName(r.fx), () => { d.shut(); effectSheet(r); }, 'next', 'card'),
     h('details', {}, h('summary', {}, 'Pause and volume'), gapField, dbField),
@@ -2472,9 +2486,9 @@ async function freshVoice() {
   const v = settings.voice, key = !S.vault.locked && keyFor(v.base);
   if (!key || !['spicy', 'nano', 'openrouter'].includes(v.type) || Date.now() - (v.seen || 0) < 864e5) return;
   try {
-    const {voices, names, rate, flat, free} = await P.describe(v, key);
+    const {voices, names, rate, flat, free, directs} = await P.describe(v, key);
     if (settings.voice !== v) return;
-    Object.assign(v, {voices, names, rate, flat, ...(free != null && {free}), seen: Date.now()});
+    Object.assign(v, {voices, names, rate, flat, ...(free != null && {free}), ...(directs != null && {directs}), seen: Date.now()});
     await S.put('kv', 'settings', settings);
   } catch { /* The saved details still work. */ }
 }

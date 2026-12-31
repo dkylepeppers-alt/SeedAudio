@@ -99,7 +99,14 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   same(C.spokenText(er, {}, P.tagWriter({model: C.SEED})), 'Wait. Who is there?[sighs]');
   same(C.spokenText(er, {}, P.tagWriter(nano('gemini-3.1-flash-tts-preview'))), 'Wait. Who is there? [sighs]');
   const ask = (t, rows = [er]) => C.directPrompt({roles: []}, rows, rows, t), told = P.performed({type: 'spicy', model: 'elevenlabs/v4/text-to-speech', fields: {instructions: true}}, tags);
-  same([ask(free).includes('door slams'), ask(free).includes('hears only the words'), ask(told).includes('hears only the words'), ask(fish).includes('door slams'), ask(tags).includes('Allowed tags: whispering')].join(), 'true,true,false,false,true');
+  same([ask(free).includes('door slams'), ask(free).includes('It hears only the words and the tags'), ask(told).includes('It hears only the words'), ask(fish).includes('door slams'), ask(tags).includes('Allowed tags: whispering')].join(), 'true,true,false,false,true');
+  // The writer knows which voice model will read the script, and writes only what that model can use.
+  const able = v => { const t = P.performed(v, tags); t.name = 'Test Voice'; t.voice = () => 'Joanne, Female, American'; return t; }, brief = v => C.voiceBrief(able(v));
+  for (const [v, want] of [[{type: 'spicy', model: C.SEED}, 'Never ask for the same thing in both'], [nano('gpt-4o-mini-tts'), 'performs no tags'], [nano('Minimax-Speech-2.8-HD'), 'as well as the allowed tags can'],
+    [nano('elevenlabs/eleven-v4'), 'then say it in tags'], [nano('Kokoro-82m'), 'It hears only the words. It gets no instructions']]) if (!brief(v).includes(want) || !brief(v).includes('is Test Voice.')) throw Error(v.model + ': ' + brief(v));
+  const cast = {roles: [{name: 'Ann', notes: 'Dry.', voice_id: 'j'}]}, deaf = able(nano('Minimax-Speech-2.8-HD'));
+  same([C.directPrompt(cast, [er], [er], deaf), C.tagPrompt(cast, [er], [er], deaf, true)].map(p => p.includes('read by Joanne, Female, American') && p.includes('Test Voice')).join(), 'true,true');
+  same([C.polishPrompt(cast, [er], er, 'Ann', 'Wait.', '', deaf), C.polishPrompt(cast, [er], er, 'Ann', 'Wait.', '', able({type: 'spicy', model: C.SEED}))].map(p => p.includes('under 160')).join(), 'true,false');
   // Eleven v4 reads exact sounds. Every other voice keeps the respelling, and a line's own reading wins.
   const ib = {roles: [], pronunciation: {Mara: 'mah-ra'}}, ir = C.speeches(C.split('Siobhan’s lead met Mara and Ross’s van.')), v4 = P.tagWriter(nano('elevenlabs/eleven-v4'));
   if (!C.wordPrompt(ib, ir, true).includes('- Mara: mah-ra') || C.wordPrompt(ib, ir).includes('ipa')) throw Error('The word request is wrong');

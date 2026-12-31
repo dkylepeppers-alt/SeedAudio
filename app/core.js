@@ -110,7 +110,7 @@ const openTags = tags => `This voice takes plain-language tags. Write your own, 
   - a human sound or a pause: laughs softly, shaky breath, gulps, long pause
 ${tags.effects ? `  - a sound of the scene: door slams, gunshot, gentle footsteps, leaves rustling. It is made together with the voice, so put it exactly where it is heard. Use one only when the text says or clearly implies it happens at that moment, at most one in a line, and never in a line that has "sound_after". A sound someone merely talks about gets no tag. No music and no background that goes on under the words.
 ` : ''}  Describe the voice plainly so a manner is not taken for a noise. Never tag what can only be seen, such as a grin.${tags.told ? '' : `
-  This voice hears only the words and the tags, never the instructions. So when a line should not sound neutral, open it with a tag that carries the heart of its direction. An accent has to be a tag too, at the start of every line of that character.`}
+  When a line should not sound neutral, open it with a tag that carries the heart of the delivery. If a character has an accent their voice lacks, put it in a tag at the start of every line of theirs.`}
   Tags known to work: ${[...tags].map(t => t.slice(1, -1)).join(', ')}`;
 
 // A deleted line stays in the script, marked `cut`, so it can be brought back where it was.
@@ -287,18 +287,30 @@ export function applySpeakers(book, batch, got) {
   return {notes, missing};
 }
 
+// Who will read the script. A direction is only worth writing where this voice model can use it.
+export function voiceBrief(tags) {
+  if (tags.told == null) return '';
+  const name = tags.name ? ` is ${tags.name}` : '';
+  return `\nThe voice model${name}. ${tags.told
+    ? tags.size ? 'It follows the written instructions and also performs tags. Put how the line sounds as a whole in the instructions. Use a tag only for what happens at one spot: a sound, or a turn within the line. Never ask for the same thing in both.'
+      : 'It follows the written instructions and performs no tags. Everything that should be heard has to be in the instructions, including where in the line the delivery turns and any breath, sigh or laugh.'
+    : tags.size ? `It hears only the words and the tags. It never gets the instructions, which stay in the script as a note, so keep those to one short sentence. Decide how the line should sound, then say it ${tags.open ? 'in tags' : 'as well as the allowed tags can. Leave out what they cannot do'}.`
+      : 'It hears only the words. It gets no instructions and no tags, so keep the instructions to one short sentence, as a note. What you can shape is the silence after each line, so choose that with care.'}\n`;
+}
+const castList = (book, cast, tags) => book.roles.filter(r => cast.has(r.name)).map(r => { const v = r.voice_id && tags.voice?.(r.voice_id); return `- ${r.name}: ${r.notes}${v ? ` (read by ${v}, so do not ask for what this voice already has)` : ''}`; }).join('\n');
+
 // Step 2: how each line is performed. The model never writes the words back, it only points at them.
 export function directPrompt(book, rows, batch, tags) {
   const [before, after] = around(rows, batch, 6, 2), cast = new Set(batch.map(r => r.role));
   return `You are directing a full-cast audiobook. The speakers are settled. For every line inside <lines>, say how to perform it.
-
+${voiceBrief(tags)}
 Characters:
-${book.roles.filter(r => cast.has(r.name)).map(r => `- ${r.name}: ${r.notes}`).join('\n')}
+${castList(book, cast, tags)}
 
 For each line give:
-- instructions: one or two plain sentences under 400 characters. Describe audible delivery, what the speaker wants and any accent. Each line is recorded separately, so repeat the character's basic voice every time.
+- instructions: ${tags.told === false ? 'one short plain sentence on how the line should sound.' : "one or two plain sentences under 400 characters. Describe audible delivery, what the speaker wants and any accent. Each line is recorded separately, so repeat the character's basic voice every time."}
 - gap_ms: silence after the line. 55-100 before a quick attribution, 120-220 between replies, 220-450 at a new paragraph, 850-1400 at a scene change.
-${tags.size ? `- tags: ${tags.open && !tags.told ? 'the performance itself. Plain narration needs none, so use [].' : 'only when a sound or a sudden change helps. Most lines need none, so use [].'} "tag" is ${tags.open ? 'in your own words, as explained below' : 'one of the allowed tags'}. "before" copies the two to four words from the line that come right after the tag, or is "END" for a sound after the last word.
+${tags.size ? `- tags: ${tags.told === false ? 'the performance itself, as this is all the voice gets besides the words. Plain narration needs none, so use [].' : 'only when a sound or a sudden change helps. Most lines need none, so use [].'} "tag" is ${tags.open ? 'in your own words, as explained below' : 'one of the allowed tags'}. "before" copies the two to four words from the line that come right after the tag, or is "END" for a sound after the last word.
 ${tags.open ? openTags(tags) : `Allowed tags: ${[...tags].map(t => t.slice(1, -1)).join(', ')}`}
 ` : ''}
 Reply with one JSON object per line and nothing else. Include every id:
@@ -362,14 +374,14 @@ export function applyDirection(batch, got, tags) {
 }
 
 // The wand on one line: turns a rough note, or nothing, into a full direction.
-export function polishPrompt(book, rows, row, speaker, words, note) {
+export function polishPrompt(book, rows, row, speaker, words, note, tags = {}) {
   const [before, after] = around(rows, [row], 8, 4), role = book.roles.find(r => r.name === speaker);
   return `You are directing one line of a full-cast audiobook. Write the best delivery instruction for it.
-
+${tags.told === false ? `\nThe voice model${tags.name ? `, ${tags.name},` : ''} hears only the words${tags.size ? ' and the tags in them. This instruction is what the tags are chosen from afterwards, so name the few things that matter most, each in words that would make a good tag' : '. This instruction stays in the script as a note'}. Write one short sentence.\n` : tags.told && !tags.size ? '\nThe voice model performs no tags, so the instruction has to say where in the line anything changes, and any breath, sigh or laugh.\n' : ''}
 Speaker: ${speaker || 'unknown'}${role?.notes ? ` (${role.notes})` : ''}
 ${note ? `The user's note for this line: ${JSON.stringify(note)}\nKeep everything the note asks for, even where it departs from the obvious reading. Make it clearer, more specific and easier to act on.` : 'There is no note yet. Work out the delivery from the scene.'}
 
-Write one to three plain sentences under 400 characters. Say how it should sound: voice, pace, volume, emotion, where it changes, and what the speaker wants from the listener. The line is recorded on its own, so include the speaker's basic voice and accent. Do not quote the line or use square brackets.
+Write ${tags.told === false ? 'one plain sentence under 160 characters' : 'one to three plain sentences under 400 characters'}. Say how it should sound: voice, pace, volume, emotion, where it changes, and what the speaker wants from the listener. The line is recorded on its own, so include the speaker's basic voice and accent. Do not quote the line or use square brackets.
 
 Reply with only this JSON:
 {"id":"${row.id}","instructions":"..."}
@@ -505,9 +517,9 @@ export const tagCount = r => r.text != null ? tagSpots(r.text).length : 0;
 export function tagPrompt(book, rows, batch, tags, fresh) {
   const [before, after] = around(rows, batch, 6, 3), cast = new Set(batch.map(r => r.role));
   return `You are the tagging editor of a full-cast audiobook. The words, speakers and directions are final. ${fresh ? 'Choose the audio tags for every line inside <lines> from scratch.' : 'The lines inside <lines> had a first round of tags. Find the moments it missed and add tags there. The tags already in a line stay, so do not repeat them.'}
-
+${voiceBrief(tags)}
 Characters:
-${book.roles.filter(r => cast.has(r.name)).map(r => `- ${r.name}: ${r.notes}`).join('\n')}
+${castList(book, cast, tags)}
 
 Listen to the scene in your head, line by line:
 - Where would the actor audibly breathe, laugh, sigh, gasp, falter or swallow? Those sounds happen once, at the exact spot.
