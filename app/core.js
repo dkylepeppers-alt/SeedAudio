@@ -26,16 +26,25 @@ function pieces(s) {
 const SPEECH = /("[^"]+"|“[^”]+”|«[^»]+»|(?<![^\s—(])[‘'](?=\S).*?[.,!?…—][’'](?=$|[\s—);]))/;
 export const isSpeech = r => /^["“‘'«]/.test(r.source);
 
+// A line of nothing but ornaments, such as * * * or -----, divides scenes. It is a pause, never read aloud.
+// Quote marks, ? and !, money and other signs that can be said do not count.
+export const isDivider = s => {
+  s = s.replace(/[\s\\\u200b-\u200d\u2060\ufeff]/g, '');
+  return /^[^\p{L}\p{N}\p{Sc}\p{Pi}\p{Pf}"'?!¿¡&%@]+$/u.test(s) || /^[-–—~=*_]*(?:o0o|oOo|0o0|OoO)[-–—~=*_]*$/.test(s);
+};
+// Pasted text can run a divider into the paragraph: “He left. * * * Morning came.”
+const INLINE = /(?<=^|[.!?…:]["”’')]*\s)((?:\*\s+){2,}\*|[*#~•⁂]{3,}|[-–—_=]{5,}|(?:[-–—~#•]\s+){2,}[-–—~#•])(?=\s|$)/u;
+
 // Every word of the manuscript lands in exactly one row, in order.
 export function split(source) {
   const rows = [];
   let n = 0;
   for (const para of source.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const before = rows.length;
-    for (const [i, part] of para.split(SPEECH).entries()) {
+    for (const chunk of isDivider(para) ? [para] : para.split(INLINE)) for (const [i, part] of isDivider(chunk) ? [[0, chunk]] : chunk.split(SPEECH).entries()) {
       const s = part.trim();
       if (!s) continue;
-      if (/^\*{1,3}$/.test(s)) { rows.push({break: s, gap_ms: 1100}); continue; }
+      if (s === chunk.trim() && isDivider(s) || /^\*{1,3}$/.test(s)) { rows.push({break: s, gap_ms: 1100}); continue; }
       const speech = i % 2 === 1 || /^["“«]/.test(s);
       for (const p of pieces(s)) {
         rows.push({id: 't' + String(++n).padStart(4, '0'), role: speech ? null : 'Narrator',
@@ -50,11 +59,14 @@ export function split(source) {
 // Prepares a chapter for casting when every line so far belongs to the Narrator. Finished narration is kept.
 export function reopen(chapter) {
   if (speeches(chapter.rows).some(r => r.role && r.role !== 'Narrator')) return;
-  const old = new Map(speeches(chapter.rows).map(r => [r.source, r])), said = new Map(speeches(chapter.rows).filter(r => r.say).map(r => [r.id + r.source, {say: r.say, why: r.why, ...r.ipa && {ipa: r.ipa}}])), cut = new Set(chapter.rows.filter(r => r.cut).map(r => r.id + r.source));
-  chapter.rows = split(chapter.source).map(r => {
-    if (cut.has(r.id + r.source)) return {...r, cut: true};
-    const was = !r.break && r.role && old.get(r.source);
-    return was ? {...was, id: r.id} : {...r, ...said.get(r.id + r.source)};
+  // Lines are told apart by their words and by which one of the same words it is, as their numbers can move.
+  const nth = rows => { const seen = new Map(); return new Map(rows.filter(r => !r.break).map(r => { const n = seen.get(r.source) || 0; seen.set(r.source, n + 1); return [r, n + ' ' + r.source]; })); };
+  const keys = nth(chapter.rows), all = chapter.rows.filter(r => !r.break), rows = split(chapter.source), now = nth(rows);
+  const old = new Map(speeches(chapter.rows).map(r => [keys.get(r), r])), said = new Map(all.filter(r => !r.cut && r.say).map(r => [keys.get(r), {say: r.say, why: r.why, ...r.ipa && {ipa: r.ipa}}])), cut = new Set(all.filter(r => r.cut).map(r => keys.get(r)));
+  chapter.rows = rows.map(r => {
+    if (cut.has(now.get(r))) return {...r, cut: true};
+    const was = !r.break && r.role && old.get(now.get(r));
+    return was ? {...was, id: r.id} : {...r, ...said.get(now.get(r))};
   });
 }
 

@@ -1,10 +1,11 @@
 // Turns an EPUB, Word or text file into chapters. The words are never changed, only divided.
 import {unzip} from './zip.js';
+import {isDivider} from './core.js';
 
 const count = s => (s.match(/[\p{L}\p{N}]+/gu) || []).length;
 const tidy = s => s.replace(/[\u00ad\u200b\ufeff]/g, '').replace(/\s+/g, ' ').trim();
 // A line of nothing but ornaments is a scene break.
-const line = s => /^[*⁂•·~#–—\s]{1,12}$/.test(s) ? '*' : s;
+const line = s => isDivider(s) ? '*' : s;
 const join = list => list.join('\n\n');
 // Parts of a book that are not usually read aloud. They are offered, but not ticked.
 const EXTRA = /^(cover|title( page)?|half ?title|copyright.*|colophon|(table of )?contents|toc|index|also by.*|(other )?books by.*|about the (author|publisher).*|acknowledge?ments?|dedication|newsletter.*|(foot|end)?notes|bibliography|landmarks|imprint|praise for.*|advertisement|list of (illustrations|figures|tables)|opening pages)\b[\s.:]*$/i;

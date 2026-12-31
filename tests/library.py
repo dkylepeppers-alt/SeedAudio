@@ -558,6 +558,26 @@ def main():
         tab("listen")
         pg.locator(".wave").wait_for()
         assert len(fake.tasks) == calls, "Nothing here may buy anything"
+        # A divider that an earlier version took for a line becomes a pause when the script is directed again.
+        pg.evaluate("async () => { " + DB + """ const [[id, b]] = await all('books'), rows = b.chapters[1].rows;
+            rows.splice(-1, 0, {id: 't0999', role: 'Narrator', source: '- - -', instructions: 'Softly.', gap_ms: 170, gain_db: 0, version: 1});
+            const t = d.transaction('books', 'readwrite'); t.objectStore('books').put(b, id); await new Promise(r => { t.oncomplete = r; }); }""")
+        pg.reload()
+        tab("script")
+        pg.locator(".line", has_text="- - -").wait_for()
+        tap("More")
+        row("^Direct the script again")
+        row("^Only the performance")
+        tap("Start")
+        message("Script ready.")
+        pg.locator(".break").wait_for()
+        snap("divider")
+        assert chapter()["rows"][-2] == {"break": "- - -", "gap_ms": 1100} and pg.locator(".line", has_text="- - -").count() == 0
+        undo()
+        until(lambda: said() == script)
+        tab("listen")
+        pg.locator(".wave").wait_for()
+        assert len(fake.tasks) == calls, "Nothing here may buy anything"
         # Text you have not added yet is kept per book.
         tap("Back")
         row("^Add a chapter")

@@ -13,7 +13,8 @@ SHOTS = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 KEY = "test-key-123456"
 NANO_KEY = "nano-key-654321"
 ROUTER_KEY = "router-key-24680"
-TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8")
+TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8").replace("\n*\n", "\n* * *\n")
+assert "* * *" in TEXT
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
 CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), import('./figures.js')]).then(([C, P, F]) => {
@@ -107,6 +108,15 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   const cast = {roles: [{name: 'Ann', notes: 'Dry.', voice_id: 'j'}]}, deaf = able(nano('Minimax-Speech-2.8-HD'));
   same([C.directPrompt(cast, [er], [er], deaf), C.tagPrompt(cast, [er], [er], deaf, true)].map(p => p.includes('read by Joanne, Female, American') && p.includes('Test Voice')).join(), 'true,true');
   same([C.polishPrompt(cast, [er], er, 'Ann', 'Wait.', '', deaf), C.polishPrompt(cast, [er], er, 'Ann', 'Wait.', '', able({type: 'spicy', model: C.SEED}))].map(p => p.includes('under 160')).join(), 'true,false');
+  // Dividers are pauses, never lines. What can be said stays a line, and every other word stays put.
+  const cuts = t => C.split(t).map(r => r.break ? '|' : r.source).join(' ');
+  for (const m of ['*', '* * *', '***', '-----', '- - -', '———', '~~~', '#', '###', '• • •', '⁂', '_____', '=====', '. . .', '-*-', '\\* \\* \\*', '✦ ✦ ✦', '* * *\u200b', '--oOo--']) same(cuts('Before it.\n\n' + m + '\n\nAfter it.'), 'Before it. | After it.');
+  for (const m of ['?', '!', '“…”', '&', '$', '7', 'xxx', '“—”', '— he ran.']) same(cuts('A.\n' + m + '\nB.').includes('|'), false);
+  same(cuts('He left. * * * Morning came. ----- “Up!” said Ann.'), 'He left. | Morning came. | “Up!” said Ann.');
+  same(cuts('Mr. — — left ----- that night, f*** it, “Wait” — “No.”').includes('|'), false);
+  const moved = {source: 'One.\n* * *\nTwo.\nOne.\nTwo.', rows: ['One.', '* * *', 'Two.', 'One.', 'Two.'].map((source, i) => ({id: 't000' + (i + 1), role: null, source, ...i === 3 && {say: {One: 'wun'}}, ...i === 4 && {cut: true}}))};
+  C.reopen(moved);
+  same(moved.rows.map(r => r.break ? '|' : r.id + (r.say ? 'say' : '') + (r.cut ? 'cut' : '')).join(' '), 't0001 | t0002 t0003say t0004cut');
   // Eleven v4 reads exact sounds. Every other voice keeps the respelling, and a line's own reading wins.
   const ib = {roles: [], pronunciation: {Mara: 'mah-ra'}}, ir = C.speeches(C.split('Siobhan’s lead met Mara and Ross’s van.')), v4 = P.tagWriter(nano('elevenlabs/eleven-v4'));
   if (!C.wordPrompt(ib, ir, true).includes('- Mara: mah-ra') || C.wordPrompt(ib, ir).includes('ipa')) throw Error('The word request is wrong');
