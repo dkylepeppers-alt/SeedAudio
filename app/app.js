@@ -359,7 +359,9 @@ function chapterState(c) {
   if (!isCast(c)) return ['Not prepared yet', ''];
   if (all && n === all || performed(c)) return [spot?.done ? 'Finished' : spot?.t > 5 ? left(spot.of - spot.t) : 'Ready to listen', 'full'];
   if (n) return [`${n} of ${count(all, 'line')} recorded`, 'half'];
-  return ['Ready to record', 'half'];
+  // A cast alone is not enough to record: every line needs a speaker and a direction first.
+  const ready = C.speeches(c.rows).filter(r => r.role && r.instructions).length;
+  return [ready === all ? 'Ready to record' : ready ? `${ready} of ${count(all, 'line')} directed` : 'Ready to direct', 'half'];
 }
 async function trySample() {
   let b = books.find(b => b.sample);
