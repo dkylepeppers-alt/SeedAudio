@@ -1,5 +1,7 @@
 # Contributing
 
+Every change serves the [mission](MISSION.md). Check yours against its development standard before you open a pull request.
+
 Development uses [uv](https://docs.astral.sh/uv/). You also need curl and FFmpeg.
 
 ```bash
