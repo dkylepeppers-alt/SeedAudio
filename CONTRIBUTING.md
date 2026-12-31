@@ -30,7 +30,7 @@ To try the app on real Android, with its keyboard, back button, folder screen an
 
 ```bash
 tools/phone.sh install          # about 2.9 GB, once
-tools/phone.sh start            # in the background: up to 25 minutes without KVM
+tools/phone.sh start            # in the background: up to 40 minutes without KVM
 uv run python tests/phone.py shots
 tools/phone.sh stop
 ```

@@ -1,7 +1,7 @@
 #!/bin/bash
 # A real Android phone on a Linux machine, for trying the app the way it is used.
 #   tools/phone.sh install   downloads it (about 2.9 GB, 6 GB unpacked). Safe to repeat.
-#   tools/phone.sh start     starts it and waits until it is ready. Up to 25 minutes without KVM, so run it in the background.
+#   tools/phone.sh start     starts it and waits until it is ready. Up to 40 minutes without KVM, so run it in the background.
 #   tools/phone.sh stop      turns it off. What is on the phone stays.
 # Then `uv run python tests/phone.py shots` walks through the app on it.
 set -euo pipefail
@@ -62,6 +62,7 @@ upto() { # seconds, then what to wait for
   local end=$((SECONDS + $1)); shift
   until "$@"; do alive || { echo "The phone stopped. See $P/phone.log"; exit 1; }; [ $SECONDS -lt $end ] || { echo "Gave up waiting for: $*"; exit 1; }; sleep 3; done
 }
+quiet() { local l; l=$(T=15 adb shell cat /proc/loadavg 2>/dev/null) && [ -n "$l" ] && [ "${l%%.*}" -lt 5 ]; }
 online() { [ "$(T=15 adb get-state 2>/dev/null)" = device ]; }
 start() {
   [ -x "$P/emulator/emulator" ] || install
@@ -88,9 +89,11 @@ start() {
   T=300 adb shell 'for p in youtube apps.youtube.music apps.maps apps.docs apps.photos apps.messaging googlequicksearchbox apps.wellbeing apps.safetyhub apps.restore gms.supervision gms gsf gm calendar contacts dialer adservices.api settings.intelligence as as.oss tts partnersetup projection.gearhead; do pm disable-user --user 0 com.google.android.$p; done; pm disable-user --user 0 com.android.vending; pm disable-user --user 0 com.android.chrome
     for s in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $s 0; done
     settings put system screen_off_timeout 1800000; svc power stayon true
-    echo "_ --disable-fre --no-first-run --disable-gpu-watchdog --disable-hang-monitor" > /data/local/tmp/chrome-command-line; chmod 644 /data/local/tmp/chrome-command-line' > /dev/null 2>&1
+    echo "_ --disable-fre --no-first-run --disable-gpu-watchdog --disable-hang-monitor --disable-timeouts-for-profiling" > /data/local/tmp/chrome-command-line; chmod 644 /data/local/tmp/chrome-command-line' > /dev/null 2>&1
   if ! adb shell pm path org.chromium.chrome > /dev/null; then T=900 adb install -r -g --no-streaming "$P/chrome-android-desktop/apks/ChromePublic.apk"; fi
   adb shell am set-debug-app --persistent org.chromium.chrome
+  # Right after starting it still has a lot to do, and Chromium gives up when it has to wait too long.
+  upto 1200 quiet
   touch "$P/ready"
   echo "The phone is ready."
 }

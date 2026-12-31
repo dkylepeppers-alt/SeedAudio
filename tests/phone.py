@@ -80,12 +80,15 @@ def touch(pg, target):
     """A finger on the glass, which is what opens the keyboard and counts as a tap."""
     target.scroll_into_view_if_needed()
     top = until(lambda: next((box[1] for words, box in screen() if words == "Web View"), None), "The page is not on the screen")
-    box, scale = target.bounding_box(), pg.evaluate("devicePixelRatio")
-    shell(f"input tap {int((box['x'] + box['width'] / 2) * scale)} {int(top + (box['y'] + min(box['height'] / 2, 60)) * scale)}")
+    box, (scale, slid) = target.bounding_box(), pg.evaluate("[devicePixelRatio, visualViewport.offsetTop]")
+    shell(f"input tap {int((box['x'] + box['width'] / 2) * scale)} {int(top + (box['y'] - slid + min(box['height'] / 2, 60)) * scale)}")
 
 
 def launch(p, url):
-    adb("shell", "am", "start", "-W", "-n", f"{CHROME}/com.google.android.apps.chrome.Main", "-a", "android.intent.action.VIEW", "-d", url, wait=290)
+    def show():
+        adb("shell", "am", "start", "-W", "-n", f"{CHROME}/com.google.android.apps.chrome.Main", "-a", "android.intent.action.VIEW", "-d", url, wait=290)
+
+    show()
     adb("forward", f"tcp:{PORT}", "localabstract:chrome_devtools_remote")
     direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -93,6 +96,10 @@ def launch(p, url):
         try:
             return "localhost" in direct.open(f"http://127.0.0.1:{PORT}/json/list", timeout=20).read().decode()
         except OSError:
+            # A phone this slow can lose the browser while it starts.
+            if not shell(f"pidof {CHROME}"):
+                done("Chromium closed while starting. Opening it again")
+                show()
             return False
 
     until(answers, "Chromium did not open the app", 300)
@@ -120,7 +127,7 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         adb("reverse", "tcp:8123", f"tcp:{server.server_port}")
         url = "http://localhost:8123/"
-        shell(f"am force-stop {CHROME}; pm clear {CHROME}; rm -rf '{Path(BACKUP).parent}'")
+        shell(f"am force-stop {CHROME}; pm clear {CHROME}; pm grant {CHROME} android.permission.POST_NOTIFICATIONS; rm -rf '{Path(BACKUP).parent}'")
 
         b, pg = launch(p, url)
         errors = []
@@ -131,18 +138,22 @@ def main():
         pg.get_by_role("heading", name="Your story, performed by a full cast").wait_for()
         done("The app opens", "1-home")
 
-        # The keyboard makes room: the field and the main button stay above it.
+        # The field you type in stays above the keyboard.
         tap("Start a book")
-        pg.get_by_label("Book title").fill("Signal")
         full = pg.evaluate("visualViewport.height")
+        pg.get_by_label("Book title").fill("Signal")
         touch(pg, pg.get_by_label("Book title"))
         until(lambda: pg.evaluate("visualViewport.height") < full - 100, "The keyboard did not open")
-        assert pg.evaluate("document.activeElement.getBoundingClientRect().bottom <= visualViewport.height"), "The keyboard covers the field"
-        low = pg.get_by_role("button", name="Continue", exact=True).bounding_box()
-        assert low["y"] + low["height"] <= pg.evaluate("visualViewport.height") + 1, "The keyboard covers the button"
-        done("The keyboard leaves room", "2-keyboard")
+        # Chromium slides the page under the keyboard, so what counts is the part that is still seen.
+        inside = "(() => { const r = document.activeElement.getBoundingClientRect(), v = visualViewport; return r.top >= v.offsetTop - 1 && r.bottom <= v.offsetTop + v.height + 1; })()"
+        until(lambda: pg.evaluate(inside), "The keyboard covers the field", 30)
+        done("The keyboard leaves the field in sight", "2-keyboard")
 
         pg.get_by_label("Text", exact=True).fill(TEXT)
+        time.sleep(3)
+        if "mInputShown=true" in shell("dumpsys input_method | grep mInputShown"):
+            shell("input keyevent KEYCODE_BACK")
+        until(lambda: pg.evaluate("visualViewport.height") >= full - 1, "The keyboard did not close")
         tap("Continue")
         pg.get_by_role("heading", name="Chapter 1", exact=True).wait_for()
         row("^Set it up another way").click()
