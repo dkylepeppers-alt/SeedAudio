@@ -294,7 +294,6 @@ def main():
         snap("sounds")
         calls = len(fake.calls)
         tap("Listen")
-        tap("Put the chapter together")
         pg.locator(".wave").wait_for()
         assert len(fake.calls) == calls
         tap("Save or share")
@@ -322,7 +321,7 @@ def main():
         pg.get_by_role("heading", name="Sounds").last.wait_for()
         pg.get_by_role("button", name=re.compile("^ElevenLabs.*0.22 a minute")).wait_for() if pg.get_by_role("button", name=re.compile("^ElevenLabs.*0.22 a minute")).count() else pg.locator("dialog .cost").first.wait_for(state="attached")
         snap("sound-models")
-        pg.locator("dialog").last.locator(".item", has_text=re.compile("lab", re.I)).click()
+        pg.locator("dialog").last.locator(".item", has_text=re.compile("Sound Effects|lab", re.I)).click()
         pg.get_by_role("button", name="Make it for $0.11").wait_for()
         assert pg.get_by_label("Length").input_value() == "30"
         snap("describe-eleven")
@@ -333,6 +332,7 @@ def main():
         pg.get_by_role("button", name="Make it for about $0.06").wait_for()
         # The wand suggests a sound that fits the scene, or sharpens yours.
         tap("Improve this description")
+        tap("Go ahead")
         pg.get_by_text("Improved.").wait_for()
         assert pg.get_by_label("What it sounds like").input_value().startswith("Wind moaning") and "<scene>" in fake.polish
         snap("sound-wand")
@@ -367,7 +367,7 @@ def main():
         pg.get_by_text("Some Music makes music only. Choose another model to make effects.").wait_for()
         snap("music-only")
         pg.locator("dialog").last.get_by_role("button", name=re.compile("^Some Music")).click()
-        pg.locator("dialog").last.locator(".item", has_text=re.compile("lab", re.I)).click()
+        pg.locator("dialog").last.locator(".item", has_text=re.compile("Sound Effects|lab", re.I)).click()
         pg.get_by_role("button", name="Make it for $0.02").wait_for()
         tap("Close")
 
@@ -426,22 +426,26 @@ def main():
         pg.get_by_role("button", name=re.compile("^Stair creaks ?After")).wait_for()
         pg.get_by_role("button", name=re.compile("^Scene 2 ?Night shore")).wait_for()
         snap("chapter-sounds")
-        row("^Your sounds")
+        tap("Back")
+        tap("Back")
+        tab("sounds")
         heading("Your sounds")
-        listed = lambda names: until(lambda: pg.locator("dialog .item b").all_inner_texts() == names, f"Your sounds should list {names}")
+        listed = lambda names: until(lambda: pg.locator("#view .item b").all_inner_texts() == names, f"Your sounds should list {names}")
         listed(["Night shore", "Wind in an old lighthouse", "Stair creaks"])
-        pg.locator("dialog .item", has_text="Night shore").click()
-        pg.locator("dialog .face.playing").wait_for()
+        pg.locator("#view .item", has_text="Night shore").click()
+        pg.locator("#view .face.playing").wait_for()
         snap("your-sounds")
         pg.get_by_label("Options for Stair creaks").click()
         row("^Rename")
         pg.get_by_label("Name of the sound").fill("Old stair")
         pg.get_by_label("Name of the sound").press("Enter")
-        pg.locator("dialog .item", has_text="Old stair").wait_for()
-        tap("Close")
+        pg.locator("#view .item", has_text="Old stair").wait_for()
         pg.locator("dialog").wait_for(state="detached")
         assert "ideas" not in c and [r["fx"]["name"] for r in c["rows"] if r.get("fx")] == ["Stair creaks"]
         assert sorted(x.get("name") or x["kind"] for x in c["scenes"].values()) == ["Night shore", "rain"]
+        tab("library")
+        pg.locator(".shelf button").click()
+        row("^The Stair")
         tab("script")
 
         # Recording a line again keeps the first take, so the two can be compared.
@@ -582,14 +586,14 @@ def main():
         assert sum(f.startswith("Your sounds/") for f in files) == 3 and any(f.startswith("Your sounds/Old stair.") for f in files), files
         assert "The Lamp Room/01 The Stair.mp3" in files and "The Lamp Room/02 The Glass.mp3" in files and not any("The Lamp Room/03" in f for f in files), files
         # A new name reaches the folder by itself.
-        pg.get_by_role("button", name=re.compile("^Your sounds")).click()
+        tab("sounds")
         pg.get_by_label("Options for Old stair").click()
         row("^Rename")
         pg.get_by_label("Name of the sound").fill("Older stair")
         tap("Save")
         until(lambda: any(f.startswith("Your sounds/Older stair.") for f in pg.evaluate(FILES, "Audiobooks")), "The new name did not reach the folder")
         assert not any(f.startswith("Your sounds/Old stair.") for f in pg.evaluate(FILES, "Audiobooks"))
-        tap("Close")
+        tab("library")
         pg.locator(".shelf button").click()
         tap("More")
         row("^Arrange")
@@ -622,21 +626,20 @@ def main():
         assert after["settings"]["voice"]["model"] == before["settings"]["voice"]["model"], "The voice model the recordings belong to comes back"
         assert after["books"] == before["books"] and sorted(after["audio"]) == sorted(takes)
         snap("library-sounds")
-        pg.get_by_role("button", name=re.compile("^Your sounds")).click()
+        tab("sounds")
         listed(["Night shore", "Wind in an old lighthouse", "Older stair"])
         # A deleted sound leaves the chapters that used it.
         pg.get_by_label("Options for Older stair").click()
         row("^Delete")
         tap("Delete sound")
-        until(lambda: pg.locator("dialog .item", has_text="Older stair").count() == 0)
+        until(lambda: pg.locator("#view .item", has_text="Older stair").count() == 0)
         assert not [r for b in state()["books"].values() for c in b["chapters"] for r in c["rows"] if r.get("fx")]
-        tap("Close")
+        tab("library")
         before, gone = state(), [k for k in takes if k not in state()["audio"]]
         assert len(gone) == 1
         takes.remove(gone[0])
         pg.locator(".shelf button").click()
         row("^The Stair")
-        tap("Put the chapter together")
         pg.locator(".wave").wait_for()
 
         # The same as one file.
@@ -707,6 +710,65 @@ def main():
             pg.locator(".now").click()
             pg.locator(".line[aria-current]").wait_for()
             assert len(fake.calls) == calls
+            # The player fits a phone with everything enlarged.
+            tap("Back")
+            for wide in (277, 320):
+                pg.set_viewport_size({"width": wide, "height": 600})
+                pg.wait_for_timeout(100)
+                assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"The player is too wide at {wide}"
+            pg.set_viewport_size({"width": 360, "height": 740})
+            # A sound can be laid over the sample. Its own audio is kept, so taking the sound out gives it back.
+            size = """async () => { """ + DB + """ const m = Object.fromEntries(await all('audio'))['mix sample-1']; return [m.mp3.size, m.dry?.size || 0, m.over || '']; }"""
+            was = pg.evaluate(size)
+            tab("sounds")
+            row("^Whole chapter")
+            row("^Rain")
+            tap("Use Rain")
+            tab("listen")
+            pg.locator(".wave").wait_for()
+            now = pg.evaluate(size)
+            assert now[1] == was[0] and now[2], now
+            snap("sample-sound")
+            tab("sounds")
+            row("^Whole chapter")
+            row("^None")
+            tap("No sound")
+            tab("listen")
+            pg.locator(".wave").wait_for()
+            assert pg.evaluate(size)[0] == was[0]
+            tap("Start your own book")
+            pg.get_by_label("Text", exact=True).wait_for()
+
+            # Sounds need no book. Costs are shown first, the wand helps, and the sound waits for any chapter.
+            pg.evaluate("async () => { " + DB + """ const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); for (const s of ['books', 'audio']) t.objectStore(s).clear(); await new Promise(r => { t.oncomplete = r; }); }""")
+            pg.goto(f"http://localhost:{server.server_port}/?bare")
+            heading("Your story, performed by a full cast")
+            tab("sounds")
+            heading("Your sounds")
+            snap("sounds-empty")
+            row("^Rain on a tin roof")
+            heading("Make a sound")
+            assert pg.get_by_label("What it sounds like").input_value() == "Steady rain on a tin roof, heard from inside"
+            row("^Choose a sound model")
+            row("^SpicyAPI")
+            pg.get_by_label("Your SpicyAPI key").fill(KEY)
+            tap("Save")
+            pg.locator("dialog").last.locator(".item", has_text=re.compile("Sound Effects|lab", re.I)).click()
+            pg.get_by_role("button", name=re.compile("^Make it for ")).wait_for()
+            tap("Improve this description")
+            pg.locator("dialog").last.locator(".item", has_text="Writer").click()
+            tap("Go ahead")
+            pg.get_by_text("Improved.").wait_for()
+            assert "Steady rain on a tin roof" in fake.polish and "<scene>" not in fake.polish
+            snap("make-sound")
+            before = len(fake.tasks)
+            pg.get_by_role("button", name=re.compile("^Make it for ")).click()
+            message("is ready.")
+            assert len(fake.tasks) == before + 1 and not state()["books"]
+            assert pg.locator("#view .item").count() == 1
+            snap("sounds-home")
+            pg.reload()
+            pg.locator("#view .item", has_text="Not used yet").wait_for()
         assert not errors, errors
         b.close()
         server.shutdown()

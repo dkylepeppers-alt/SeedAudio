@@ -115,3 +115,17 @@ export async function mix(takes, progress, wantWav = false) {
   mp3.push(new Uint8Array(enc.flush()));
   return {mp3: new Blob(mp3, {type: 'audio/mpeg'}), wav: wantWav ? wav(pcm) : null, seconds: samples / RATE, cues};
 }
+
+// More sounds over audio that is already finished. beds: [{data, db, from, to}] in seconds, fx: [{data, db, at}].
+export async function over(blob, beds, fx) {
+  const x = await decode(await blob.arrayBuffer()), dry = new Int16Array(x.length), enc = new Mp3Encoder(1, RATE, 96), mp3 = [];
+  for (let i = 0; i < x.length; i++) dry[i] = Math.max(-32768, Math.min(32767, Math.round(x[i] * 32767)));
+  const at = s => Math.round(s * RATE), all = under(dry, [...beds.map(b => ({...b, from: at(b.from), to: Math.min(x.length, at(b.to)), repeat: true})), ...fx.map(f => ({...f, from: at(f.at), to: Math.min(x.length, at(f.at) + f.data.length)}))], 0);
+  for (let i = 0; i < all.length; i += 1152) {
+    const b = enc.encodeBuffer(all.subarray(i, i + 1152));
+    if (b.length) mp3.push(new Uint8Array(b));
+    if (!(i % 115200)) await new Promise(r => setTimeout(r));
+  }
+  mp3.push(new Uint8Array(enc.flush()));
+  return new Blob(mp3, {type: 'audio/mpeg'});
+}
