@@ -272,6 +272,11 @@ def main():
         pg.get_by_text("About $0.10").wait_for()
         pg.get_by_label("Length").select_option("15")
         pg.get_by_text("About $0.06").wait_for()
+        # The wand suggests a sound that fits the scene, or sharpens yours.
+        tap("Improve this description")
+        pg.get_by_text("Improved.").wait_for()
+        assert pg.get_by_label("What it sounds like").input_value().startswith("Wind moaning") and "<scene>" in fake.polish
+        snap("sound-wand")
         pg.get_by_label("What it sounds like").fill("Wind in an old lighthouse")
         snap("describe")
         assert not pg.get_by_label("Follow my words").is_visible()
@@ -510,7 +515,7 @@ def main():
         takes = [k for k in state()["audio"] if not k.startswith("mix ")]
         assert sum("/Recordings/" in f for f in files) == len(takes)
         assert sum(f.startswith("Your sounds/") for f in files) == 3 and any(f.startswith("Your sounds/Old stair.") for f in files), files
-        assert "The Lamp Room/01 The Stair.mp3" in files and "The Lamp Room/02 The Glass.mp3" in files and not any("/03" in f for f in files), files
+        assert "The Lamp Room/01 The Stair.mp3" in files and "The Lamp Room/02 The Glass.mp3" in files and not any("The Lamp Room/03" in f for f in files), files
         # A new name reaches the folder by itself.
         tap("Back")
         pg.get_by_role("button", name=re.compile("^Your sounds")).click()

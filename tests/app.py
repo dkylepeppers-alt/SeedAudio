@@ -169,6 +169,12 @@ class Fake:
             if "Describe how one character sounds" in prompt:
                 self.polish = prompt
                 return say('{"id":"role","instructions":"Low, weathered and unhurried."}')
+            if "Describe one " in prompt and "sound designer" in prompt:
+                self.polish = prompt
+                return say('{"id":"sound","instructions":"Wind moaning through an old stone lighthouse, heard from inside."}')
+            if "Respell one word" in prompt:
+                self.polish = prompt
+                return say('{"id":"say","instructions":"FAWG"}')
             if "Write the guidance it should follow" in prompt:
                 self.polish = prompt
                 return say('{"id":"guide","instructions":"Keep the lamp room windy and lonely. No music."}')
@@ -176,7 +182,7 @@ class Fake:
                 self.polish = prompt
                 return say('{"id":"t0002","instructions":"Low and urgent, [quiet]almost pleading."}')
             if "tagging editor" in prompt:
-                assert '"line": "[quiet]Almost,"' in prompt or '"line":"[quiet]Almost,"' in prompt
+                assert len(ids) == 1 or '"line": "[quiet]Almost,"' in prompt or '"line":"[quiet]Almost,"' in prompt
                 return say("\n".join(json.dumps({"id": x["id"], "tags": [{"tag": "sighs", "before": "almost"}] if "Almost" in x["line"]
                            else [{"tag": "sighs", "before": "see the light"}] if "light" in x["line"] else []}) for x in ids))
             if "sound designer" in prompt:
@@ -438,7 +444,10 @@ def main():
         tap("Remove")
         tap("Add a word")
         pg.get_by_label("Written as").fill("fog")
-        pg.get_by_label("Said as").fill("fawg")
+        tap("Suggest how to say it")
+        pg.get_by_text("Suggested.").wait_for()
+        assert pg.get_by_label("Said as").input_value() == "fawg" and 'Word: "fog"' in fake.polish
+        snap("word-wand")
         tap("Save")
         pg.get_by_role("button", name=re.compile("fog → fawg")).click()
         tap("Remove")
@@ -461,6 +470,13 @@ def main():
         tap("Close")
         pg.locator(".line", has_text="Do you see the light?").click()
         snap("line")
+        # The wand on the words adds tags and nothing else.
+        tap("Add tags to this line")
+        pg.get_by_text("Tags added.").wait_for()
+        assert pg.get_by_label("Words").input_value() == "Do you [sighs]see the light?"
+        snap("tag-wand")
+        tap("Undo")
+        assert pg.get_by_label("Words").input_value() == "Do you see the light?"
         # The wand works from your note, can be undone, and never writes tags into the direction.
         pg.get_by_label("How to say it").fill("more urgent")
         pg.evaluate("const p = Audio.prototype.play; window.sounds = new Set(); HTMLMediaElement.prototype.play = function () { sounds.add(this); return p.call(this); }; 0")
