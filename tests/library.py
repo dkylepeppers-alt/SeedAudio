@@ -836,6 +836,15 @@ def main():
             snap("sounds-home")
             pg.reload()
             pg.locator("#view .item", has_text="Not used yet").wait_for()
+            # Lines without a speaker or direction yet are not called ready to record.
+            tab("library")
+            tap("Start a book")
+            pg.get_by_label("Text", exact=True).fill("The radio clicked. “Do you see the light?”")
+            tap("Continue")
+            tap("Set it up another way")
+            row("^Do it by hand")
+            pg.go_back()
+            pg.locator(".shelf", has_text="1 chapter · Ready to direct").wait_for()
         assert not errors, errors
         b.close()
         server.shutdown()
