@@ -16,7 +16,7 @@ ROUTER_KEY = "router-key-24680"
 TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8")
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
-CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js')]).then(([C, P]) => {
+CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), import('./figures.js')]).then(([C, P, F]) => {
   const lines = t => C.speeches(C.split(t)).map(r => (r.role ? 'N:' : '?:') + r.source).join('|');
   const same = (a, b) => { if (a !== b) throw Error(a + ' should be ' + b); };
   same(lines("‘Don’t go,’ said Ann. ‘It’s late.’"), "?:‘Don’t go,’|N:said Ann.|?:‘It’s late.’");
@@ -34,6 +34,14 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js')]).t
   same(book.roles.map(r => r.name).join(), 'Narrator,Ann');
   same(c.rows[1].role, 'Ann');
   const tags = new Set(['[whispering]', '[sighs]', '[angry]']);
+  // Prices and phone numbers are put in words before any AI reads the text. The manuscript itself stays as it is.
+  const aloud = t => { const rows = C.speeches(C.split(t)); F.sayFigures(t, rows, {}, () => false); if (rows.map(r => r.source).join(' ') !== t) throw Error('changed ' + t); return rows.map(r => C.spokenText(r, {})).join(' '); };
+  for (const [a, b] of [['$1,000', 'one thousand dollars'], ['£1000', 'one thousand pounds'], ['€1000', 'one thousand euros'], ['¥1000', 'one thousand yen'],
+    ['$1,234.56', 'one thousand two hundred thirty-four dollars and fifty-six cents'], ['555-555-5555', 'five five five, five five five, five five five five'],
+    ['It cost $1.', 'It cost one dollar.'], ['£2.01 or $0.50?', 'two pounds and one penny or fifty cents?'], ['$2.5m, then $3 million', 'two point five million dollars, then three million dollars'],
+    ['Tips of $5–$10.', 'Tips of five to ten dollars.'], ['A $500 reward? Only $500!', 'A five hundred dollar reward? Only five hundred dollars!'], ['Two $20 bills.', 'Two twenty dollar bills.'],
+    ['Call (555) 010-0199.', 'Call five five five, zero one zero, zero one nine nine.'], ['On 2026-12-31 in 1984 for US$5.', 'On 2026-12-31 in 1984 for US$5.'], ['Das kostet $5 und nicht mehr.', 'Das kostet $5 und nicht mehr.']]) same(aloud(a), b);
+  same(C.placeTags('Pay $1,000 now.', [{tag: 'angry', before: '1,000 now'}], tags).text, 'Pay [angry]$1,000 now.');
   const put = (source, ...t) => C.placeTags(source, t, tags).text;
   same(put('“Well, don’t you see it? See it now.”', {tag: '[Whispering]', before: "don't you"}, {tag: 'angry', before: 'see it now'}), 'Well, [whispering]don’t you see it? [angry]See it now.');
   same(put('“He said (loudly) go.”', {tag: 'angry', before: 'loudly go'}, {tag: 'sighs', before: 'END'}), 'He said [angry](loudly) go.[sighs]');
@@ -840,7 +848,7 @@ def main():
         tap("Back")
         heading("Signal")
         pg.get_by_role("button", name=re.compile("Add a chapter")).first.click()
-        story = "\n\n".join(f"“Ann speaks line number {i}, clearly.”\n\n“Then comes line number {i}.”\n\nThey waited." for i in range(60))
+        story = "\n\n".join(f"“Ann speaks line number {i}, clearly.”\n\n“Then comes line number {i}.”\n\nThey waited{'' if i != 5 else ' with $1,234.56 in cash and rang 555-010-0199'}." for i in range(60))
         pg.get_by_label("Text", exact=True).fill(story)
         tap("Continue")
         fake.chapter = fake.hold = True
@@ -880,6 +888,15 @@ def main():
         assert rows[0]["text"] == "Ann speaks [quiet]line number 0, clearly.[sighs]"
         assert ("tags", 30) in fake.asked and all(r["text"].count("[sighs]") == 1 for r in rows)
         assert len(fake.asked) < 60, fake.asked
+        # Its price and phone number were put in words first, on the phone. They can be changed like any other word.
+        assert rows[17]["say"] == {"$1,234.56": "one thousand two hundred thirty-four dollars and fifty-six cents", "555-010-0199": "five five five, zero one zero, zero one nine nine"}, rows[17]
+        assert sum("say" in r for r in rows) == 1 and "$1,234.56" in rows[17]["source"]
+        pg.get_by_role("button", name=re.compile("to check$|^Good to know$")).last.click()
+        row("^2 prices and phone numbers spelled out: \\$1,234.56, 555-010-0199")
+        heading("Pronunciation")
+        pg.get_by_role("button", name=re.compile("^\\$1,234.56 → one thousand .*Price · Only line 18")).wait_for()
+        snap("figures")
+        tap("Close")
         tab("script")
         heading("The script")
         snap("long")

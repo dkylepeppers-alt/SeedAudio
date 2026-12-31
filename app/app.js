@@ -5,6 +5,7 @@ import * as A from './audio.js';
 import * as K from './keep.js';
 import * as X from './export.js';
 import * as B from './beds.js';
+import {sayFigures} from './figures.js';
 import {readBook, splitText, TYPES} from './import.js';
 import {$, h, icon, btn, iconBtn, field, filePick, art, cover, coverFile, ownPicture, hueOf, SCENE_COUNT, sheet, ask, askText, listRow, menu, searchList, matches} from './ui.js';
 
@@ -835,7 +836,21 @@ function useCast(b, c, reply) {
     : b.roles.length > 1 ? 'No new characters in this chapter.' : 'No speaking characters found, so the Narrator reads it all.')
     + (silent ? ` ${silent} still need${silent > 1 ? '' : 's'} a voice.` : '')};
 }
+// The first step for every chapter: prices and phone numbers in words. It is done here, once, and costs nothing.
+function spellFigures(b, c) {
+  if (c.figures) return false;
+  c.figures = sayFigures(c.source, C.speeches(c.rows), b.pronunciation, r => recordedIn(b, r));
+  return true;
+}
+// Said once, when the job that found them is done.
+function figureNote(c) {
+  const list = [...new Set(c.figures || [])];
+  if (!list.length || c.figuresTold) return [];
+  c.figuresTold = true;
+  return [{text: `${count(list.length, 'price or phone number', 'prices and phone numbers')} spelled out: ${list.slice(0, 5).join(', ')}${list.length > 5 ? ' and more' : ''}`, to: 'words'}];
+}
 async function castNow(job) {
+  if (spellFigures(job.book, job.chapter)) await S.put('books', job.book.id, job.book);
   await freshVoice();
   const {book: b, chapter: c} = job, parts = C.sections(c.source), at = job.saved?.cast || {next: 0, all: {roles: [], pronunciation: {}}}, all = at.all;
   for (const [i, part] of parts.entries()) {
@@ -924,6 +939,7 @@ async function swapScript(b, c) {
 const usedInRecording = b => (word, row) => row ? recordedIn(b, row) : b.chapters.some(c => C.speeches(c.rows).some(r => C.hasWord(r, word) && recordedIn(b, r)));
 const wordNotes = held => [...new Set(held)].map(w => ({text: `“${w}” was left as it is, because it is already recorded`, to: 'words'}));
 async function findWords(job) {
+  if (spellFigures(job.book, job.chapter)) await S.put('books', job.book.id, job.book);
   const {book: b, chapter: c} = job, parts = C.batches(c.rows, C.WORDS), rows = C.speeches(c.rows).length, added = [], held = [];
   for (const [i, part] of parts.entries()) {
     if (job.stopped) return {added, held};
@@ -946,7 +962,7 @@ async function findWords(job) {
 const autoWords = async () => {
   const ran = await work('Checking tricky words', async job => {
     const {added, held} = await findWords(job);
-    return {text: (job.stopped ? 'Stopped. ' : '') + (added.length ? `Found ${count(added.length, 'tricky word')}.` : 'No new tricky words.'), notes: wordNotes(held)};
+    return {text: (job.stopped ? 'Stopped. ' : '') + (added.length ? `Found ${count(added.length, 'tricky word')}.` : 'No new tricky words.'), notes: [...figureNote(job.chapter), ...wordNotes(held)]};
   }, {resume: {kind: 'words'}});
   if (ran && watching(ran)) editWords();
 };
@@ -962,6 +978,7 @@ async function directNow(job, redo = '') {
     } catch (e) { if (!e.unreadable) throw e; notes.push({text: 'Tricky words were not checked. Try again in Pronunciation', to: 'words', bad: true}); }
   }
   if (job.stopped) return notes;
+  notes.unshift(...figureNote(c));
   if (redo !== 'performance') notes.push(...await findSpeakers(job, redo === 'both'));
   if (!job.stopped) notes.push(...await perform(job, !!redo));
   const left = C.speeches(c.rows).filter(r => !r.role || !r.instructions).length;
@@ -1025,7 +1042,7 @@ const prepare = async () => !settings.writer.model ? void (await ready('writer')
   const notes = await directNow(job);
   return job.stopped ? 'Stopped. Finished parts are saved.' : {text: found.text, notes: [...found.notes, ...notes]};
 }, {steps: ['Finding your characters', ...STEPS, secondPass()], resume: {kind: 'prepare'}});
-const autoCast = () => work('Finding your characters', castNow, {resume: {kind: 'cast'}});
+const autoCast = () => work('Finding your characters', async job => { const x = await castNow(job); return {...x, notes: [...figureNote(job.chapter), ...x.notes]}; }, {resume: {kind: 'cast'}});
 const autoDirect = redo => {
   const uncast = !isCast(chapter);
   return work(uncast ? 'Finding your characters' : redo === 'performance' ? STEPS[2] : redo || chapter.words ? STEPS[1] : STEPS[0], async job => {
@@ -1035,8 +1052,16 @@ const autoDirect = redo => {
 };
 const tagSet = () => P.performed(settings.voice, tags);
 
+// The same first step for whoever prepares a chapter without a writer model.
+function figuresByHand() {
+  if (!spellFigures(book, chapter)) return;
+  const more = figureNote(chapter);
+  if (more.length) chapter.notes = [...chapter.notes || [], ...more];
+  return saveBook();
+}
 function pasteSheet(kind) {
   if (locked()) return;
+  if (kind !== 'tags') figuresByHand();
   const cast = kind === 'cast', retagging = kind === 'tags', b = book, all = lines();
   // Only what is still to do, or everything when the script is already finished.
   const left = test => { const x = all.filter(test); return x.length || all.some(r => C.needsSpeaker(r) || C.needsDirection(r)) ? x : all; };
@@ -1117,7 +1142,7 @@ function setupView() {
     guideField('prepare'), priceLine('prepare').el,
     btn('Set it up another way', () => menu('Set it up another way', [
       ['Use a chat app', 'ChatGPT, Claude, Gemini or any other. No key needed.', () => pasteSheet('cast')],
-      ['Do it by hand', 'Choose the roles, voices and directions yourself', async () => { chapter.cast = true; await saveBook(); go('cast'); }]]), 'quiet wide')]};
+      ['Do it by hand', 'Choose the roles, voices and directions yourself', async () => { figuresByHand(); chapter.cast = true; await saveBook(); go('cast'); }]]), 'quiet wide')]};
 }
 function chapterView() {
   if (!isCast(chapter)) return {title: book.title, more: chapterMenu, ...setupView()};

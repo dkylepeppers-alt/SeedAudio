@@ -50,11 +50,11 @@ export function split(source) {
 // Prepares a chapter for casting when every line so far belongs to the Narrator. Finished narration is kept.
 export function reopen(chapter) {
   if (speeches(chapter.rows).some(r => r.role && r.role !== 'Narrator')) return;
-  const old = new Map(speeches(chapter.rows).map(r => [r.source, r])), cut = new Set(chapter.rows.filter(r => r.cut).map(r => r.id + r.source));
+  const old = new Map(speeches(chapter.rows).map(r => [r.source, r])), said = new Map(speeches(chapter.rows).filter(r => r.say).map(r => [r.id + r.source, {say: r.say, why: r.why}])), cut = new Set(chapter.rows.filter(r => r.cut).map(r => r.id + r.source));
   chapter.rows = split(chapter.source).map(r => {
     if (cut.has(r.id + r.source)) return {...r, cut: true};
     const was = !r.break && r.role && old.get(r.source);
-    return was ? {...was, id: r.id} : r;
+    return was ? {...was, id: r.id} : {...r, ...said.get(r.id + r.source)};
   });
 }
 
@@ -306,7 +306,7 @@ export function placeTags(source, wanted, tags, kept = null) {
     if (i < 0) { lost++; continue; }
     next = i;
     let at = i ? words[i].at : 0;
-    while (at && /[“"‘'«(]/.test(base[at - 1])) at--;
+    while (at && /[“"‘'«($£€¥]/.test(base[at - 1])) at--;
     spots.push([at, tag]);
   }
   let out = base;
@@ -501,7 +501,7 @@ export function applyTags(batch, got, tags, fresh) {
 // Tricky words: what a voice would misread, and a respelling that comes out right.
 export const WORDS = 100;
 export function wordPrompt(book, batch) {
-  const known = Object.entries(book.pronunciation).map(([w, s]) => `- ${w}: ${s}`).join('\n');
+  const known = [...new Map([...Object.entries(book.pronunciation), ...batch.flatMap(r => Object.entries(r.say || {}))])].map(([w, s]) => `- ${w}: ${s}`).join('\n');
   return `You are preparing an audiobook script for a text-to-speech voice. Find the words inside <lines> that the voice is likely to say wrong, and respell each one so it comes out right.
 
 Check every line for:
