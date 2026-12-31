@@ -278,33 +278,56 @@ const demoList = () => P.demosFor(settings.voice, demos);
 // Until a voice model is chosen, the sample book still knows the names of its cast.
 const demo = id => (settings.voice.model ? demoList() : P.demosFor(P.FIRST.voice, demos)).find(d => d.id === id);
 const demoSrc = id => new URL(`voices/${demo(id).clip}.mp3`, location.href).href;
-// Any other voice speaks one short line, once. The clip is kept on the phone and played from there after that.
+// The line a character auditions with: the one you chose, or one of theirs that is long enough to judge a voice by and short enough to be cheap.
+// It stays the same for every voice, so they can be compared. Someone with no lines yet borrows one from the story.
+function auditionLine(role, b = book) {
+  const at = role.audition, picked = at && b.chapters.find(c => c.id === at.chapter)?.rows.find(r => r.id === at.id && r.role === role.name && !r.cut && !r.break);
+  if (picked) return picked;
+  const length = r => C.stripTags(r.text ?? r.source).length, score = r => Math.abs(length(r) - 110) + 30 * C.tagCount(r), best = rows => rows.reduce((a, x) => a && score(a) <= score(x) ? a : x, null);
+  const chapters = b.chapters.map(c => C.speeches(c.rows)), own = chapters.map(rows => rows.filter(r => r.role === role.name));
+  return best(own.find(rows => rows.some(r => length(r) >= 40)) || own.flat()) || best(chapters.flat().filter(r => C.isSpeech(r) === (role.name !== 'Narrator')));
+}
+// An audition is a real take of that line. Give the character this voice, and the line is already recorded.
+function audition(role, id, b = book) {
+  const row = auditionLine(role, b);
+  if (!row) return null;
+  const own = row.role === role.name, as = {...b, roles: [{...role, voice_id: id}]}, x = own ? row : {...row, role: role.name, instructions: ''};
+  return {key: P.takeKey(settings.voice, as, x), req: P.takeRequest(settings.voice, as, x), counts: own && !!row.instructions};
+}
+// A face in the cast plays the character's own recording once there is one.
+async function hearRole(role, button) {
+  const mine = [chapter, ...book.chapters.filter(c => c !== chapter)].flatMap(c => C.speeches(c.rows)).filter(r => r.role === role.name && recordedIn(book, r)), line = auditionLine(role), r = mine.includes(line) ? line : mine[0];
+  return r ? hearLine(r, button) : hearVoice(role.voice_id, button, undefined, role);
+}
+// A voice with nothing to read speaks one short line, once. The clip is kept on the phone and played from there after that.
 const SAMPLE = 'The lamp went out just after midnight. Nobody spoke. Then, somewhere below, a door opened.';
 let samples = new Set();
 const sampleKey = id => `demo ${settings.voice.base} ${settings.voice.model} ${id}`;
 const hearVoice = (...x) => held(() => hearing(...x));
-async function hearing(id, button, tell = text => say(text, !!text && !/^Making/.test(text))) {
-  if (demo(id)) return hear(demoSrc(id), button);
-  const v = settings.voice, k = sampleKey(id), b = book, c = chapter;
-  let blob = await S.get('kv', k);
+async function hearing(id, button, tell = text => say(text, !!text && !/^Making/.test(text)), role = null, story = !demo(id)) {
+  if (!story) return hear(demoSrc(id), button);
+  const v = settings.voice, b = book, c = chapter, part = role && audition(role, id), k = part ? part.key : sampleKey(id), shelf = part ? 'audio' : 'kv';
+  let blob = await S.get(shelf, k);
   if (!blob) {
+    // A running job may be recording this very line.
+    if (part && locked()) return;
     button.disabled = true;
     try {
       const key = await needKey(v.base), job = await S.get('jobs', k) || {}, save = j => S.put('jobs', k, j), id2 = v.base + ' ' + v.model, agreed = settings.heard?.[id2];
-      const req = P.takeRequest(v, {roles: [{name: 'x', voice_id: id}], pronunciation: {}}, {role: 'x', source: SAMPLE, text: SAMPLE, instructions: 'Read naturally.', version: 1});
+      const req = part ? part.req : P.takeRequest(v, {roles: [{name: 'x', voice_id: id}], pronunciation: {}}, {role: 'x', source: SAMPLE, text: SAMPLE, instructions: 'Read naturally.', version: 1});
       const most = v.type === 'spicy' ? await steady(() => P.quote(v, key, req, job, save)) : v.free ? 0 : v.rate || v.flat ? P.estimate(v, req) : null;
       if (most !== 0 && !(most == null ? agreed !== undefined : agreed != null && most <= agreed * 1.5)) {
-        if (!await ask('Hear this voice?', 'Make a sample', `${most == null ? `${serviceName(v.base)} lists no price for a short sample.` : `A short sample costs ${most < .01 ? 'less than $0.01' : 'about ' + usd(most)}.`} It is kept on your phone, so you pay once per voice. You are asked only the first time for this model.`)) return;
+        if (!await ask('Hear this voice?', part ? 'Hear the line' : 'Make a sample', `${most == null ? `${serviceName(v.base)} lists no price for ${part ? 'reading this line' : 'a short sample'}.` : `${part ? 'Reading this line' : 'A short sample'} costs ${most < .01 ? 'less than $0.01' : 'about ' + usd(most)}.`} You pay once${part?.counts ? `, and if ${role.name} gets this voice, the line is already recorded` : ' and it is kept on your phone'}. You are asked again only if a line costs clearly more.`)) return;
         settings.heard = {...settings.heard, [id2]: most};
         await S.put('kv', 'settings', settings);
       }
-      tell(`Making a sample of ${voiceName(id)}`);
+      tell(part ? `Making ${voiceName(id)}’s audition` : `Making a sample of ${voiceName(id)}`);
       const buf = await P.render(v, key, req, job, save, most);
       await A.decode(buf.slice(0));
-      await S.put('kv', k, blob = new Blob([buf]));
-      await S.del('jobs', k);
-      samples.add(k);
-      addCost(b, c, {voice: most == null ? null : Number(job.cost ?? most)});
+      await S.put(shelf, k, blob = new Blob([buf]));
+      // The receipt of a take stays with it, like that of any recording.
+      if (part) have.add(k); else { await S.del('jobs', k); samples.add(k); }
+      addCost(b, c, {voice: most == null ? null : Number(job.cost ?? most), ...part && {takes: 1}});
       tell('');
     } catch (e) { return tell(e.message); } finally { button.disabled = false; }
   }
@@ -1136,7 +1159,7 @@ function castView() {
     h('div', {className: 'stack'}, book.roles.map(r => {
       const d = r.voice_id && (settings.voice.model || demo(r.voice_id)), who = personOf(r.name), n = said.get(r.name);
       return h('div', {className: 'role'},
-        d ? h('button', {type: 'button', className: 'face ' + who, ariaLabel: `Hear ${voiceName(r.voice_id)}`, onclick: e => hearVoice(r.voice_id, e.currentTarget)}, initials(r.name), badge()) : face(r.name),
+        d ? h('button', {type: 'button', className: 'face ' + who, ariaLabel: `Hear ${voiceName(r.voice_id)}`, onclick: e => hearRole(r, e.currentTarget)}, initials(r.name), badge()) : face(r.name),
         h('span', {}, h('h2', {}, r.name), h('small', {}, n ? count(n, 'line') : 'Not in this chapter')),
         iconBtn('more', `Edit ${r.name}`, () => editRole(r)),
         r.notes && h('p', {className: 'soft'}, r.notes),
@@ -1264,8 +1287,25 @@ async function pickVoice(role) {
     await saveBook(); d.shut(); draw();
     if (n) say(`${role.name} has a new voice.`, false, ['Undo', async () => { if (locked(true)) return; role.voice_id = was; await S.put('books', b.id, b); draw(); }]);
   };
-  const label = () => { yes.disabled = !pick; yes.textContent = pick ? `Use ${voiceName(pick)}` : 'Choose a voice'; };
+  // Voices with a free preview can read the line too. The others always do.
+  const tell = text => { note.textContent = text; }, read = btn('', () => hearVoice(pick, read, tell, role, true), 'even');
+  const label = () => { yes.disabled = !pick; yes.textContent = pick ? `Use ${voiceName(pick)}` : 'Choose a voice'; read.hidden = !pick || !demo(pick) || !auditionLine(role); read.replaceChildren(icon('play'), `Hear ${pick ? voiceName(pick) : ''} read the line`); };
   label();
+  const heard = id => { const x = audition(role, id); return x ? have.has(x.key) : samples.has(sampleKey(id)); };
+  // The line everyone reads, and a way to choose another.
+  const script = h('div', {}), theirs = () => book.chapters.flatMap(c => C.speeches(c.rows).filter(r => r.role === role.name).map(r => ({c, r})));
+  const words = r => C.stripTags(r.text ?? r.source), showLine = () => {
+    const r = auditionLine(role), t = r && words(r), many = theirs().length > 1;
+    const text = t && (t.length > 160 ? t.slice(0, 150).trimEnd() + '…' : t);
+    script.replaceChildren(...!r ? [] : [many ? listRow(icon('lines'), text, 'Audition line, from your story. Tap to change it.', chooseLine, 'next', 'card')
+      : h('div', {className: 'item card'}, icon('lines'), h('span', {className: 'grow'}, h('b', {}, text), h('small', {}, 'Audition line, from your story')))]);
+  };
+  const chooseLine = () => {
+    const s = sheet('Audition line');
+    s.fill('Audition line', h('p', {className: 'soft'}, `Every voice you try for ${role.name} reads this line. A sentence or two with some feeling tells you most.`),
+      searchList(theirs(), x => words(x.r), ({c, r}) => listRow(null, words(r), book.chapters.length > 1 ? c.name : '', async () => { voice.pause(); role.audition = {chapter: c.id, id: r.id}; await saveBook(); s.shut(); showLine(); label(); }, r === auditionLine(role) ? 'check' : null), 'Search their lines'));
+  };
+  showLine();
   const own = btn('Type a voice ID', async () => { const id = await askText('Voice ID', role.voice_id || '', {autocapitalize: 'none'}); if (id) use(id); }, items.length ? 'quiet wide' : 'main');
   // Tapping a voice plays it and marks it, so you can listen your way down the list.
   const row = v => {
@@ -1273,20 +1313,20 @@ async function pickVoice(role) {
     const tone = v.sex === 'Female' ? 'p3' : v.sex === 'Male' ? 'p2' : 'p7';
     const star = iconBtn('star', `Star ${v.name}`, async () => { await toggleStar(v.id); star.setAttribute('aria-pressed', starred(v.id)); }, 'icon star');
     star.setAttribute('aria-pressed', starred(v.id));
-    const own = !v.note && h('button', {type: 'button', className: 'face ' + tone, ariaLabel: `Hear ${v.name}`, onclick: e => hearVoice(v.id, e.currentTarget, text => { note.textContent = text; })}, v.name[0].toUpperCase(), badge());
+    const own = !v.note && h('button', {type: 'button', className: 'face ' + tone, ariaLabel: `Hear ${v.name}`, onclick: e => hearVoice(v.id, e.currentTarget, tell, role)}, v.name[0].toUpperCase(), badge());
     return h('div', {className: 'pair'}, own, h('button', {type: 'button', className: 'item' + (v.id === pick ? ' on' : ''), onclick: e => {
       const el = e.currentTarget;
       d.querySelectorAll('.item.on').forEach(x => x.classList.remove('on'));
       el.classList.add('on');
       pick = v.id; label();
-      if (v.note) hear(demoSrc(v.id), el.querySelector('.face')); else if (samples.has(sampleKey(v.id))) hearVoice(v.id, own);
+      if (heard(v.id)) hearVoice(v.id, own || el.querySelector('.face'), tell, role, true); else if (v.note) hear(demoSrc(v.id), el.querySelector('.face'));
     }}, v.note && h('span', {className: 'face ' + tone}, v.name[0].toUpperCase(), badge()),
     h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent].filter(Boolean).join(' · ')), v.note && h('small', {}, v.note), other && h('small', {}, `Used by ${other.name}`))), star);
   };
   const accents = [...new Set(items.map(v => v.accent).filter(Boolean))];
-  d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft'}, role.notes),
+  d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft'}, role.notes), items.length > 0 && script,
     items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.kind, v.note, starred(v.id) && 'Starred'].filter(Boolean).join(' '), row, 'Search voices', ['Starred', ...items.some(v => v.sex) ? ['Female', 'Male', ...accents] : []]),
-    own, items.length > 0 && h('div', {className: 'foot'}, note, yes));
+    own, items.length > 0 && h('div', {className: 'foot'}, note, read, yes));
   const end = d.onclose;
   d.onclose = () => { voice.pause(); end(); };
 }

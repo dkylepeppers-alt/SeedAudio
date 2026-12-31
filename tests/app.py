@@ -461,6 +461,17 @@ def main():
         # Guidance reaches every step, also after the app was closed.
         assert len(fake.prompts) == 4 and all(p.count("Keep it salty & cost $& nothing.") == 1 for p in fake.prompts)
         snap("cast")
+        # You choose which of a character's lines the voices read, and it is remembered.
+        pg.locator(".role", has=pg.get_by_role("heading", name="Narrator", exact=True)).locator(".voice").click()
+        pick = pg.locator("dialog .item.card")
+        was = pick.locator("b").text_content()
+        pick.click()
+        heading("Audition line")
+        snap("audition-lines")
+        pg.locator("dialog").last.locator(".long .item").filter(has_not_text=was).first.click()
+        pick.filter(has_not_text=was).wait_for()
+        snap("audition-chosen")
+        tap("Close")
         tap("Hear Joanne")
         pg.locator(".playing").wait_for()
         pg.get_by_role("button", name="Joanne", exact=True).click()
@@ -469,6 +480,12 @@ def main():
         pg.get_by_role("button", name=re.compile("^H ?Harriet")).click()
         tap("Star Harriet")
         snap("voices")
+        # A voice with a free preview can read the character's line too, once its price is agreed.
+        bought = len(fake.tasks)
+        tap("Hear Harriet read the line")
+        pg.get_by_text(re.compile("Reading this line costs")).wait_for()
+        assert len(fake.tasks) == bought
+        tap("Cancel")
         tap("Use Harriet")
         pg.get_by_role("button", name="Harriet", exact=True).click()
         tap("Star Joanne")
@@ -695,15 +712,19 @@ def main():
         tab("cast")
         assert pg.get_by_role("button", name="Choose a voice").count() == 3
         pg.get_by_role("button", name="Choose a voice").nth(1).click()
-        # A voice without a ready-made preview speaks one short line. It costs once, after you agree, and is kept.
+        # A voice without a ready-made preview reads a line of the character's from the story. It costs once, after you agree, and is kept.
+        line = pg.locator("dialog .item", has_text="Audition line, from your story").locator("b").text_content()
+        snap("audition")
         before = len(fake.tasks)
         tap("Hear Anneliese")
-        pg.get_by_text(re.compile("A short sample costs")).wait_for()
+        pg.get_by_text(re.compile("Reading this line costs")).wait_for()
         assert len(fake.tasks) == before
         snap("hear")
-        tap("Make a sample")
+        tap("Hear the line")
         pg.locator("dialog .playing").wait_for()
         assert len(fake.tasks) == before + 1
+        said = list(fake.tasks.values())[-1]["input"]["text"]
+        assert re.sub(r"\W", "", re.sub(r"\[.*?\]", "", said)) == re.sub(r"\W", "", line), (said, line)
         pg.locator("dialog .playing").click()
         tap("Hear Anneliese")
         pg.locator("dialog .playing").wait_for()
@@ -712,10 +733,10 @@ def main():
         tap("Use Anneliese")
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
-        tap("Record this line")
-        tap("Record")
+        # The audition was a real take, so the line needs no recording and costs nothing more.
         tap("Play")
         tap("Close")
+        assert len(fake.tasks) == before + 1
         assert list(fake.tasks.values())[-1]["input"] == {"text": "Do you see the light?", "voice_id": "ann"}
 
         # Switching back restores the first cast and its finished chapter.
@@ -1021,7 +1042,7 @@ def main():
         tab("cast")
         pg.get_by_role("button", name="Choose a voice").first.click()
         tap("Hear Mara")
-        tap("Make a sample")
+        tap("Hear the line")
         pg.locator("dialog .playing").wait_for()
         assert list(fake.router_takes[0]) == ["model", "voice", "input", "response_format"] and fake.router_takes[0]["response_format"] == "pcm"
         snap("open-voices")
