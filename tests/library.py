@@ -69,8 +69,11 @@ CHECKS = r"""async ([epub, locked, docx]) => {
     if (!(Math.abs(rms - .114) < .001) || x.some(v => !(Math.abs(v) < 3)) || Math.abs(x[0] - x.at(-1)) > step * 1.5 + .01) throw Error(`${k} ${rms} ${step} ${x[0] - x.at(-1)}`);
   }
   for (const k of Object.keys(B.EFFECTS)) { const x = B.effect(k); const top = x.reduce((m, v) => Math.max(m, Math.abs(v)), 0); if (!(top > .5 && top < .71)) throw Error(k + top); }
-  same(P.soundRequest({type: 'nano', model: P.SOUND_MODELS.nano}, 'A bell. ', true, 3).input.startsWith('[0.0s:3.0s] A single sound effect that starts right away: A bell. Nobody'), true);
+  same(P.soundRequest({type: 'nano', maker: 'seed', model: P.SOUND_MAKERS.seed.nano}, 'A bell. ', true, 3).input.startsWith('[0.0s:3.0s] A single sound effect that starts right away: A bell. Nobody'), true);
+  same(P.soundRequest({type: 'nano', maker: 'eleven', model: 'm'}, 'A latch. ', true, .5, .6), {model: 'm', input: 'A latch. Close and clear, no speech.', duration: .5, duration_seconds: .5, loop: false, prompt_influence: .6});
+  if (P.soundRequest({type: 'nano', maker: 'eleven', model: 'm'}, 'x'.repeat(400), false, 30).input.length > 450) throw Error('Longer than NanoGPT takes');
   same(P.soundCost({each: .3}, 45), .3);
+  same(P.soundCost({second: .002}, .5), .002);
   same(P.scoreOf('TEE/gemma4-31b:thinking', {gemma431b: [30, 1]}), [30, 1]);
   same(P.scoreOf('mistral/5-flash/chat', {gemini35flash: [40, 1], mistral5flash: [37, 1]}), [37, 1]);
   same(P.scoreOf('gemma-4-31b-it-fabled', {gemma431b: [30, 1]}), null);
@@ -261,15 +264,21 @@ def main():
         pg.get_by_role("button", name="Rain, Sea", exact=True).click()
         row("^Whole chapter")
         tap("Describe a sound")
+        # ElevenLabs is the usual maker, with a set price. The other one is a tap away.
+        pg.locator("dialog .price", has_text="$0.11").wait_for()
+        assert pg.get_by_label("Length").input_value() == "30" and pg.get_by_label("Made by").input_value() == "eleven"
+        snap("describe-eleven")
+        pg.get_by_label("Made by").select_option("seed")
         pg.get_by_text("About $0.10").wait_for()
         pg.get_by_label("Length").select_option("15")
         pg.get_by_text("About $0.06").wait_for()
         pg.get_by_label("What it sounds like").fill("Wind in an old lighthouse")
         snap("describe")
-        pg.locator("dialog").last.get_by_label("Close").click()
+        assert not pg.get_by_label("Follow my words").is_visible()
+        pg.locator("dialog").last.get_by_label("Close", exact=True).click()
         tap("Describe a sound")
         until(lambda: pg.get_by_label("What it sounds like").count() and pg.get_by_label("What it sounds like").input_value() == "Wind in an old lighthouse")
-        assert pg.get_by_label("Length").input_value() == "15"
+        until(lambda: pg.get_by_label("Length").input_value() == "15")
         fake.lose, before = True, len(fake.tasks)
         tap("Make it")
         pg.get_by_role("heading", name="Your sounds").wait_for()
@@ -280,6 +289,14 @@ def main():
         until(lambda: not pg.locator("dialog [role=status]").text_content())
         snap("made")
         tap("Save")
+        # Settings has the same choice.
+        tap("More")
+        row("^Settings")
+        row("^Sounds")
+        row("^ElevenLabs Sound Effects")
+        pg.get_by_role("button", name=re.compile("^Sounds.*ElevenLabs")).wait_for()
+        snap("makers")
+        tap("Close")
 
         # AI suggests sounds for the whole chapter, and only the ticked ones are made.
         # What you already have comes first and costs nothing.
@@ -301,7 +318,7 @@ def main():
         ids = {r["source"]: r["id"] for r in next(iter(state()["books"].values()))["chapters"][0]["rows"] if r.get("source")}
         fake.sounds = "\n".join(json.dumps(x) for x in [{"scene": 1, "name": "Rain", "use": "rain"}, {"scene": 2, "name": "Night shore", "make": "Waves on shingle at night."},
                                                         {"scene": 9, "name": "Nowhere", "make": "Lost"}, {"after": ids["She climbed the old stair slowly."], "name": "Slow steps", "make": "Slow steps on wood"},
-                                                        {"after": ids["It creaked."], "name": "Stair creaks", "make": "One old wooden stair creaks"}])
+                                                        {"after": ids["It creaked."], "name": "Stair creaks", "make": "One old wooden stair creaks", "seconds": 2}])
         pg.get_by_role("button", name=re.compile("^Wind in an old lighthouse|, Sea$")).last.click()
         tap("Let AI choose")
         # Guidance is optional. The wand sharpens it, Undo brings your own words back, and it is remembered.
@@ -326,12 +343,13 @@ def main():
         heading("Suggested sounds")
         assert pg.locator("dialog .item").count() == 4
         pg.locator("dialog .item", has_text="Slow steps").click()
-        pg.get_by_role("button", name="Add 3 sounds for about $0.13").wait_for()
+        pg.get_by_role("button", name="Add 3 sounds for about $0.12").wait_for()
         snap("ideas")
         before = len(fake.tasks)
-        tap("Add 3 sounds for about $0.13")
+        tap("Add 3 sounds for about $0.12")
         message("3 sounds added.")
         assert len(fake.tasks) == before + 2
+        assert [(x["model"], x["input"]["duration_seconds"], x["input"]["loop"]) for x in list(fake.tasks.values())[-2:]] == [("elevenlabs/sound-effects-v3/text-to-audio", 30, True), ("elevenlabs/sound-effects-v3/text-to-audio", 2, False)]
         c = next(iter(state()["books"].values()))["chapters"][0]
         # Everything made is easy to find: in the chapter's sound screen, with effects, and in one list.
         pg.get_by_role("button", name=re.compile("Night shore")).last.click()

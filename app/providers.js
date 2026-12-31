@@ -324,25 +324,40 @@ export async function render(v, key, req, job, save, allowed) {
   throw Error('Still waiting. Render again to keep checking. You will not be charged twice.');
 }
 
-// ---------- sounds from a description, by ByteDance Seed Audio ----------
-export const SOUND_MODELS = {spicy: 'bytedance/seed-audio-1.5/text-to-audio', nano: 'bytedance/seed-audio-1.0'};
+// ---------- sounds from a description ----------
+// Both services have both makers. Lengths are in seconds, first for effects, then for backgrounds, with the usual choice for each.
+export const SOUND_MAKERS = {
+  eleven: {name: 'ElevenLabs Sound Effects', about: 'Backgrounds that loop smoothly, effects from half a second, and a set price', is: /^elevenlabs\/sound-effects/i,
+    spicy: 'elevenlabs/sound-effects-v3/text-to-audio', nano: 'elevenlabs/sound-effects/v3', lengths: {true: [.5, 1, 2, 3, 5, 10, 20], false: [10, 20, 30]}, usual: {true: 3, false: 30}},
+  seed: {name: 'ByteDance Seed Audio', about: 'Longer backgrounds, up to 45 seconds', is: /seed-audio/i,
+    spicy: 'bytedance/seed-audio-1.5/text-to-audio', nano: 'bytedance/seed-audio-1.0', lengths: {true: [3, 6, 12], false: [15, 25, 45]}, usual: {true: 6, false: 25}},
+};
 // The listed price: per second, or the same for every sound. `most` is the highest amount one request can reach.
 export async function soundPrice(v, key) {
-  // Another Seed Audio takes over once the service has dropped this one.
-  const choose = (list, id) => { const on = list.filter(m => usable(m) && /seed-audio/i.test(m[id])); return on.find(m => m[id] === v.model) || newest(on); };
+  const {name, is, ...maker} = SOUND_MAKERS[v.maker], eleven = v.maker === 'eleven';
+  // Another version takes over once the service has dropped this one.
+  const choose = (list, id) => { const on = list.filter(m => usable(m) && is.test(m[id])); return on.find(m => m[id] === maker[v.type]) || newest(on); };
+  const gone = () => Object.assign(Error(`${v.type === 'nano' ? 'NanoGPT' : 'SpicyAPI'} does not offer ${name} right now.`), {gone: true});
   if (v.type === 'nano') {
-    const m = choose(await data(v.base + '/audio-models?detailed=true', key), 'id'), each = num(m?.pricing?.per_generation);
-    if (!m) throw Error('NanoGPT does not offer Seed Audio right now.');
-    return {model: m.id, each, most: each};
+    const m = choose(await data(v.base + '/audio-models?detailed=true', key), 'id'), each = num(m?.pricing?.per_generation), second = num(m?.pricing?.per_second);
+    if (!m) throw gone();
+    // It sets aside one second more than you ask for and gives back what is left.
+    return {model: m.id, ...(each == null ? {second, most: second * 31} : {each, most: each})};
   }
   const x = choose((await (await request(v.base + '/models?task=text-to-audio&limit=1000', {key})).json()).data.items, 'model'), p = num(x?.startingPrice?.price);
-  if (!x) throw Error('SpicyAPI does not offer Seed Audio right now.');
-  // It reserves six minutes for each request and then charges for the length it made.
-  return {model: x.model, ...(x.startingPrice?.unit === 'per_second' ? {second: p, most: p * 360} : {each: p, most: p})};
+  if (!x) throw gone();
+  // ElevenLabs costs exactly the length you ask for. Seed Audio reserves six minutes for each request and then charges for the length it made.
+  return {model: x.model, ...(x.startingPrice?.unit === 'per_second' ? {second: p, most: p * (eleven ? 30 : 360), exact: eleven} : {each: p, most: p})};
 }
-export const soundCost = (price, seconds) => price.each ?? price.second * seconds;
-export function soundRequest(v, text, effect, seconds) {
-  const what = text.trim().replace(/[.\s]+$/, ''), prompt = `[0.0s:${seconds}.0s] ` + (effect ? `A single sound effect that starts right away: ${what}. Nobody speaks. Only this sound, close and clear, then silence.`
+export const soundCost = (price, seconds) => price.each ?? price.second * Math.max(1, Math.ceil(seconds));
+// `follow` is how closely ElevenLabs keeps to the words, from 0 to 1.
+export function soundRequest(v, text, effect, seconds, follow) {
+  const what = text.trim().replace(/[.\s]+$/, '');
+  if (v.maker === 'eleven') {
+    const prompt = `${what.slice(0, 400)}. ${effect ? 'Close and clear, no speech.' : 'Steady and even, no speech.'}`, more = {duration_seconds: seconds, loop: !effect, ...(follow && {prompt_influence: follow})};
+    return v.type === 'nano' ? {model: v.model, input: prompt, duration: seconds, ...more} : {model: v.model, input: {prompt, ...more}};
+  }
+  const prompt = `[0.0s:${seconds}.0s] ` + (effect ? `A single sound effect that starts right away: ${what}. Nobody speaks. Only this sound, close and clear, then silence.`
     : `Steady background sound to sit quietly under a narrator: ${what}. Nobody speaks. The level stays even from start to end, with no sudden sounds.`);
   return v.type === 'nano' ? {model: v.model, input: prompt} : {model: v.model, input: {prompt, output_format: 'mp3'}};
 }
