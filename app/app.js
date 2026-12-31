@@ -512,7 +512,7 @@ const keepLine = () => {
 function keepCard() {
   const k = K.state, paid = books.some(b => !b.sample && (b.spent?.takes || b.spent?.sounds)) || shelf.some(x => x.text) || [...have].some(x => !/^(mix|sound) /.test(x));
   const card = (title, text, ...buttons) => h('div', {className: 'card keep'}, h('div', {className: 'row'}, icon('folder'), h('div', {className: 'grow'}, h('b', {}, title), h('small', {}, text))), h('div', {className: 'row'}, buttons.filter(Boolean)));
-  if (k.mode && k.paused) return k.asked ? card('Automatic saving is paused', `Allow the app to use “${k.handle.name}” again.`, btn('Turn back on', () => K.resume().catch(e => say(e.message, true)), 'even strong')) : null;
+  if (k.mode && k.paused) return k.asked ? card('Automatic saving is paused', `Allow the app to use “${k.handle.name}” again, or save to Downloads, which needs no folder permission.`, btn('Use Downloads', useDownloads, 'even quiet'), btn('Turn back on', () => K.resume().catch(e => say(e.message, true)), 'even strong')) : null;
   if (k.mode && (k.gone || k.error)) return card('Automatic saving stopped', keepLine(), !k.gone && k.mode === 'folder' && btn('Change folder', chooseFolder, 'even quiet'), btn(k.gone ? 'Choose a folder' : 'Try again', k.gone ? chooseFolder : () => K.save(), 'even strong'));
   if (k.mode || !paid || Date.now() - k.later < 14 * 864e5) return null;
   return card('Keep your recordings safe', 'They are only in this browser. Clearing its data would delete them.', btn('Not now', async () => { await K.later(); draw(); }, 'even quiet'), btn(K.canFolder() ? 'Choose a folder' : 'Save automatically', K.canFolder() ? chooseFolder : useDownloads, 'even strong'));
@@ -539,7 +539,7 @@ function keepMenu() {
   if (!k.mode) return K.canFolder() ? chooseFolder() : useDownloads();
   if (k.gone) return chooseFolder();
   if (k.paused) return K.resume().catch(e => say(e.message, true));
-  menu('Automatic saving', [['Save now', keepLine(), async () => { say('Saving'); await K.save(); say(keepLine(), !!(K.state.error || K.state.gone)); }], K.canFolder() && [k.mode === 'folder' ? 'Change the folder' : 'Use a folder instead', 'Files already saved stay where they are', chooseFolder], ['Turn off', 'Files already saved stay on your phone', async () => { await K.off(); draw(); }]]);
+  menu('Automatic saving', [['Save now', keepLine(), async () => { say('Saving'); await K.save(); say(keepLine(), !!(K.state.error || K.state.gone)); }], K.canFolder() && [k.mode === 'folder' ? 'Change the folder' : 'Use a folder instead', 'Files already saved stay where they are', chooseFolder], k.mode === 'folder' && ['Save to Downloads instead', 'Needs no folder permission. Recordings arrive as zip files after each job.', useDownloads], ['Turn off', 'Files already saved stay on your phone', async () => { await K.off(); draw(); }]]);
 }
 async function backup() {
   await work('Making a backup', async job => {

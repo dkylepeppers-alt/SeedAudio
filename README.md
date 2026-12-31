@@ -42,7 +42,7 @@ The app asks for a service's key the first time it is needed. It encrypts each k
 
 ## Your data
 
-Books, recordings and keys stay in your browser, and text goes only to the services you choose. Clearing the site's data would delete them, so the app can keep a copy for you: choose a folder once, and every recording, script and finished chapter is saved there by itself. On a phone whose browser cannot open folders, the copies go to Downloads instead. If your phone takes the permission back, your next tap asks for it again and saving carries on. **Restore backup** brings everything back. Keys are never part of a backup.
+Books, recordings and keys stay in your browser, and text goes only to the services you choose. Clearing the site's data would delete them, so the app can keep a copy for you: choose a folder once, and every recording, script and finished chapter is saved there by itself. On a phone whose browser cannot open folders, the copies go to Downloads instead. If your phone takes the permission back, your next tap asks for it again and saving carries on. **Settings > Automatic saving > Save to Downloads instead** needs no folder permission. **Restore backup** brings everything back. Keys are never part of a backup.
 
 The book menu shows what each book has cost so far, including the AI writing. **Settings > Storage** clears earlier takes and unused sounds.
 

@@ -177,6 +177,17 @@ def main():
         (site / "app.js").write_bytes(whole + b"\n// new")
         pg.reload()
         became("5")
+        # Downloads needs no folder, so nothing is asked after a restart.
+        tap("More")
+        row("^Settings")
+        row("^Automatic saving is on")
+        row("^Save to Downloads instead")
+        message("From now on, new work goes to Downloads")
+        pg.reload()
+        pg.get_by_role("button", name=re.compile("^One")).click()
+        pg.wait_for_timeout(300)
+        assert pg.evaluate("asks") == 0
+        tap("Back")
         # Still opens with no connection.
         ctx.set_offline(True)
         pg.reload()
