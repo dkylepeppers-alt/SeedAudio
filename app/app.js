@@ -218,7 +218,7 @@ const keyFor = base => S.vault.keys[P.hostOf(base)] || '';
 const serviceName = base => ({'api.spicyapi.ai': 'SpicyAPI', 'nano-gpt.com': 'NanoGPT', 'openrouter.ai': 'OpenRouter', 'api.openai.com': 'OpenAI',
   'generativelanguage.googleapis.com': 'Google Gemini'})[P.hostOf(base)] || P.hostOf(base);
 // "google/gemini-3.8-flash/chat" reads as "Gemini 3.8 Flash".
-const modelName = m => (m.replace(/\/(chat|text-to-[a-z]+)$/, '').replace(/\/(v[\d.]+)$/, '-$1').split('/').pop() || m).split('-').map(w => /^(gpt|tts|ai|hd)$/i.test(w) ? w.toUpperCase() : w[0]?.toUpperCase() + w.slice(1)).join(' ');
+const modelName = m => (m.replace(/\/(chat|text-to-[a-z]+)$/, '').replace(/\/(v[\d.]+)$/, '-$1').split('/').pop() || m).split('-').map(w => /^(gpt|tts|ai|hd)$/i.test(w) ? w.toUpperCase() : w[0]?.toUpperCase() + w.slice(1)).join(' ').replace(/^Elevenlabs/, 'ElevenLabs');
 const pasteInto = input => btn('Paste', async () => {
   try { const t = await navigator.clipboard.readText(); if (t) { input.value = t; input.dispatchEvent(new Event('input')); } } catch { input.focus(); }
 }, 'wide', 'paste');
@@ -705,7 +705,7 @@ function planned(kind, {redo = '', rows = null, fresh = false} = {}) {
   const some = (list, size, prompt, each) => { for (const part of C.batches(list, size)) add(prompt(part), part.length * each); };
   if (kind === 'sounds') add(C.soundPrompt(scenes(c), B.BEDS, B.EFFECTS, ownSounds()), 700);
   if (['prepare', 'cast'].includes(kind) || kind === 'direct' && !isCast(c)) for (const part of C.sections(c.source)) add(C.castPrompt(b, part, voiceChoices(), starredIds()), 600);
-  if (['prepare', 'words'].includes(kind) || kind === 'direct' && !redo && !c.words) for (const part of C.batches(c.rows, C.WORDS)) add(C.wordPrompt(b, part), 250);
+  if (['prepare', 'words'].includes(kind) || kind === 'direct' && !redo && !c.words) for (const part of C.batches(c.rows, C.WORDS)) add(C.wordPrompt(b, part, P.readsIpa(settings.voice)), 250);
   if (['prepare', 'direct'].includes(kind)) {
     if (redo !== 'performance') some(all.filter(r => redo || C.needsSpeaker(r)), C.SPEAKERS, part => C.speakerPrompt(b, c.rows, part), 22);
     some(all.filter(r => redo || !r.instructions), C.DIRECTIONS, part => C.directPrompt(b, c.rows, part, tagSet()), 75);
@@ -903,7 +903,7 @@ async function eachPart(job, title, rows, size, prompt, apply) {
   return [...notes, ...lostTags(lost)];
 }
 // The take a line has now, as it is remembered once the line changes.
-const takeNow = (b, r) => recordedIn(b, r) ? {key: P.takeKey(settings.voice, b, r), version: r.version, role: r.role, text: r.text ?? null, instructions: r.instructions, say: r.say ? {...r.say} : null} : null;
+const takeNow = (b, r) => recordedIn(b, r) ? {key: P.takeKey(settings.voice, b, r), version: r.version, role: r.role, text: r.text ?? null, instructions: r.instructions, say: r.say ? {...r.say} : null, ...r.ipa && {ipa: {...r.ipa}}} : null;
 const keepOld = (b, r, was) => { if (was && P.takeKey(settings.voice, b, r) !== was.key && !r.takes?.some(t => t.key === was.key)) r.takes = [...r.takes || [], was]; };
 // Whatever changes recorded lines goes through here, so what was paid for stays within reach.
 function keeping(b, rows, change) {
@@ -922,7 +922,7 @@ const perform = (job, all) => {
     part => C.directPrompt(b, rows, part, tagSet()), (part, got) => keeping(b, part, () => C.applyDirection(part, got, tagSet())));
 };
 // The script as it was before AI directed it again. Going back swaps the two, so nothing is ever lost.
-const SCRIPT = ['version', 'role', 'who', 'text', 'instructions', 'say', 'why', 'gap_ms'];
+const SCRIPT = ['version', 'role', 'who', 'text', 'instructions', 'say', 'ipa', 'why', 'gap_ms'];
 const scriptNow = c => C.speeches(c.rows).map(r => ({id: r.id, ...Object.fromEntries(SCRIPT.filter(k => r[k] !== undefined).map(k => [k, r[k]]))}));
 async function swapScript(b, c) {
   if (locked(true) || !c.redone) return;
@@ -947,7 +947,7 @@ async function findWords(job) {
     stage('Checking tricky words', 'Names, initials, numbers and odd spellings', i * C.WORDS, rows);
     for (let tries = 1; ; tries++) {
       try {
-        const got = C.applyWords(b, part, C.readWords(await askWriter(C.guided(C.wordPrompt(b, part), job.guide))), usedInRecording(b));
+        const got = C.applyWords(b, part, C.readWords(await askWriter(C.guided(C.wordPrompt(b, part, P.readsIpa(settings.voice)), job.guide))), usedInRecording(b));
         added.push(...got.added); held.push(...got.held);
         break;
       } catch (e) { if (!e.unreadable || tries === 3) throw e; }
@@ -1020,7 +1020,7 @@ function tagSheet() {
     tagPass(rows, fresh);
   };
   const msg = h('p', {className: 'bad', role: 'alert'});
-  const d = sheet('Tags', h('p', {className: 'soft'}, `${n ? `This chapter has ${count(n, 'tag')}.` : 'This chapter has no tags yet.'} A second pass goes over the script again for tags only: sighs, laughs, whispers and changes of tone. Words and directions stay the same.`), skipped > 0 && h('p', {className: 'soft'}, `${count(skipped, 'tag')} here ${skipped > 1 ? 'are' : 'is'} beyond ${modelName(settings.voice.model)}. The script keeps ${skipped > 1 ? 'them' : 'it'} for other models and leaves ${skipped > 1 ? 'them' : 'it'} out of the recording.`), guideField('tags'), price.el, msg,
+  const d = sheet('Tags', h('p', {className: 'soft'}, `${n ? `This chapter has ${count(n, 'tag')}.` : 'This chapter has no tags yet.'} A second pass goes over the script again for tags only: ${tagSet().effects ? 'tone, accents, sighs and laughs, and sounds such as a slammed door, which the voice makes itself' : 'sighs, laughs, whispers and changes of tone'}. Words and directions stay the same.`), skipped > 0 && h('p', {className: 'soft'}, `${count(skipped, 'tag')} here ${skipped > 1 ? 'are' : 'is'} beyond ${modelName(settings.voice.model)}. The script keeps ${skipped > 1 ? 'them' : 'it'} for other models and leaves ${skipped > 1 ? 'them' : 'it'} out of the recording.`), guideField('tags'), price.el, msg,
     btn('Add more tags', run(false), 'main', 'spark'), btn('Redo all tags', run(true), 'wide'),
     chapter.retagged?.length > 0 && btn('Undo the last tag pass', async () => {
       const byId = new Map(all.map(r => [r.id, r]));
@@ -1072,7 +1072,7 @@ function pasteSheet(kind) {
   function step(i) {
     const {part, who, words} = parts[i] || {};
     const kind = cast ? 'cast' : retagging ? 'tags' : words ? 'words' : 'direct';
-    const prompt = cast ? C.castPrompt(b, chapter.source, voiceChoices(), starredIds()) : retagging ? C.tagPrompt(b, chapter.rows, part, tagSet(), false) : words ? C.wordPrompt(b, part) : who ? C.speakerPrompt(b, chapter.rows, part) : C.directPrompt(b, chapter.rows, part, tagSet());
+    const prompt = cast ? C.castPrompt(b, chapter.source, voiceChoices(), starredIds()) : retagging ? C.tagPrompt(b, chapter.rows, part, tagSet(), false) : words ? C.wordPrompt(b, part, P.readsIpa(settings.voice)) : who ? C.speakerPrompt(b, chapter.rows, part) : C.directPrompt(b, chapter.rows, part, tagSet());
     const area = h('textarea', {rows: 6, placeholder: 'Paste the whole reply here'}), msg = h('p', {className: 'bad', role: 'alert'});
     const copy = btn('Copy the request', async () => {
       try { await navigator.clipboard.writeText(C.guided(prompt, guideOf(chapter, kind))); copy.textContent = 'Copied ✓'; }
@@ -1178,17 +1178,26 @@ function editWords() {
   function fill() {
     const list = wordList();
     d.fill('Pronunciation', h('p', {className: 'soft'}, list.length ? 'Tap a word to change how it is said.' : 'Names, initials, numbers and words like “lead” that a voice could get wrong.'),
-      list.length > 0 && h('div', {className: 'group'}, list.map(x => listRow(null, `${x.word} → ${x.say}`,
+      list.length > 0 && h('div', {className: 'group'}, list.map(x => listRow(null, `${x.word} → ${P.readsIpa(settings.voice) && ipaOf(x) ? `/${ipaOf(x)}/` : x.say}`,
         [x.why, x.row ? `Only line ${lines().indexOf(x.row) + 1}` : inChapter ? x.rows.length ? count(x.rows.length, 'line') + ' here' : 'Not in this chapter' : count(x.all.length, 'line')].filter(Boolean).join(' · '), () => editWord(x, fill)))),
       inChapter && btn(chapter.words ? 'Check for tricky words again' : 'Find tricky words with AI', () => { d.shut(); brief('words', 'Find tricky words', 'AI looks for names, initials, numbers and other words a voice could get wrong.', autoWords); }, 'main', 'spark'),
       btn('Add a word', () => editWord(null, fill), 'wide', 'plus'));
   }
   fill();
 }
+// Exact sounds for a word, beside its respelling. Eleven v4 uses them, other voices use the respelling.
+const ipaOf = x => (x.row || book).ipa?.[x.word] || '';
+function setIpa(at, word, ipa) {
+  const {[word]: _, ...rest} = at.ipa || {};
+  if (ipa) rest[word] = ipa;
+  if (Object.keys(rest).length) at.ipa = rest; else delete at.ipa;
+}
 function editWord(x, done) {
   const word = h('input', {value: x?.word || '', autocomplete: 'off', autocapitalize: 'none', placeholder: 'Siobhan'}), say = h('input', {value: x?.say || '', autocomplete: 'off', autocapitalize: 'none', placeholder: 'shivawn'});
+  const exact = P.readsIpa(settings.voice), ipa = h('input', {value: x ? ipaOf(x) : '', autocomplete: 'off', autocapitalize: 'none', placeholder: 'ʃɪˈvɔːn'});
   const msg = h('p', {className: 'bad', role: 'alert'}), used = x ? x.all.filter(recorded).length : 0;
   const drop = () => {
+    setIpa(x.row || book, x.word);
     if (x.row) { delete x.row.say[x.word]; if (!Object.keys(x.row.say).length) delete x.row.say; }
     else delete book.pronunciation[x.word];
   };
@@ -1197,8 +1206,12 @@ function editWord(x, done) {
     const w = word.value.trim();
     if (!w) throw Error('Enter the word first.');
     return C.sayPrompt(book, w, x ? x.all : book.chapters.flatMap(c => C.speeches(c.rows)).filter(r => C.hasWord(r, w)), was);
-  }, {read: C.readSay, busy: 'Working out how it is said', done: 'Suggested.'}),
-    h('p', {className: 'soft'}, 'Spell it the way it sounds, in small letters. For initials, put spaces between them: V H F.'),
+  }, {read: C.readSay, busy: 'Working out how it is said', done: 'Suggested.'}), exact && magic('Exact sounds, in IPA (optional)', ipa, 'Suggest the exact sounds', () => {
+    const w = word.value.trim();
+    if (!w) throw Error('Enter the word first.');
+    return C.ipaPrompt(w, say.value.trim(), x ? x.all : book.chapters.flatMap(c => C.speeches(c.rows)).filter(r => C.hasWord(r, w)));
+  }, {read: C.readIpa, busy: 'Working out the sounds', done: 'Suggested.'}),
+    h('p', {className: 'soft'}, 'Spell it the way it sounds, in small letters. For initials, put spaces between them: V H F.' + (exact ? ` ${modelName(settings.voice.model)} uses the exact sounds when there are any, and other voices use the respelling.` : '')),
     used > 0 && h('p', {className: 'soft'}, `${count(used, 'recorded line')} will need recording again if you change this.`), msg,
     btn('Save', async () => { if (await keepWord()) await finish(); }, 'main'),
     x?.rows.length > 0 && btn('Try it in a line', async () => {
@@ -1210,10 +1223,13 @@ function editWord(x, done) {
     x && btn('Remove', async () => { drop(); await finish(); }, 'quiet wide bad'));
   async function keepWord() {
     const w = word.value.trim(), t = say.value.trim();
-    if (!w || !t) { msg.textContent = 'Fill in both boxes.'; return false; }
+    if (!w || !t) { msg.textContent = 'Fill in how it is written and how it is said.'; return false; }
+    const sounds = exact ? C.cleanIpa(ipa.value) : x ? ipaOf(x) : '';
+    if (exact && ipa.value.trim() && !sounds) { msg.textContent = 'The exact sounds can only hold phonetic letters and marks.'; return false; }
     if (x) drop();
     if (x?.row) { x.row.say = {...x.row.say, [w]: t}; if (x.why) x.row.why = {...x.row.why, [w]: x.why}; }
     else { book.pronunciation[w] = t; if (x?.why) book.why = {...book.why, [w]: x.why}; }
+    setIpa(x?.row || book, w, sounds);
     return true;
   }
 }
@@ -1319,7 +1335,7 @@ function scriptView() {
   const some = said.size > 1 || n.problem > 0 && done || n.unrecorded > 0 && n.unrecorded < all.length;
   const choose = () => menu('Show', [show1('', 'All lines', all.length), n.problem > 0 && done && show1('problem', 'Problems', n.problem), n.unrecorded > 0 && n.unrecorded < all.length && show1('unrecorded', 'Not recorded', n.unrecorded), ...said.size > 1 ? [...said].sort((a, b) => b[1] - a[1]).map(([name, k]) => show1('@' + name, name, k)) : []]);
   const tools = () => menu('Script tools', [['Pronunciation', tricky ? `${count(tricky, 'word')} respelled in this chapter` : 'Names, initials and words a voice could get wrong', editWords],
-    done && tagSet().size > 0 && ['Tags', tagged ? `${count(tagged, 'sigh, laugh or whisper', 'sighs, laughs and whispers')} in the script` : 'Sighs, laughs, whispers and changes of tone', tagSheet]]);
+    done && tagSet().size > 0 && ['Tags', tagged ? `${tagSet().open ? count(tagged, 'tag') : count(tagged, 'sigh, laugh or whisper', 'sighs, laughs and whispers')} in the script` : tagSet().effects ? 'Tone, sighs, laughs and sounds the voice makes' : 'Sighs, laughs, whispers and changes of tone', tagSheet]]);
   // Each scene opens with the sound under it.
   const beds = new Map(), starts = new Map();
   if (!by) for (const scene of scenes(chapter)) { const x = bedOf(chapter, scene); if (x) { starts.set(scene, scene[0]); beds.set(scene[0], {scene, x}); } }
@@ -1391,6 +1407,7 @@ function putBack(r, t) {
   Object.assign(r, {version: t.version, role: t.role, instructions: t.instructions});
   if (t.text == null) delete r.text; else r.text = t.text;
   if (t.say) r.say = {...t.say}; else delete r.say;
+  if (t.ipa) r.ipa = {...t.ipa}; else delete r.ipa;
   return r;
 }
 function takeList(r, now, others, again) {
@@ -1438,12 +1455,13 @@ async function openLine(r) {
     r.role = who || null;
     r.instructions = how.value.trim();
     if (!t || t === C.unquote(r.source)) delete r.text; else r.text = t;
+    C.noteFree(r, tagSet());
     if (+gap.value !== Math.min(r.gap_ms, 3000)) r.gap_ms = +gap.value;
     r.gain_db = +db.value;
     keepTake();
     if (JSON.stringify(r) !== before) { delete r.error; await saveBook(); draw(); }
   };
-  const url = blob && URL.createObjectURL(blob), was = blob && {key, version: r.version, role: r.role, text: r.text ?? null, instructions: r.instructions, say: r.say ? {...r.say} : null};
+  const url = blob && URL.createObjectURL(blob), was = blob && {key, version: r.version, role: r.role, text: r.text ?? null, instructions: r.instructions, say: r.say ? {...r.say} : null, ...r.ipa && {ipa: {...r.ipa}}};
   // Before a recorded line changes, the take it had is noted down, so you can go back to it.
   const keepTake = () => { if (was && P.takeKey(settings.voice, book, r) !== key && !r.takes?.some(t => t.key === key)) r.takes = [...r.takes || [], was]; };
   const others = await takesOf(r, key);
@@ -1459,7 +1477,8 @@ async function openLine(r) {
       C.applyTags([draft], got, tagSet(), false);
       if (C.tagCount(draft) <= had) throw Error('This line is fine without more tags.');
       return draft.text;
-    }}) : field('Words', words), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), magic('How to say it', how, 'Improve this direction', note => C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), note)),
+    }}) : field('Words', words), tagSet().open && h('p', {className: 'soft'}, tagSet().effects ? 'Put a direction or a sound in brackets where it belongs, like [barely a whisper] or [door slams]. The voice makes both.' : 'Put a direction in brackets where it belongs, in your own words, like [barely a whisper].'), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), magic('How to say it', how, 'Improve this direction', note => C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), note)),
+    undirectable(settings.voice) && h('p', {className: 'soft'}, `${modelName(settings.voice.model)} hears only the words${tagSet().size ? ' and tags. The wand on the words turns this direction into tags.' : ', not this direction.'}`),
     listRow(icon('note'), 'Sound after this line', soundName(r.fx), () => { d.shut(); effectSheet(r); }, 'next', 'card'),
     h('details', {}, h('summary', {}, 'Pause and volume'), gapField, dbField),
     others.length > 0 && takeList(r, was, others, () => { d.shut(); openLine(r); }),
@@ -1854,7 +1873,7 @@ const addIdeas = (chosen, terms) => work('Adding sounds', async job => {
 });
 // One sheet for one sound: pick what you have, or make something new. `trial` gets the choice and returns something to listen to.
 // `same` names the chapter's sound where a scene can simply follow it. That choice is undefined, and silence is null.
-function pickSound(title, {now, effect, near, trial, keep, same}) {
+function pickSound(title, {now, effect, near, trial, keep, same, voiced}) {
   if (locked()) return;
   const kinds = Object.entries(effect ? B.EFFECTS : B.BEDS).map(([k, v]) => [k, [v].flat()]), usual = effect ? -6 : -20, msg = h('p', {className: 'soft', role: 'status'});
   let pick = now ? {...now} : now, turn = 0, url, making = false;
@@ -1885,7 +1904,7 @@ function pickSound(title, {now, effect, near, trial, keep, same}) {
     const row = (title, small, on, use) => { const b = listRow(null, title, small, async () => { await use(); paint(); play(null); }, on ? 'check' : null, on ? 'on' : ''); b.setAttribute('aria-pressed', on); return b; };
     const mine = shelfOf(effect);
     if (pick?.file && !mine.some(x => x.file === pick.file)) mine.unshift(pick);
-    have.replaceChildren(h('div', {className: 'group'}, same != null && row('Same as the chapter', same, pick === undefined, () => { pick = undefined; }), row('None', '', pick === null || pick === undefined && same == null, () => { pick = null; })),
+    have.replaceChildren(...voiced ? [listRow(icon('spark'), 'Let the voice make it', `${modelName(settings.voice.model)} can play a sound as it speaks. Nothing extra to make.`, async () => { voice.pause(); if (await voiced()) d.shut(); }, 'next', 'card')] : [], h('div', {className: 'group'}, same != null && row('Same as the chapter', same, pick === undefined, () => { pick = undefined; }), row('None', '', pick === null || pick === undefined && same == null, () => { pick = null; })),
       ...mine.length ? [h('h2', {}, 'Your sounds'), h('div', {className: 'group'}, mine.map(x => row(soundName(x), '', pick?.file === x.file, () => { pick = {file: x.file, name: x.name, db: pick?.db ?? usual}; })))] : [],
       h('h2', {}, 'Comes with the app'), h('div', {className: 'group'}, kinds.map(([k, [name, small]]) => row(name, small, pick?.kind === k, () => { pick = {kind: k, db: pick?.db ?? usual}; }))),
       filePick('Use a file from my phone', 'audio/*', async f => { msg.textContent = 'Opening your sound'; try { pick = await ownSound(f, effect); paint(); play(null); } catch (e) { msg.textContent = e.message; } }, 'button wide', 'file'));
@@ -1915,7 +1934,18 @@ function setScene(c, scene, x) {
   if (x !== undefined) c.scenes[scene[0].id] = x;
   if (!Object.keys(c.scenes).length) delete c.scenes;
 }
-const effectSheet = r => pickSound('Sound after this line', {now: r.fx, effect: true, near: [r], trial: x => trialOf([r], null, x), keep: async x => { if (x) r.fx = x; else delete r.fx; await saveBook(); draw(); }});
+// Some voices make sounds of the scene while they speak, so there is nothing separate to make or pay for.
+async function voicedSound(r) {
+  const text = await askText('What should be heard?', '', {placeholder: 'door slams', maxLength: 50, autocapitalize: 'none'}, h('p', {className: 'soft'}, 'A few plain words. It comes at the end of the line. To move it, open the line and put the brackets somewhere else.'));
+  if (!text) return false;
+  const tag = '[' + text.toLowerCase().replace(/[^a-z]+/g, ' ').trim() + ']';
+  if (!P.hearable(tag)) { say('Use up to six plain words for something you can hear, such as “door slams”.', true); return false; }
+  keeping(book, [r], () => { r.text = `${r.text ?? C.unquote(r.source)} ${tag}`; C.noteFree(r, tagSet()); });
+  await saveBook(); draw();
+  say(`${modelName(settings.voice.model)} will make “${tag.slice(1, -1)}” when you record this line.`);
+  return true;
+}
+const effectSheet = r => pickSound('Sound after this line', {voiced: tagSet().effects && (() => voicedSound(r)), now: r.fx, effect: true, near: [r], trial: x => trialOf([r], null, x), keep: async x => { if (x) r.fx = x; else delete r.fx; await saveBook(); draw(); }});
 const wholeSheet = () => { const c = chapter; pickSound('Whole chapter', {now: c.bed, effect: false, near: lines(), trial: x => trialOf(lines(), x), keep: async x => { if (x) c.bed = x; else delete c.bed; await saveBook(); draw(); }}); };
 function sceneSheet(scene, i) {
   const c = chapter, k = sceneKey(c, scene);
@@ -2397,7 +2427,7 @@ const KINDS = {
   sound: {title: 'Sounds', services: P.SOUNDS, list: P.soundModels, does: 'sounds', about: 'Makes new backgrounds, effects and music from your words.'},
 };
 // Some voices take no written directions, only the words and perhaps tags.
-const undirectable = v => !!v.model && (v.fields ? !v.fields.instructions : v.type === 'openrouter' && !v.directs);
+const undirectable = v => !!v.model && !P.directed(v);
 const chosenName = kind => { const {name, model} = settings[kind]; return name && name !== model ? name : modelName(model); };
 const offers = type => { const all = Object.values(KINDS).filter(k => k.services[type]).map(k => k.does); return all.length < 2 ? all[0] : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`; };
 // Makes sure there is a model for each kind before a job that needs it. False when you back out.
@@ -2450,7 +2480,7 @@ async function freshVoice() {
 }
 // Only Seed voices used to get tags. Lines recorded with another model before that stay recorded, once per model.
 async function adoptTakes(v, again) {
-  const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model;
+  const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + (/fish-audio\/s3/i.test(v.model) ? ' tags' : ''); // Fish S3 got its tags later than the rest.
   if (done.includes(id) && !again) return;
   for (const b of books) for (const c of b.chapters) for (const r of C.speeches(c.rows)) {
     const old = r.role && P.plainKey(v, b, r), k = old && P.takeKey(v, b, r);

@@ -88,6 +88,26 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   same(P.tagWriter({model: 'minimax/speech-02-turbo'}) + '', 'null');
   same([...P.performed({model: 'minimax/speech-2.8-hd/text-to-speech'}, tags)].join(), '[sighs]');
   same([...P.performed({model: 'tts-1'}, tags)].length + '', '0');
+  // ElevenLabs and Fish Audio take tags in anyone's words, and ElevenLabs also makes sounds. Other voices never hear those tags.
+  const nano = model => ({type: 'nano', model}), free = P.performed(nano('elevenlabs/eleven-v4'), tags), fish = P.performed(nano('fish-audio/s3-pro'), tags);
+  same([free.open, free.effects, free.told, fish.open, fish.effects, P.performed({model: C.SEED}, tags).open].join(), 'true,true,false,true,false,');
+  const er = {id: 't0001', role: 'Ann', source: '“Wait. Who is there?”', version: 1};
+  C.applyDirection([er], C.readLines('{"id":"t1","instructions":"Afraid.","tags":[{"tag":"Low, gravelly voice","before":"Wait"},{"tag":"door slams","before":"Who is"},{"tag":"tense music","before":"there"},{"tag":"sighs","before":"END"}]}'), free);
+  same(er.text, '[low gravelly voice]Wait. [door slams]Who is there?[sighs]');
+  same(er.free.join(), '[low gravelly voice],[door slams]');
+  same(C.spokenText(er, {}, P.tagWriter(nano('elevenlabs/eleven-v4'))), '[low gravelly voice] Wait. [door slams] Who is there? [sighs]');
+  same(C.spokenText(er, {}, P.tagWriter({model: C.SEED})), 'Wait. Who is there?[sighs]');
+  same(C.spokenText(er, {}, P.tagWriter(nano('gemini-3.1-flash-tts-preview'))), 'Wait. Who is there? [sighs]');
+  const ask = (t, rows = [er]) => C.directPrompt({roles: []}, rows, rows, t), told = P.performed({type: 'spicy', model: 'elevenlabs/v4/text-to-speech', fields: {instructions: true}}, tags);
+  same([ask(free).includes('door slams'), ask(free).includes('hears only the words'), ask(told).includes('hears only the words'), ask(fish).includes('door slams'), ask(tags).includes('Allowed tags: whispering')].join(), 'true,true,false,false,true');
+  // Eleven v4 reads exact sounds. Every other voice keeps the respelling, and a line's own reading wins.
+  const ib = {roles: [], pronunciation: {Mara: 'mah-ra'}}, ir = C.speeches(C.split('Siobhan’s lead met Mara and Ross’s van.')), v4 = P.tagWriter(nano('elevenlabs/eleven-v4'));
+  if (!C.wordPrompt(ib, ir, true).includes('- Mara: mah-ra') || C.wordPrompt(ib, ir).includes('ipa')) throw Error('The word request is wrong');
+  C.applyWords(ib, ir, C.readWords('{"word":"Siobhan","say":"shivawn","ipa":"/ʃɪˈvɔːn/"}\n{"word":"Mara","say":"mah-ra","ipa":"ˈmɑːrə"}\n{"word":"Ross","say":"ross","ipa":"rɒs"}\n{"word":"lead","say":"led","ipa":"LED","id":"t1"}'), () => false);
+  same(C.spokenText(ir[0], ib.pronunciation, v4, ib.ipa), '/ʃɪˈvɔːnz/ led met /ˈmɑːrə/ and /rɒsɪz/ van.');
+  same(C.spokenText(ir[0], ib.pronunciation, P.tagWriter(nano('Elevenlabs-V3')), ib.ipa), 'shivawn’s led met mah-ra and ross’s van.');
+  same(C.spokenText({...ir[0], say: {...ir[0].say, Mara: 'marra'}}, ib.pronunciation, v4, ib.ipa).includes('met marra and') + '', 'true');
+  same(ask(free, [{...er, fx: {kind: 'knock'}}]).includes('"sound_after":"knock"') + '', 'true');
   same(JSON.stringify(P.voiceInfo('Emily_v3.1', 'Emily (female, English)')), '{"id":"Emily_v3.1","name":"Emily","sex":"Female","accent":"English"}');
   same(JSON.stringify(P.voiceInfo('ara', 'Ara · female · multilingual')), '{"id":"ara","name":"Ara","sex":"Female"}');
   same(P.voiceInfo('Calm_Woman').name, 'Calm Woman');

@@ -683,6 +683,36 @@ def main():
         pg.reload()
         heading("The Lamp Room")
         assert set(kept) <= set(state()["audio"])
+        # Eleven v4 makes a sound of the scene as it speaks, so an effect needs nothing made or bought.
+        row("^The Stair")
+        tab("script")
+        pg.locator(".line", has_text="Night came.").click()
+        pg.get_by_text(re.compile("like .barely a whisper. or .door slams.")).wait_for()
+        pg.get_by_text(re.compile("hears only the words and tags")).wait_for()
+        snap("eleven-line")
+        row("^Sound after this line")
+        snap("eleven-effect")
+        calls = len(fake.calls)
+        row("^Let the voice make it")
+        pg.get_by_label("What should be heard?").fill("Door slams!")
+        snap("eleven-sound")
+        tap("Save")
+        message("will make “door slams” when you record this line.")
+        said = [r for r in next(iter(state()["books"].values()))["chapters"][0]["rows"] if r.get("source") == "Night came."][0]
+        assert said["text"].endswith("Night came. [door slams]") and said["free"] == ["[door slams]"] and len(fake.calls) == calls, said
+        pg.locator(".cue", has_text="door slams").wait_for()
+        # It also reads exact sounds, kept beside the respelling that other voices use.
+        tap("Tools")
+        row("^Pronunciation")
+        tap("Add a word")
+        pg.get_by_label("Written as").fill("Night")
+        pg.get_by_label("Said as").fill("nite")
+        pg.get_by_label("Exact sounds, in IPA (optional)").fill("/naɪt/")
+        snap("eleven-ipa")
+        tap("Save")
+        pg.get_by_role("button", name=re.compile("^Night → .naɪt.")).wait_for()
+        assert next(iter(state()["books"].values()))["ipa"] == {"Night": "naɪt"}
+        tap("Close")
 
         # An update never swaps a model. Whoever had chosen, or was using what the app used to fill in, keeps it. A new phone starts with no choice made.
         def begin(settings, book):

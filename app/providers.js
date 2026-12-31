@@ -38,11 +38,16 @@ export function demosFor(v, demos) {
 }
 // Which models perform tags, and how each one writes them. The script keeps one set of names, so switching models keeps the acting.
 // Some models read a tag they do not know aloud, so `only` lists everything such a model performs. '…' stands for the words a tag wraps.
+// `open` models take directions in anyone's words, as their makers document. `effects` ones also make sounds of the scene, such as a gunshot.
 const laughs = x => ({laughs: x, laughing: x, 'laughing hysterically': x});
+// Eleven v4 also reads exact sounds, written in IPA between slashes.
+const ELEVEN = {open: true, effects: true, names: {whispering: '[whispers]', shouting: '[shouts]'}};
 const DIALECTS = [
   [/seed-(speech|tts)-3/i, {exact: true}],
-  [/eleven(labs)?[-/](eleven[-_])?v[34]/i, {names: {whispering: '[whispers]', shouting: '[shouts]'}}],
-  [/heygen\/(heygen-)?voice|fish-audio\/(s2|drama)|gemini-(2\.5|3\.1).*tts/i, {}],
+  [/eleven(labs)?[-/](eleven[-_])?v4/i, {...ELEVEN, ipa: true}],
+  [/eleven(labs)?[-/](eleven[-_])?v3/i, ELEVEN],
+  [/fish-audio\/(s[23]|drama)/i, {open: true}],
+  [/heygen\/(heygen-)?voice|gemini-(2\.5|3\.1).*tts/i, {}],
   [/inworld\/realtime-tts-2(?!-flash)/i, {names: {...laughs('[laugh]'), sighs: '[sigh]', coughs: '[cough]', yawns: '[yawn]', inhales: '[breathe]', 'inhales deeply': '[breathe]', 'clears throat': '[clear throat]', whispering: '[whisper]'}}],
   [/gemini-3\.8.*tts/i, {only: {...laughs('<laugh>'), giggles: '<giggle>', chuckles: '<chuckle>', sighs: '<sigh>', coughs: '<cough>', gasps: '<gasp>', groans: '<groan>', grunts: '<grunt>', sobs: '<sob>', cries: '<cry>', crying: '<cry>', whimpers: '<whimper>', screams: '<scream>', sneezes: '<sneeze>', yawns: '<yawn>', 'clears throat': '<throat-clearing>', 'clicks tongue': '<tsk>', inhales: '<breath>', 'inhales deeply': '<heavy breath>', exhales: '<exhales>', 'exhales sharply': '<exhales>', pants: '<pant>', panting: '<pant>', whispering: '<whispers>'}}],
   [/grok-tts|xai-tts/i, {only: {...laughs('[laugh]'), chuckles: '[chuckle]', giggles: '[giggle]', cries: '[cry]', sobs: '[cry]', sighs: '[sigh]', inhales: '[inhale]', 'inhales deeply': '[inhale]', exhales: '[exhale]', 'exhales sharply': '[exhale]', pants: '[breath]', 'clicks tongue': '[tongue-click]', 'smacks lips': '[lip-smack]', whispering: '<whisper>…</whisper>'}}],
@@ -59,13 +64,20 @@ export function tagWriter(v) {
   const d = dialect(v);
   if (!d) return null;
   const write = tag => { const name = tag.slice(1, -1); return d.only ? d.only[name] || '' : d.names?.[name] || tag; };
-  return Object.assign(write, {exact: !!d.exact});
+  return Object.assign(write, {exact: !!d.exact, open: !!d.open, ipa: !!d.ipa});
 }
+export const readsIpa = v => !!dialect(v)?.ipa;
+// Whether the model gets the direction beside the words. Without it, only the words and tags carry the performance.
+export const directed = v => v.fields ? !!v.fields.instructions : v.type === 'openrouter' ? !!v.directs : !(v.type === 'nano' && dialect(v)?.open);
 // The tags out of `tags` that this model performs.
 export function performed(v, tags) {
-  const write = tagWriter(v);
-  return new Set(write ? [...tags].filter(write) : []);
+  const write = tagWriter(v), d = dialect(v), can = new Set(write ? [...tags].filter(write) : []);
+  if (!d?.open) return can;
+  return Object.assign(can, {open: true, effects: !!d.effects, told: directed(v), listed: new Set(can), has: hearable});
 }
+// A tag in free words: short, and something you can hear.
+const UNHEARD = /\b(music|song|soundtrack|standing|sitting|walking|grinning|smiling|frowning|nodding|pacing|looking|staring|pointing)\b/;
+export const hearable = tag => /^\[[a-z]+(?: [a-z]+){0,5}\]$/.test(tag) && tag.length <= 50 && !UNHEARD.test(tag);
 class HttpError extends Error {
   constructor(status, code, detail) {
     const hint = {401: 'Check your API key.', 402: 'Check your balance or spending cap.', 403: 'This key cannot use that model.',
@@ -248,7 +260,7 @@ export async function describe(v, key) {
 
 export function takeRequest(v, book, row, write = tagWriter(v)) {
   const role = book.roles.find(r => r.name === row.role), voice = role?.voice_id;
-  const text = spokenText(row, book.pronunciation, write);
+  const text = spokenText(row, book.pronunciation, write, book.ipa);
   const instructions = (row.instructions || role?.notes || 'Read naturally.').slice(0, 1000);
   if (v.type === 'nano') return {model: v.model, voice, input: text, instructions, ...(v.wav && {response_format: 'wav'})};
   if (v.type === 'openrouter') return {model: v.model, voice, input: text, ...(v.directs && {instructions}), response_format: v.format};
