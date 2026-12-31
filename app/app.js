@@ -689,28 +689,6 @@ async function rateOf(w) {
   }
   return rates[id];
 }
-// ---------- what a wand costs ----------
-const writerId = () => settings.writer.base + ' ' + settings.writer.model;
-// {plan}, {free}, {none} for a service that names no price, or {sum} in dollars.
-async function writingCost(asked) {
-  const rate = await rateOf(settings.writer).catch(() => null);
-  if (rate?.plan) return {plan: true};
-  if (rate?.received === 0 || rate?.cost === 'Free') return {free: true};
-  // Models that reason first write that down too, and bill for it.
-  const think = rate?.facets['Good at']?.includes('Reasoning') ? 1000 : 0, list = asked.map(([sent, back]) => P.chatCost({prompt_tokens: sent, completion_tokens: back + think}, rate));
-  return !rate || list.includes(null) ? {none: true} : {sum: list.reduce((a, b) => a + b, 0)};
-}
-const costWords = x => x.sum < .01 ? 'less than $0.01' : 'about ' + usd(x.sum);
-// A tap on the wand is a small request, so its price is agreed once for each model.
-async function wandPrice() {
-  const w = settings.writer, id = writerId();
-  if (settings.wand?.includes(id)) return true;
-  const x = await writingCost([[1500, 200]]);
-  if (!x.plan && !x.free && !await ask('Use the wand?', 'Go ahead', x.none ? `${serviceName(w.base)} gives no price for ${chosenName('writer')} here. Each use is one short request.` : `Each use costs ${costWords(x)} with ${chosenName('writer')} on ${serviceName(w.base)}. You are asked once for each model.`)) return false;
-  settings.wand = [...settings.wand || [], id];
-  await S.put('kv', 'settings', settings);
-  return true;
-}
 // Books from before costs were counted: SpicyAPI's receipts are still on the phone.
 async function oldCosts() {
   const jobs = new Set(await S.keysOf('jobs'));
@@ -1351,7 +1329,7 @@ function magic(label, input, name, request, {read = plainText(1000), busy = '', 
     const was = input.value;
     let asked;
     try { asked = request(was.trim()); } catch (e) { note.hidden = false; note.textContent = e.message; return; }
-    if (!await ready('writer') || !await wandPrice()) return;
+    if (!await ready('writer')) return;
     wand.disabled = input.readOnly = true;
     startHum();
     wand.classList.add('busy');

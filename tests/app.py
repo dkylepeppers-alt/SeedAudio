@@ -472,15 +472,7 @@ def main():
         tap("Edit Keeper")
         how = pg.get_by_label("How they sound")
         assert how.input_value() == "Calm over a marine radio."
-        # The wand names its price once for each model, and nothing is sent before you agree.
-        sent = len(fake.calls)
         tap("Improve this description")
-        heading("Use the wand?")
-        snap("wand-price")
-        tap("Cancel")
-        assert len(fake.calls) == sent
-        tap("Improve this description")
-        tap("Go ahead")
         pg.get_by_text("Improved.").wait_for()
         assert how.input_value() == "Low, weathered and unhurried."
         assert '"Calm over a marine radio."' in fake.polish and "The voice already chosen: Joanne" in fake.polish

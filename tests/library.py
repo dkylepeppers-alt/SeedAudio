@@ -332,7 +332,6 @@ def main():
         pg.get_by_role("button", name="Make it for about $0.06").wait_for()
         # The wand suggests a sound that fits the scene, or sharpens yours.
         tap("Improve this description")
-        tap("Go ahead")
         pg.get_by_text("Improved.").wait_for()
         assert pg.get_by_label("What it sounds like").input_value().startswith("Wind moaning") and "<scene>" in fake.polish
         snap("sound-wand")
@@ -806,7 +805,6 @@ def main():
             pg.get_by_role("button", name=re.compile("^Make it for ")).wait_for()
             tap("Improve this description")
             pg.locator("dialog").last.locator(".item", has_text="Writer").click()
-            tap("Go ahead")
             pg.get_by_text("Improved.").wait_for()
             assert "Steady rain on a tin roof" in fake.polish and "<scene>" not in fake.polish
             snap("make-sound")
