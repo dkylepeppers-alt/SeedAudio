@@ -1,0 +1,39 @@
+name: Probe
+on:
+  push:
+    branches: [claude/android-app]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["system-images/android-37.2/google_apis/x86_64", "system-images/android-36.1/google_apis/x86_64"]
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm; ls -l /dev/kvm
+          echo $ANDROID_HOME; ls $ANDROID_HOME $ANDROID_HOME/cmdline-tools
+      - run: |
+          cd $RUNNER_TEMP; U=$(curl -s https://dl.google.com/android/repository/repository2-3.xml | grep -oE "commandlinetools-linux-[0-9]+_latest.zip" | sort -t- -k3 -n | tail -1)
+          curl -sLo c.zip https://dl.google.com/android/repository/$U; unzip -q c.zip; mkdir -p sdk/cmdline-tools; mv cmdline-tools sdk/cmdline-tools/latest
+          export ANDROID_HOME=$PWD/sdk ANDROID_SDK_ROOT=$PWD/sdk; B=$PWD/sdk/cmdline-tools/latest/bin
+          yes | $B/sdkmanager --sdk_root=$PWD/sdk platform-tools emulator "${{ matrix.image }}" 2>&1 | tail -5
+          IMG=$(echo "${{ matrix.image }}" | tr / ';'); echo no | $B/avdmanager create avd -n phone -k "$IMG" -d pixel_7 || (ls -R sdk/system-images | head; $B/avdmanager list target)
+          echo "$PWD/sdk/platform-tools" >> $GITHUB_PATH; echo "SDK=$PWD/sdk" >> $GITHUB_ENV
+      - run: |
+          export ANDROID_HOME=$SDK ANDROID_SDK_ROOT=$SDK
+          nohup $SDK/emulator/emulator -avd phone -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 4096 -cores 4 > emu.log 2>&1 &
+          timeout 400 adb wait-for-device; timeout 400 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done' || (tail -50 emu.log; exit 1)
+          adb shell input keyevent 82; sleep 10
+      - run: |
+          pip install -q websocket-client
+          git worktree add ../live origin/main; (cd ../live && python3 tools/build_app.py)
+          timeout 600 python3 -u tests/phone/probe.py ../live/_site
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: {name: "shots-${{ strategy.job-index }}", path: shots}
