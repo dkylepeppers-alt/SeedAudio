@@ -36,7 +36,7 @@ def test_smoke():
     run("tests/smoke.py")
 
 
-@pytest.mark.parametrize("script", ["tests/browser.py", "tests/app.py", "tests/library.py"])
+@pytest.mark.parametrize("script", ["tests/browser.py", "tests/app.py", "tests/library.py", "tests/updates.py"])
 def test_in_browser(script):
     sync_api = pytest.importorskip("playwright.sync_api")
     if not os.getenv("CHROMIUM"):

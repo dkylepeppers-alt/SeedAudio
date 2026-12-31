@@ -16,12 +16,18 @@ def build(out):
     (out / "voices").mkdir()
     for v in json.loads(re.search(r"const voices=(.*?);\n", page)[1]):
         (out / "voices" / f"{v['id']}.mp3").write_bytes(base64.b64decode(v["clip"].split(",", 1)[1], validate=True))
+    stamp(out)
+
+
+def stamp(out):
+    """List every file with its fingerprint in the worker, which is how phones notice a new version."""
     shell = sorted(p for p in out.rglob("*") if p.is_file() and p.suffix != ".mp3" and p.name != "sw.js")
-    stamp = hashlib.sha256(b"".join(p.read_bytes() for p in shell)).hexdigest()[:12]
+    version = hashlib.sha256(b"".join(p.read_bytes() for p in shell)).hexdigest()[:12]
     worker = out / "sw.js"
-    files = ["./"] + [p.relative_to(out).as_posix() for p in shell]
-    worker.write_text(worker.read_text(encoding="utf-8")
-                      .replace("__VERSION__", stamp).replace("__FILES__", json.dumps(files)), encoding="utf-8")
+    files = {p.relative_to(out).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in shell}
+    files["./"] = files["index.html"]
+    worker.write_text((ROOT / "app/sw.js").read_text(encoding="utf-8")
+                      .replace("__VERSION__", version).replace("__FILES__", json.dumps(files)), encoding="utf-8")
 
 
 if __name__ == "__main__":
