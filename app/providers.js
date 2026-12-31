@@ -26,7 +26,9 @@ export const FIRST = {
   voice: {type: 'spicy', base: VOICES.spicy[1], model: SEED, voices: []},
 };
 const MAKERS_BEFORE = {eleven: {spicy: 'elevenlabs/sound-effects-v3/text-to-audio', nano: 'elevenlabs/sound-effects/v3'}, seed: {spicy: 'bytedance/seed-audio-1.5/text-to-audio', nano: 'bytedance/seed-audio-1.0'}};
-export const soundBefore = (maker, type) => ({type, base: SOUNDS[type][1], model: (MAKERS_BEFORE[maker] || MAKERS_BEFORE.eleven)[type]});
+export const soundBefore = (maker, type) => ({type, base: SOUNDS[type][1], model: (MAKERS_BEFORE[maker] || MAKERS_BEFORE.eleven)[type], name: maker !== 'seed' ? 'ElevenLabs Sound Effects v3' : type === 'nano' ? 'Seed Audio 1.0' : 'Seed Audio 1.5'});
+// Where each service lets you make a key.
+export const KEYS = {'api.spicyapi.ai': 'https://spicyapi.ai', 'nano-gpt.com': 'https://nano-gpt.com/api', 'openrouter.ai': 'https://openrouter.ai/settings/keys', 'api.openai.com': 'https://platform.openai.com/api-keys', 'generativelanguage.googleapis.com': 'https://aistudio.google.com/apikey'};
 export const hostOf = base => { try { return new URL(base).host; } catch { return ''; } };
 // The voice demos, under the IDs this service uses. `clip` names the demo file. NanoGPT calls Joanne "joanne_en".
 export function demosFor(v, demos) {
@@ -114,13 +116,13 @@ const TOKENS = ['Under $1', '$1 to $5', '$5 to $15', '$15 and up'], READS = ['Un
 export const BANDS = [...TOKENS, ...READS, ...CHARS, 'Priced another way', ...COUNTS];
 const band = (n, edges, names) => n == null ? [] : [names[edges.filter(e => n >= e).length]];
 const MAKERS = {gemini: 'Google', google: 'Google', openai: 'OpenAI', zhipu: 'Z.ai', 'z-ai': 'Z.ai', moonshot: 'Moonshot AI', moonshotai: 'Moonshot AI', 'x-ai': 'xAI', xai: 'xAI', doubao: 'ByteDance', bytedance: 'ByteDance',
-  deepseek: 'DeepSeek', minimax: 'MiniMax', nvidia: 'NVIDIA', nanogpt: 'NanoGPT', 'mistral ai': 'Mistral', mistralai: 'Mistral', elevenlabs: 'ElevenLabs', 'meta-llama': 'Meta', ibm: 'IBM', inclusionai: 'inclusionAI', stepfun: 'StepFun'};
-const maker = m => m ? MAKERS[m.toLowerCase()] || m[0].toUpperCase() + m.slice(1) : null;
+  deepseek: 'DeepSeek', minimax: 'MiniMax', nvidia: 'NVIDIA', nanogpt: 'NanoGPT', 'mistral ai': 'Mistral', mistralai: 'Mistral', elevenlabs: 'ElevenLabs', 'meta-llama': 'Meta', ibm: 'IBM', inclusionai: 'inclusionAI', stepfun: 'StepFun', qwen: 'Alibaba', alibaba: 'Alibaba', heygen: 'HeyGen', openrouter: 'OpenRouter', 'resemble-ai': 'Resemble AI', 'kotoba-technologies': 'Kotoba', thinkingmachines: 'Thinking Machines', 'inference-net': 'Inference.net', rekaai: 'Reka', acestep: 'ACE-Step', 'bytedance seed': 'ByteDance', 'eva-unit-01': 'EVA'};
+const maker = m => m ? MAKERS[m.toLowerCase()] || (/[A-Z]/.test(m.slice(1)) ? m : m.split(/[-_]/).map(w => w && w[0].toUpperCase() + w.slice(1)).join(' ')) : null;
 const SKILLS = [['Reasoning', c => c.reasoning], ['Structured replies', c => c.structured_output], ['Reads images', c => c.vision], ['Reads PDFs', c => c.pdf_upload], ['Hears audio', c => c.audio_input], ['Watches video', c => c.video_input], ['Uses tools', c => c.tool_calling], ['Batch jobs', c => c.batch_api]];
 function writer(m, {name, by, sent, received, plan, times = 1, single, skills = {}, reads, more = {}}) {
   const cost = plan ? times > 1 ? `Plan ×${times}` : 'Plan' : single != null ? dollars(single) : sent != null && received != null ? sent || received ? `${dollars(sent)} · ${dollars(received)}` : 'Free' : single === null ? 'Not listed' : 'Varies';
   const price = single ?? received;
-  return {id: m.id, name, plan: !!plan, cost, sent, received: single ?? received, price: plan ? 0 : price ?? null, created: m.created || 0, reads: reads || 0, facets: {
+  return {id: m.id, name, plan: !!plan, cost, sent, received: single ?? received, price: plan ? 0 : price ?? null, created: more.born === false || m.created === UNDATED ? 0 : m.created || 0, reads: reads || 0, facets: {
     Cost: plan != null ? [plan ? 'Plan' : cost === 'Free' ? 'Free' : 'Paid', ...plan && times > 1 ? [cost] : []] : [cost === 'Free' ? 'Free' : 'Paid'],
     'Price per million received': band(price ?? null, [1, 5, 15], TOKENS),
     Kind: more.kind || [], 'Content rules': more.rules || [], 'Good at': SKILLS.filter(([, test]) => test(skills)).map(([x]) => x),
@@ -135,15 +137,17 @@ export function chatCost(usage, rate) {
   // SpicyAPI lists only the price for text received. Text sent usually costs a fifth of that.
   return ((num(usage.prompt_tokens) || 0) * (rate.sent ?? rate.received / 5) + (num(usage.completion_tokens) || 0) * rate.received) / 1e6;
 }
-// How capable each writer model is, from 0 to 100. OpenRouter publishes the Artificial Analysis Intelligence Index for current models.
+// How capable each writer model is, from 0 to 100, and when it came out, for services that leave that out.
+// OpenRouter publishes the Artificial Analysis Intelligence Index for current models.
 // Others are placed by their Design Arena rating, which follows the index closely.
 const scoreName = id => id.toLowerCase().replace(/^tee\//, '').replace(/(:.*|\/chat|-(it|instruct|preview|latest|thinking|reasoning|\d{6,8}|\d{4}-\d\d-\d\d))+$/, '');
 const squash = s => s.replace(/[^a-z0-9]/g, '');
 export async function scores() {
-  const list = await data('https://openrouter.ai/api/v1/models'), out = {}, both = [], rest = [];
+  const list = await data('https://openrouter.ai/api/v1/models'), out = {}, born = {}, both = [], rest = [];
   for (const m of list) {
     const b = m.benchmarks || {}, index = num(b.artificial_analysis?.intelligence_index), arena = (b.design_arena || []).filter(x => x.arena === 'models' && x.elo), elo = arena.length > 2 ? arena.reduce((n, x) => n + x.elo, 0) / arena.length : null;
     const name = squash(scoreName(m.id).split('/').pop());
+    if (m.created) born[name] = Math.min(born[name] || Infinity, m.created);
     if (index != null) { out[name] = [Math.max(Math.round(index), out[name]?.[0] || 0), 1]; if (elo) both.push([elo, index]); } else if (elo) rest.push([name, elo]);
   }
   if (both.length > 9) {
@@ -151,10 +155,12 @@ export async function scores() {
     const slope = both.reduce((n, [x, y]) => n + (x - mx) * (y - my), 0) / both.reduce((n, [x]) => n + (x - mx) ** 2, 0);
     for (const [name, elo] of rest) out[name] ??= [Math.max(1, Math.round(my + slope * (elo - mx))), 0];
   }
-  return out;
+  return {all: out, born};
 }
 // Returns [score, whether it was measured], or null. Some services leave the maker out of the name.
 export const scoreOf = (id, all) => { const [by, ...rest] = scoreName(id).split('/'), name = squash(rest.pop() || by); return all[name] || all[squash(by) + name] || null; };
+// When a service says a model came out. NanoGPT gives its voice and sound models the time of the request, and SpicyAPI gives the last update, so neither counts.
+const UNDATED = 1704067200;
 const usable = m => m.available !== false && m.enabled !== false;
 const RULES = {unrestricted: 'Unrestricted', borderline: 'Borderline', softened: 'Softened', filtered: 'Filtered'};
 export async function writerModels(w, key) {
@@ -175,7 +181,7 @@ export async function writerModels(w, key) {
     return list.filter(m => m.task === 'chat' && usable(info.get(m.id) || {})).map(m => {
       const s = info.get(m.id) || {}, p = s.startingPrice, has = x => m.supported_parameters?.includes(x);
       return writer(m, {name: s.familyDisplayName, by: s.provider || m.owned_by, single: p?.unit === 'per_1k_tokens' && Number(p.price) ? Number(p.price) * 1000 : null, reads: m.context_length,
-        skills: {reasoning: has('reasoning_effort'), structured_output: has('response_format'), tool_calling: has('tools')}, more: {rules: [RULES[s.policyTier]].filter(Boolean)}});
+        skills: {reasoning: has('reasoning_effort'), structured_output: has('response_format'), tool_calling: has('tools')}, more: {born: false, rules: [RULES[s.policyTier]].filter(Boolean)}});
     });
   }
   const list = await data(w.base + '/models', key);
@@ -208,7 +214,7 @@ export async function voiceModels(v, key) {
   });
   if (v.type === 'nano') return (await nanoVoices(v, key)).map(m => {
     const p = m.pricing || {}, perK = perThousand(p), [unit, price] = perK ? ['per_1k_characters', perK] : p.per_second ? ['per_second', p.per_second]  : p.completion ? ['per_1k_tokens', p.completion / 1000] : ['per_request', p.per_generation], c = m.capabilities || {};
-    return speaker(m.id, {name: m.name, by: m.owned_by, unit, price, voices: m.supported_parameters.voices.length, created: m.created, more: [usesTags({model: m.id}) && 'Performance tags', c.voice_cloning && 'Voice cloning'].filter(Boolean)});
+    return speaker(m.id, {name: m.name, by: m.owned_by, unit, price, voices: m.supported_parameters.voices.length, more: [usesTags({model: m.id}) && 'Performance tags', c.voice_cloning && 'Voice cloning'].filter(Boolean)});
   });
   if (v.type !== 'spicy') return (await writerModels({...v, type: 'custom'}, key)).filter(m => /tts|speech|voice|audio/i.test(m.id));
   const x = await (await request(v.base + '/models?task=text-to-speech&limit=1000', {key})).json();
@@ -342,9 +348,9 @@ export async function render(v, key, req, job, save, allowed) {
 // ---------- sounds from a description ----------
 // Every model that turns words into a sound or into music without singing. Each entry holds what it costs, how long it can run and what it accepts.
 const CANNOT = /cover|extend|inpaint|video-to|music-to-music|lyrics|podcast|speech|(?:generate|to)[-/]song|midi|remix|recognize|describe/i, SINGS = /from (structured|supplied) lyrics|and (required |structured )?(custom )?lyrics|required .*lyrics/i;
-function sounder(s, {by, created}) {
+function sounder(s, {by}) {
   const cost = s.each != null ? `${dollars(s.each)} each` : s.every ? `${dollars(s.second * s.every)} a minute` : s.second != null ? `${dollars(s.second * 60)} a minute` : '';
-  return {id: s.model, name: s.name, created: created || 0, cost, price: soundCost(s, 30), makes: s.effects ? 'Effects and backgrounds' : 'Music', spec: s, facets: {
+  return {id: s.model, name: s.name, created: 0, cost, price: soundCost(s, 30), makes: s.effects ? 'Effects and backgrounds' : 'Music', spec: s, facets: {
     Makes: [s.effects ? 'Effects and backgrounds' : 'Music'], 'Good at': [s.loop && 'Seamless loops', s.max && 'You set the length'].filter(Boolean),
     Longest: s.max ? [s.max > 60 ? 'Over a minute' : 'Up to a minute'] : [], Maker: [maker(by)].filter(Boolean)}};
 }
@@ -367,7 +373,7 @@ const nanoSounds = async (v, key) => (await data(v.base + '/audio-models?detaile
 const needsMore = m => (m.supported_parameters?.required || []).some(x => x !== 'prompt' && x !== 'input');
 export async function soundModels({type, base}, key) {
   const v = {type, base};
-  if (type === 'nano') return (await nanoSounds(v, key)).map(m => sounder(nanoSound(v, m), {by: m.owned_by, created: m.created}));
+  if (type === 'nano') return (await nanoSounds(v, key)).map(m => sounder(nanoSound(v, m), {by: m.owned_by}));
   const {items} = (await (await request(base + '/models?task=text-to-audio&limit=1000', {key})).json()).data;
   // The list leaves out what each model accepts, so the choice of length shows once you pick one.
   return items.filter(usable).map(m => sounder(spicySound(v, m), {by: m.provider}));

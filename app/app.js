@@ -141,9 +141,14 @@ function guideField(kind) {
   return magic('Guidance for the AI (optional)', note, 'Improve this guidance', was => C.guidePrompt(b, c, kind, was));
 }
 // A last word before an AI job starts.
-function brief(kind, title, text, run) {
+function brief(kind, title, text, run, redo = '') {
   if (locked(true)) return;
-  const d = sheet(title, h('p', {className: 'soft'}, text), guideField(kind), btn('Start', async () => { if (!await ready('writer', ['cast', 'prepare'].includes(kind) && 'voice')) return; d.shut(); run(); }, 'main', 'spark'));
+  const price = priceLine(kind, () => ({redo})), d = sheet(title, h('p', {className: 'soft'}, text), guideField(kind), price.el, btn('Start', async () => {
+    // With a model just chosen, its price is shown before anything starts.
+    if (!settings.writer.model) { if (await ready('writer')) price.fill(); return; }
+    if (!await ready(kind === 'cast' && 'voice')) return;
+    d.shut(); run();
+  }, 'main', 'spark'));
 }
 const briefCast = () => brief('cast', 'Find characters', 'AI looks for anyone missing and picks missing voices. The cast you have stays.', autoCast);
 // One job at a time, here and in other tabs. It belongs to the chapter it started on, whatever is on screen.
@@ -151,6 +156,7 @@ async function work(title, fn, {steps = [title], resume = null} = {}) {
   const from = picking;
   picking = null;
   if (working) { locked(true); return false; }
+  if (joining) joining.stopped = true;
   const job = working = {stopped: false, small: false, steps: steps.filter(Boolean), book, chapter};
   // Enough to carry on if the phone closes the app: what was running, and which lines are done.
   job.guide = from ? from.guide || '' : resume?.kind in HINTS ? guideOf(chapter, resume.kind) : '';
@@ -172,7 +178,14 @@ async function work(title, fn, {steps = [title], resume = null} = {}) {
       if (!held) throw Error('The app is already working in another tab.');
       await keepPlace(job);
       await awake();
+      const guess = resume?.kind in HINTS && !from && settings.writer.model ? await writingCost(planned(resume.kind, {...resume, rows: resume.ids && lines().filter(r => resume.ids.includes(r.id))})).catch(() => ({})) : {};
       const got = await fn(job) || '';
+      // The next estimate follows what this model really used.
+      if (guess.sum && job.paid && !job.stopped) {
+        const id = writerId(), was = settings.drift?.[id] || 1;
+        settings.drift = {...settings.drift, [id]: Math.max(.2, Math.min(20, was * job.paid / guess.sum))};
+        await S.put('kv', 'settings', settings);
+      }
       end = typeof got === 'string' ? [got, false] : [got.text, false, got.notes, got.act];
       fine = !job.stopped;
     });
@@ -191,9 +204,9 @@ async function work(title, fn, {steps = [title], resume = null} = {}) {
   if (route.view !== 'new') draw(); else document.title = 'Audiobook Studio';
   $('stage').hidden = $('job').hidden = $('job-bar').hidden = true;
   const away = job.chapter && !watching(job), name = job.chapter?.name;
-  const todo = job.chapter && end[0] ? notesOf(job.book, job.chapter).length : 0, more = todo && (end[2] || end[1]) ? ` ${count(todo, 'thing')} to check.` : '';
+  const list = job.chapter && end[0] && (end[2] || end[1]) ? notesOf(job.book, job.chapter) : [], todo = list.filter(n => !isNews(n)).length, more = todo ? ` ${count(todo, 'thing')} to check.` : '';
   notify(end[1] ? 'Something needs a look' : `${name || 'Your book'} is ready`, end[0] || 'Tap to open it.');
-  say((away ? `${name}: ${end[0] || 'finished.'}` : end[0]) + more, end[1], more ? ['See', () => checkList(job.book, job.chapter)] : !away && end[3] || null);
+  say((away ? `${name}: ${end[0] || 'finished.'}` : end[0]) + more, end[1], list.length && !end[3] || more ? ['See', () => checkList(job.book, job.chapter)] : !away && end[3] || null);
   K.finished();
   return fine && job;
 }
@@ -204,7 +217,7 @@ const keyFor = base => S.vault.keys[P.hostOf(base)] || '';
 const serviceName = base => ({'api.spicyapi.ai': 'SpicyAPI', 'nano-gpt.com': 'NanoGPT', 'openrouter.ai': 'OpenRouter', 'api.openai.com': 'OpenAI',
   'generativelanguage.googleapis.com': 'Google Gemini'})[P.hostOf(base)] || P.hostOf(base);
 // "google/gemini-3.8-flash/chat" reads as "Gemini 3.8 Flash".
-const modelName = m => (m.replace(/\/(chat|text-to-speech)$/, '').split('/').pop() || m).split('-').map(w => /^(gpt|tts|ai|hd)$/i.test(w) ? w.toUpperCase() : w[0]?.toUpperCase() + w.slice(1)).join(' ');
+const modelName = m => (m.replace(/\/(chat|text-to-[a-z]+)$/, '').replace(/\/(v[\d.]+)$/, '-$1').split('/').pop() || m).split('-').map(w => /^(gpt|tts|ai|hd)$/i.test(w) ? w.toUpperCase() : w[0]?.toUpperCase() + w.slice(1)).join(' ');
 const pasteInto = input => btn('Paste', async () => {
   try { const t = await navigator.clipboard.readText(); if (t) { input.value = t; input.dispatchEvent(new Event('input')); } } catch { input.focus(); }
 }, 'wide', 'paste');
@@ -212,7 +225,8 @@ const pasteInto = input => btn('Paste', async () => {
 async function askKey(base) {
   const name = serviceName(base);
   const key = await askText(`Your ${name} key`, '', {type: 'password', placeholder: 'Paste your API key'},
-    h('p', {className: 'soft'}, `Copy it from your ${name} account. It is encrypted on this phone and only ever sent to ${name}.`));
+    h('p', {className: 'soft'}, `Copy it from your ${name} account. It is encrypted on this phone and only ever sent to ${name}.`),
+    P.KEYS[P.hostOf(base)] && h('a', {href: P.KEYS[P.hostOf(base)], target: '_blank', rel: 'noopener noreferrer', className: 'button wide'}, `Get a key from ${name}`));
   if (key) {
     await S.vault.save({...S.vault.keys, [P.hostOf(base)]: key});
     // Another key may see other models and prices.
@@ -320,6 +334,8 @@ function nav(next, replace = false) {
 const openBook = b => { b.opened = Date.now(); S.put('books', b.id, b); return nav({view: 'book', book: b.id}); };
 const openChapter = (c, replace) => nav({view: 'chapter', book: book.id, chapter: c.id, tab: recordedCount(c) || performed(c) ? 'listen' : 'cast'}, replace);
 const go = tab => nav({...route, tab}, true);
+// The two halves of home, and the parts of a chapter.
+const HOME = [['library', 'Books', 'books'], ['sounds', 'Sounds', 'sounds']], PARTS = [['cast', 'Cast'], ['script', 'Script'], ['sounds', 'Sounds'], ['listen', 'Listen']];
 addEventListener('popstate', e => {
   if (working && !working.small) { history.pushState(route, ''); return shrink(working, true); }
   open(e.state || {view: 'library', depth: 0});
@@ -358,14 +374,14 @@ async function trySample() {
   await nav({view: 'chapter', book: b.id, chapter: b.chapters[0].id, tab: 'listen'});
 }
 function libraryView() {
-  if (!books.length) return {view: 'welcome', action: ['Start a book', () => nav({view: 'new'}), 'plus'], body: [
+  if (!books.length) return {view: 'welcome', tabs: HOME, action: ['Start a book', () => nav({view: 'new'}), 'plus'], body: [
     h('div', {className: 'hero'}, art({id: 'welcome', cover: 0})),
     h('div', {className: 'welcome'}, h('h1', {}, 'Your story, performed by a full cast'),
       h('p', {className: 'soft'}, 'Paste a chapter or open a whole book. AI finds the characters, gives each one a voice and directs the performance. You press play.')),
-    h('div', {className: 'row'}, btn('Hear a sample', trySample, 'even'), btn('Restore backup', restoreMenu, 'even')), everySound().length > 0 && btn('Your sounds', soundsSheet, 'quiet wide', 'note')]};
-  return {body: [h('div', {className: 'between'}, h('h1', {}, 'Your books'), btn('New book', () => nav({view: 'new'}), 'chip lead', 'plus')), keepCard(),
+    h('div', {className: 'row'}, btn('Hear a sample', trySample, 'even'), btn('Restore backup', restoreMenu, 'even'))]};
+  return {tabs: HOME, body: [h('div', {className: 'between'}, h('h1', {}, 'Your books'), btn('New book', () => nav({view: 'new'}), 'chip lead', 'plus')), keepCard(),
     h('div', {className: 'shelf'}, recent().map(b => h('button', {type: 'button', onclick: e => { e.currentTarget.querySelector('.cover').style.viewTransitionName = 'cover'; openBook(b); }},
-      tinted(cover(b), b), h('small', {}, b.chapters.length ? `${count(b.chapters.length, 'chapter')} · ${chapterState(lastHeard(b) || b.chapters.at(-1))[0]}` : 'No chapters yet')))), everySound().length > 0 && listRow(icon('note'), 'Your sounds', `${count(everySound().length, 'sound')} you made or added`, soundsSheet, 'next', 'card')]};
+      tinted(cover(b), b), h('small', {}, b.chapters.length ? `${count(b.chapters.length, 'chapter')} · ${chapterState(lastHeard(b) || b.chapters.at(-1))[0]}` : 'No chapters yet'))))]};
 }
 const lastHeard = b => b.chapters.find(c => c.id === places[b.id]?.chapter);
 // The book you opened last comes first, on the wide spot.
@@ -381,7 +397,7 @@ function onward(b) {
 async function listenOn(c) {
   const b = book;
   await nav({view: 'chapter', book: b.id, chapter: c.id, tab: 'listen'});
-  if (current() && (player.paused || playing?.chapter !== c)) togglePlay();
+  if (!current()) { if (joining?.chapter === c) joining.play = true; } else if (player.paused || playing?.chapter !== c) togglePlay();
 }
 function bookView() {
   const c = cover(book), go = onward(book), add = () => nav({view: 'new', book: book.id});
@@ -390,7 +406,7 @@ function bookView() {
     h('div', {className: 'book'}, c, h('div', {className: 'head'}, h('h1', {}, book.title), book.author && h('p', {className: 'soft'}, book.author)), book.roles.length > 1 && faces()),
     book.chapters.length ? h('div', {className: 'group'}, book.chapters.map(c => {
       const [text, dot] = chapterState(c);
-      return listRow(h('span', {className: 'dot ' + dot}), c.name, working?.chapter === c ? text : `${text} · ${length(c.source)}`, () => openChapter(c));
+      return listRow(h('span', {className: 'dot ' + dot}), c.name, working?.chapter === c || / left$/.test(text) ? text : `${text} · ${length(c.source)}`, () => openChapter(c));
     }), listRow(icon('plus'), 'Add a chapter', '', add, null)) : h('p', {className: 'soft'}, 'Add the first chapter to get started.')]};
 }
 // Drag a handle to move a chapter, or use the arrow keys on it.
@@ -467,7 +483,7 @@ const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.fi
 const fits = (cfg, all) => typeof cfg?.model === 'string' && typeof cfg.base === 'string' && cfg.base.startsWith('https://') && Object.hasOwn(all, cfg.type) && (cfg.type === 'custom' || all[cfg.type][1] === cfg.base);
 const keeper = {
   sounds: () => everySound().map(({file, name}) => ({file, name})),
-  books: () => ({text: booksText(), count: books.filter(b => !b.sample).length}),
+  books: () => ({text: booksText(), count: books.filter(b => !b.sample).length + shelf.length}),
   download: saveFile,
   // Finished chapters as they should appear in the folder, numbered in book order.
   async finished() {
@@ -488,7 +504,7 @@ const keepLine = () => {
 };
 // A card only when something needs you: nothing is saved yet, or saving has stopped.
 function keepCard() {
-  const k = K.state, paid = books.some(b => !b.sample && (b.spent?.takes || b.spent?.sounds)) || [...have].some(x => !/^(mix|sound) /.test(x));
+  const k = K.state, paid = books.some(b => !b.sample && (b.spent?.takes || b.spent?.sounds)) || shelf.some(x => x.text) || [...have].some(x => !/^(mix|sound) /.test(x));
   const card = (title, text, ...buttons) => h('div', {className: 'card keep'}, h('div', {className: 'row'}, icon('folder'), h('div', {className: 'grow'}, h('b', {}, title), h('small', {}, text))), h('div', {className: 'row'}, buttons));
   if (k.mode && k.paused) return card('Automatic saving is paused', `Allow the app to use “${k.handle.name}” again.`, btn('Turn back on', () => K.resume().catch(e => say(e.message, true)), 'even strong'));
   if (k.mode && (k.gone || k.error)) return card('Automatic saving stopped', keepLine(), btn(k.gone ? 'Choose a folder' : 'Try again', k.gone ? chooseFolder : () => K.save(), 'even strong'));
@@ -651,23 +667,24 @@ function newView() {
     say('');
     await openChapter(c, true);
   }], body: [h('div', {className: 'head'}, h('h1', {}, book ? 'Add a chapter' : 'Start with your text'), h('p', {className: 'soft'}, 'Paste a chapter, or open a whole book: EPUB, Word or text.')),
-    !book && field('Book title', title), field('Chapter', name),
     h('div', {className: 'stack'}, h('div', {className: 'row'}, h('span', {className: 'grow'}, pasteInto(area)), filePick('Open a file', TYPES, open, 'button', 'file')),
-      field('Text', area), size)]};
+      field('Text', area), size),
+    !book && field('Book title', title), field('Chapter', name)]};
 }
 
 // ---------- what a book has cost ----------
 // Kept per book and per chapter. `loose` counts requests a service gives no price for.
 function addCost(b, c, {voice, writer, sound, takes = 0, words = 0, plan = false}) {
-  if (!b) return;
-  for (const x of [b, c].filter(Boolean)) {
+  for (const x of b ? [b, c].filter(Boolean) : [loose]) {
     const s = x.spent ||= {voice: 0, writer: 0, takes: 0, words: 0, loose: 0, plan: 0};
     s.voice += voice || 0; s.writer += writer || 0; s.takes += takes; s.words += words; s.plan += plan ? 1 : 0;
     if (sound !== undefined) { s.sound = (s.sound || 0) + (sound || 0); s.sounds = (s.sounds || 0) + 1; }
     if (voice === null || writer === null || sound === null) s.loose++;
   }
-  S.put('books', b.id, b);
+  if (b) S.put('books', b.id, b); else S.put('kv', 'spent', loose);
 }
+// Sounds made without a book, and the wand's help with them.
+const loose = {};
 // The price of the writer in use, from the kept model list. It is fetched once if it was never opened.
 const listSlot = (kind, base) => `models ${kind}2 ${base}`;
 let rates = {};
@@ -679,6 +696,57 @@ async function rateOf(w) {
     rates[id] = saved?.list.find(m => m.id === w.model) || null;
   }
   return rates[id];
+}
+// ---------- what AI writing will cost, before it starts ----------
+// The requests a job would send, so their length is known. The replies are guessed from what each step writes.
+function planned(kind, {redo = '', rows = null, fresh = false} = {}) {
+  const b = book, c = chapter, all = lines(), out = [], add = (prompt, words) => out.push([prompt.length / 4, words]);
+  const some = (list, size, prompt, each) => { for (const part of C.batches(list, size)) add(prompt(part), part.length * each); };
+  if (kind === 'sounds') add(C.soundPrompt(scenes(c), B.BEDS, B.EFFECTS, ownSounds()), 700);
+  if (['prepare', 'cast'].includes(kind) || kind === 'direct' && !isCast(c)) for (const part of C.sections(c.source)) add(C.castPrompt(b, part, voiceChoices(), starredIds()), 600);
+  if (['prepare', 'words'].includes(kind) || kind === 'direct' && !redo && !c.words) for (const part of C.batches(c.rows, C.WORDS)) add(C.wordPrompt(b, part), 250);
+  if (['prepare', 'direct'].includes(kind)) {
+    if (redo !== 'performance') some(all.filter(r => redo || C.needsSpeaker(r)), C.SPEAKERS, part => C.speakerPrompt(b, c.rows, part), 22);
+    some(all.filter(r => redo || !r.instructions), C.DIRECTIONS, part => C.directPrompt(b, c.rows, part, tagSet()), 75);
+  }
+  if (kind === 'tags' || ['prepare', 'direct'].includes(kind) && settings.retag && tagSet().size) some(rows || all.filter(r => !recorded(r)), C.RETAG, part => C.tagPrompt(b, c.rows, part, tagSet(), fresh), 30);
+  return out;
+}
+const writerId = () => settings.writer.base + ' ' + settings.writer.model;
+// {plan}, {free}, {none} for a service that names no price, or {sum} in dollars.
+async function writingCost(asked) {
+  const rate = await rateOf(settings.writer).catch(() => null);
+  if (rate?.plan) return {plan: true};
+  if (rate?.received === 0 || rate?.cost === 'Free') return {free: true};
+  // Models that reason first write that down too, and bill for it.
+  const think = rate?.facets['Good at']?.includes('Reasoning') ? 1000 : 0, list = asked.map(([sent, back]) => P.chatCost({prompt_tokens: sent, completion_tokens: back + think}, rate));
+  return !rate || list.includes(null) ? {none: true} : {sum: list.reduce((a, b) => a + b, 0) * (settings.drift?.[writerId()] || 1)};
+}
+const costWords = x => x.sum < .01 ? 'less than $0.01' : 'about ' + usd(x.sum);
+// One line under an AI button. Call it again when what would be sent changes.
+function priceLine(kind, more = () => ({})) {
+  const text = h('span', {className: 'grow'}), el = h('p', {className: 'soft price-line', role: 'status'}, icon('spark'), text);
+  let turn = 0;
+  const fill = async () => {
+    const now = ++turn, w = settings.writer, by = serviceName(w.base);
+    if (!w.model) { text.textContent = 'You choose a writer model first, and see its price.'; return; }
+    text.textContent = 'Looking up the price';
+    let x;
+    try { x = await writingCost(planned(kind, more())); } catch { x = {none: true}; }
+    if (now === turn) text.textContent = x.plan ? `Covered by your ${by} plan, with ${chosenName('writer')}.` : x.free ? `Free, with ${chosenName('writer')} on ${by}.` : x.none ? `${by} gives no price here. It bills you at its own rates.` : `Costs ${costWords(x)}, with ${chosenName('writer')} on ${by}.`;
+  };
+  fill();
+  return {el, fill};
+}
+// A tap on the wand is a small request, so its price is agreed once for each model.
+async function wandPrice() {
+  const w = settings.writer, id = writerId();
+  if (settings.wand?.includes(id)) return true;
+  const x = await writingCost([[1500, 200]]);
+  if (!x.plan && !x.free && !await ask('Use the wand?', 'Go ahead', x.none ? `${serviceName(w.base)} gives no price for ${chosenName('writer')} here. Each use is one short request.` : `Each use costs ${costWords(x)} with ${chosenName('writer')} on ${serviceName(w.base)}. You are asked once for each model.`)) return false;
+  settings.wand = [...settings.wand || [], id];
+  await S.put('kv', 'settings', settings);
+  return true;
 }
 // Books from before costs were counted: SpicyAPI's receipts are still on the phone.
 async function oldCosts() {
@@ -713,6 +781,7 @@ async function askWriter(prompt, job = working) {
   try {
     return await steady(patient(() => P.chat(w, key, prompt, async usage => {
       const rate = await rateOf(w).catch(() => null);
+      if (job) job.paid = (job.paid || 0) + (rate?.plan ? 0 : P.chatCost(usage, rate) || 0);
       addCost(b, c, {writer: P.chatCost(usage, rate), plan: rate?.plan, words: (usage.prompt_tokens || 0) + (usage.completion_tokens || 0)});
     })), job);
   } finally { if (job) job.asking = 0; }
@@ -737,20 +806,23 @@ function notesOf(b, c) {
   return [...rows.filter(r => r.error).map(r => ({text: `Line ${at.get(r.id)}: ${r.error}`, line: r.id})),
     ...(c.notes || []).filter(n => n.role ? b.roles.some(r => r.name === n.role && !r.voice_id) : n.line ? rows.some(r => r.id === n.line && !b.roles.some(x => x.name === r.role)) : true)];
 }
+// Respelled words and left-out tags are good to know, but nothing is wrong.
+const isNews = n => !!n.to && !n.bad;
 async function checkList(b = book, c = chapter) {
   if (chapter !== c) await nav({view: 'chapter', book: b.id, chapter: c.id, tab: 'script'});
-  const list = notesOf(b, c), d = sheet('Things to check');
+  const list = notesOf(b, c), todo = list.filter(n => !isNews(n)), news = list.filter(isNews), name = todo.length || !news.length ? 'Things to check' : 'Good to know', d = sheet(name);
   const open = n => async () => {
     d.shut();
     if (n.role) { if (route.tab !== 'cast') await go('cast'); return pickVoice(b.roles.find(r => r.name === n.role)); }
     if (route.tab !== 'script') await go('script');
     if (n.line) openLine(c.rows.find(r => r.id === n.line)); else if (n.to === 'tags') tagSheet(); else if (n.to === 'words') editWords();
   };
-  d.fill('Things to check', h('p', {className: 'soft'}, list.length ? 'Tap one to go to it.' : 'Nothing left to check.'),
-    list.length > 0 && h('div', {className: 'group'}, list.map(n => listRow(icon('alert'), n.text, n.role ? 'Choose a voice' : n.line ? 'Open the line' : n.to === 'tags' ? 'Open Tags' : n.to === 'words' ? 'Open Pronunciation' : '', open(n)))),
+  const part = (some, ic) => some.length > 0 && h('div', {className: 'group'}, some.map(n => listRow(icon(ic), n.text, n.role ? 'Choose a voice' : n.line ? 'Open the line' : n.to === 'tags' ? 'Open Tags' : n.to === 'words' ? 'Open Pronunciation' : '', open(n))));
+  d.fill(name, h('p', {className: 'soft'}, todo.length ? 'Tap one to go to it.' : news.length ? 'Nothing needs fixing. Tap one to see it.' : 'Nothing left to check.'),
+    part(todo, 'alert'), todo.length > 0 && news.length > 0 && h('h2', {}, 'Good to know'), part(news, 'check'),
     c.notes?.length > 0 && btn('Clear the list', async () => { delete c.notes; await S.put('books', b.id, b); d.shut(); draw(); }, 'quiet wide'));
 }
-const checkChip = () => { const n = notesOf(book, chapter).length; return n > 0 && btn(`${n} to check`, () => checkList(), 'chip warn', 'alert'); };
+const checkChip = () => { const list = notesOf(book, chapter), n = list.filter(x => !isNews(x)).length; return n ? btn(`${n} to check`, () => checkList(), 'chip warn', 'alert') : list.length > 0 && btn('Good to know', () => checkList(), 'chip note', 'check'); };
 
 // Casting is per chapter. Choosing a narrator by hand does not count.
 const isCast = c => c.cast || C.speeches(c.rows).some(r => r.role && r.role !== 'Narrator');
@@ -887,7 +959,7 @@ async function directNow(job, redo = '') {
       const {added, held} = await findWords(job);
       if (added.length) notes.push({text: `${count(added.length, 'tricky word')} respelled: ${[...new Set(added)].slice(0, 5).join(', ')}${added.length > 5 ? ' and more' : ''}`, to: 'words'});
       notes.push(...wordNotes(held));
-    } catch (e) { if (!e.unreadable) throw e; notes.push({text: 'Tricky words were not checked. Try again in Pronunciation', to: 'words'}); }
+    } catch (e) { if (!e.unreadable) throw e; notes.push({text: 'Tricky words were not checked. Try again in Pronunciation', to: 'words', bad: true}); }
   }
   if (job.stopped) return notes;
   if (redo !== 'performance') notes.push(...await findSpeakers(job, redo === 'both'));
@@ -921,15 +993,17 @@ function tagSheet() {
   const all = lines(), n = all.reduce((x, r) => x + C.tagCount(r), 0), done = all.filter(recorded).length;
   const include = h('input', {type: 'checkbox'}), always = h('input', {type: 'checkbox', checked: !!settings.retag, onchange: async () => { settings.retag = always.checked; await S.put('kv', 'settings', settings); }});
   const line = (input, title, small) => h('label', {className: 'item switch'}, input, h('span', {className: 'grow'}, title, h('small', {}, small)));
+  const price = priceLine('tags', () => ({rows: all.filter(r => include.checked || !recorded(r))}));
+  include.onchange = price.fill;
   const run = fresh => async () => {
-    if (!await ready('writer')) return;
+    if (!settings.writer.model) { if (await ready('writer')) price.fill(); return; }
     const rows = all.filter(r => include.checked || !recorded(r));
     if (!rows.length) { msg.textContent = 'Every line is already recorded. Turn on “Include recorded lines” to change them.'; return; }
     d.shut();
     tagPass(rows, fresh);
   };
   const msg = h('p', {className: 'bad', role: 'alert'});
-  const d = sheet('Tags', h('p', {className: 'soft'}, `${n ? `This chapter has ${count(n, 'tag')}.` : 'This chapter has no tags yet.'} A second pass goes over the script again for tags only: sighs, laughs, whispers and changes of tone. Words and directions stay the same.`), skipped > 0 && h('p', {className: 'soft'}, `${count(skipped, 'tag')} here ${skipped > 1 ? 'are' : 'is'} beyond ${modelName(settings.voice.model)}. The script keeps ${skipped > 1 ? 'them' : 'it'} for other models and leaves ${skipped > 1 ? 'them' : 'it'} out of the recording.`), guideField('tags'), msg,
+  const d = sheet('Tags', h('p', {className: 'soft'}, `${n ? `This chapter has ${count(n, 'tag')}.` : 'This chapter has no tags yet.'} A second pass goes over the script again for tags only: sighs, laughs, whispers and changes of tone. Words and directions stay the same.`), skipped > 0 && h('p', {className: 'soft'}, `${count(skipped, 'tag')} here ${skipped > 1 ? 'are' : 'is'} beyond ${modelName(settings.voice.model)}. The script keeps ${skipped > 1 ? 'them' : 'it'} for other models and leaves ${skipped > 1 ? 'them' : 'it'} out of the recording.`), guideField('tags'), price.el, msg,
     btn('Add more tags', run(false), 'main', 'spark'), btn('Redo all tags', run(true), 'wide'),
     chapter.retagged?.length > 0 && btn('Undo the last tag pass', async () => {
       const byId = new Map(all.map(r => [r.id, r]));
@@ -943,7 +1017,8 @@ function tagSheet() {
 }
 // One tap from text to a cast and a directed script.
 const STEPS = ['Checking tricky words', 'Working out who says what', 'Directing the performance'], secondPass = () => settings.retag && tagSet().size > 0 && 'Second pass on the tags';
-const prepare = async () => await ready('writer', 'voice') && work('Finding your characters', async job => {
+// Without a writer yet, choosing one brings up its price first.
+const prepare = async () => !settings.writer.model ? void (await ready('writer') && draw()) : await ready('voice') && work('Finding your characters', async job => {
   const found = await castNow(job);
   if (chapter === job.chapter) await go('cast');
   if (job.stopped) return 'Stopped. Your cast is saved.';
@@ -1002,8 +1077,8 @@ function pasteSheet(kind) {
           if (i + 1 < parts.length) return step(i + 1);
           d.shut();
           await go(cast ? 'cast' : 'script');
-          const todo = notesOf(b, chapter).length;
-          say(done + (todo ? ` ${count(todo, 'thing')} to check.` : ''), false, todo ? ['See', () => checkList()] : null);
+          const list = notesOf(b, chapter), todo = list.filter(n => !isNews(n)).length;
+          say(done + (todo ? ` ${count(todo, 'thing')} to check.` : ''), false, list.length ? ['See', () => checkList()] : null);
         } catch (e) { msg.textContent = e.message; }
       }, 'main'));
   }
@@ -1019,8 +1094,8 @@ const chapterMenu = () => menu(chapter.name, [
   ['Read the original text', count(wordsIn(chapter.source), 'word'), () => sheet(chapter.name, h('div', {className: 'full'}, chapter.source))],
   isCast(chapter) && ['Look for characters again', 'Keeps the cast you have', briefCast],
   isCast(chapter) && ['Direct the script again', 'Your words stay the same', () => menu('Direct the script again', [
-    ['Only the performance', 'Keeps who says what. Replaces directions, pauses and tags.', () => brief('direct', 'Direct again', 'Replaces directions, pauses and tags. Who says what stays.' + redoNote(), () => autoDirect('performance'))],
-    ['Speakers and performance', 'Starts over, including lines you changed', () => brief('direct', 'Start the script over', 'AI works out who says each line and how, including lines you changed.' + redoNote(), () => autoDirect('both'))],
+    ['Only the performance', 'Keeps who says what. Replaces directions, pauses and tags.', () => brief('direct', 'Direct again', 'Replaces directions, pauses and tags. Who says what stays.' + redoNote(), () => autoDirect('performance'), 'performance')],
+    ['Speakers and performance', 'Starts over, including lines you changed', () => brief('direct', 'Start the script over', 'AI works out who says each line and how, including lines you changed.' + redoNote(), () => autoDirect('both'), 'both')],
     chapter.redone && ['Switch to the version before', 'The script as it was, with its recordings. You can switch back.', () => swapScript(book, chapter)]])],
   isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', '', () => pasteSheet('cast')], ['Direct the script', '', () => pasteSheet('direct')], tagSet().size > 0 && ['Second pass on the tags', 'Adds tags, keeps the ones you have', () => pasteSheet('tags')]])],
   chapter.rows.some(r => r.cut) && ['Deleted lines', `${count(chapter.rows.filter(r => r.cut).length, 'line')} you can bring back`, deletedLines],
@@ -1039,14 +1114,14 @@ function setupView() {
   return {action: ['Prepare with AI', prepare, 'spark'], body: [h('div', {className: 'head'}, h('h1', {}, chapter.name), h('p', {className: 'soft'}, `${count(wordsIn(chapter.source), 'word')} · ${length(chapter.source)} of audio`)),
     h('div', {className: 'excerpt'}, chapter.source.trim().slice(0, 500)),
     h('div', {className: 'steps'}, step('cast', 'Finds who speaks', 'Every character gets their own voice.'), step('script', 'Directs each line', 'Tone, pace and pauses. Your words never change.'), step('listen', 'Then it’s your call', 'Hear the voices and change anything before you record.')),
-    guideField('prepare'),
+    guideField('prepare'), priceLine('prepare').el,
     btn('Set it up another way', () => menu('Set it up another way', [
       ['Use a chat app', 'ChatGPT, Claude, Gemini or any other. No key needed.', () => pasteSheet('cast')],
       ['Do it by hand', 'Choose the roles, voices and directions yourself', async () => { chapter.cast = true; await saveBook(); go('cast'); }]]), 'quiet wide')]};
 }
 function chapterView() {
   if (!isCast(chapter)) return {title: book.title, more: chapterMenu, ...setupView()};
-  return {title: book.title, more: chapterMenu, tabs: true, ...({cast: castView, script: scriptView, sounds: soundsView, listen: listenView}[route.tab] || castView)()};
+  return {title: book.title, more: chapterMenu, tabs: PARTS, ...({cast: castView, script: scriptView, sounds: soundsView, listen: listenView}[route.tab] || castView)()};
 }
 
 // ---------- cast ----------
@@ -1261,13 +1336,16 @@ function magic(label, input, name, request, {read = plainText(1000), busy = '', 
   const wand = iconBtn('wand', name, async () => {
     if (input.readOnly) return;
     const was = input.value;
+    let asked;
+    try { asked = request(was.trim()); } catch (e) { note.hidden = false; note.textContent = e.message; return; }
+    if (!await ready('writer') || !await wandPrice()) return;
     wand.disabled = input.readOnly = true;
     startHum();
     wand.classList.add('busy');
     note.hidden = false;
     note.textContent = busy || was.trim() ? busy || 'Improving what you wrote' : 'Writing a suggestion';
     try {
-      const better = read(C.readLines(await askWriter(request(was.trim()), null)));
+      const better = read(C.readLines(await askWriter(asked, null)));
       if (!better) throw Error('Nothing useful came back. Try again.');
       // Changes count the same as typing.
       const put = x => { input.value = x; for (const e of ['input', 'change']) input.dispatchEvent(new Event(e)); };
@@ -1512,26 +1590,31 @@ function shelfOf(effect) {
 const allSounds = effect => shelfOf(effect).map(x => ({...x, effect, text: shelf.find(y => y.file === x.file)?.text}));
 const everySound = () => [...allSounds(false), ...allSounds(true)];
 const usedIn = file => books.flatMap(b => b.chapters.filter(c => soundKeys({chapters: [c]}).includes(file)).map(c => ({b, c})));
-// Every sound you made or added, from all books: listen, rename, save or delete.
-function soundsSheet() {
-  const d = sheet('Your sounds'), where = x => { const at = usedIn(x.file); return !at.length ? 'Not used yet' : at.length > 1 ? `Used in ${count(at.length, 'chapter')}` : `Used in ${at[0].c.name}, ${at[0].b.title}`; };
-  const row = x => h('div', {className: 'pair'}, listRow(h('span', {className: 'face ' + (x.effect ? 'p3' : 'p2')}, icon('play')), x.name, '', async e => {
+// Every sound you made or added, from all books: make, listen, rename, save or delete. It needs no book.
+function shelfView() {
+  const where = x => { const at = usedIn(x.file); return !at.length ? 'Not used yet' : at.length > 1 ? `Used in ${count(at.length, 'chapter')}` : `Used in ${at[0].c.name}, ${at[0].b.title}`; };
+  const row = x => { const el = h('div', {className: 'pair'}, listRow(h('span', {className: 'face ' + (x.effect ? 'p3' : 'p2')}, icon('play')), x.name, '', async e => {
     const lead = e.currentTarget.querySelector('.face'), blob = await S.get('audio', x.file);
     if (blob) hear(clip(blob), lead); else say('This sound is no longer on your phone.', true);
   }, null), iconBtn('more', `Options for ${x.name}`, () => menu(x.name, [
+    x.text && ['Make another like it', 'Start from the same words', () => makeSheet(x.effect, x.text)],
     ['Rename', '', async () => {
       const name = (await askText('Name of the sound', x.name, {maxLength: 60}))?.trim();
       if (!name) return;
       const own = shelf.find(y => y.file === x.file);
       if (own) own.name = name; else shelf.push({file: x.file, name, effect: x.effect});
       await S.put('kv', 'sounds', shelf);
-      paint(); draw();
+      draw();
     }],
     ['Save to Downloads', 'As an audio file', async () => { const blob = await S.get('audio', x.file); if (blob) saveFile(blob, fileName(x.name) + await K.kindOf(blob)); }],
-    ['Delete', '', () => remove(x), 'bad']])));
+    ['Delete', '', () => remove(x), 'bad']]))), text = el.querySelector('.grow');
+    if (x.text && x.text !== x.name) text.append(h('small', {}, x.text));
+    text.append(h('small', {}, where(x)));
+    return el;
+  };
   async function remove(x) {
     const at = usedIn(x.file);
-    if (locked(true) || !await ask(`Delete “${x.name}”?`, 'Delete sound', at.length ? `It is used in ${count(at.length, 'chapter')} and will be taken out there. Putting ${at.length > 1 ? 'them' : 'it'} together again is free.` : 'No chapter uses it.')) return;
+    if (locked(true) || !await ask(`Delete “${x.name}”?`, 'Delete sound', at.length ? `It is used in ${count(at.length, 'chapter')} and will be taken out there. The audio is put together again for free.` : 'No chapter uses it.')) return;
     const is = y => y?.file === x.file;
     for (const {b, c} of at) {
       if (is(c.bed)) delete c.bed;
@@ -1544,15 +1627,39 @@ function soundsSheet() {
     await S.put('kv', 'sounds', shelf);
     await S.del('audio', x.file);
     have.delete(x.file);
-    paint(); draw();
+    draw();
   }
-  function paint() {
-    const part = (title, list) => list.length > 0 && [h('h2', {}, title), h('div', {className: 'group'}, list.map(x => { const el = row(x), text = el.querySelector('.grow'); if (x.text && x.text !== x.name) text.append(h('small', {}, x.text)); text.append(h('small', {}, where(x))); return el; }))];
-    const any = everySound().length;
-    d.fill('Your sounds', h('p', {className: 'soft'}, any ? 'Everything you made or added, ready for any chapter. Tap one to hear it.' : 'Sounds you make or add will be kept here.'), part('Backgrounds', allSounds(false)), part('Effects', allSounds(true)));
+  const add = filePick('Add a file', 'audio/*', f => menu('Use it as', [false, true].map(effect => [effect ? 'An effect' : 'A background', effect ? 'Heard once, right after a line' : 'Plays softly under the voices', async () => {
+    try { await ownSound(f, effect); draw(); } catch (e) { say(e.message, true); }
+  }])), 'button chip', 'file');
+  const part = (title, list) => list.length > 0 && h('div', {className: 'stack'}, h('h2', {}, title), h('div', {className: 'group'}, list.map(row))), any = everySound().length, spent = spentOf(loose.spent);
+  const idea = (name, text, effect) => listRow(h('span', {className: 'face ' + (effect ? 'p3' : 'p2')}, icon('wand')), name, effect ? 'Effect' : 'Background', () => makeSheet(effect, text));
+  return {tabs: HOME, action: ['Make a sound', () => makeSheet(false), 'wand'], body: [
+    h('div', {className: 'head'}, h('div', {className: 'between'}, h('h1', {}, 'Your sounds'), add), h('p', {className: 'soft'}, any ? 'Tap one to hear it. They are ready in the Sounds tab of every chapter.' : 'Describe a sound and AI makes it. Use it in any book, whenever you need it.')),
+    !any && h('div', {className: 'stack'}, h('h2', {}, 'Try one of these'), h('div', {className: 'group'}, idea('Rain on a tin roof', 'Steady rain on a tin roof, heard from inside', false), idea('Crackling fire', 'A log fire crackling quietly in a stone fireplace, close by', false), idea('Creaking gate', 'An old iron gate slowly creaks open, then clangs shut', true))),
+    part('Backgrounds', allSounds(false)), part('Effects', allSounds(true)), spent > 0 && h('p', {className: 'soft'}, `Made here so far for about ${usd(spent)}.`)]};
+}
+// Making a sound without a chapter around it.
+function makeSheet(effect, text = '') {
+  const d = sheet('Make a sound'), foot = h('div', {className: 'foot'}), box = h('div', {className: 'stack'}), panels = [false, true].map(fx => makePanel(d, fx, null, async made => {
+    d.shut();
+    await nav({...route, view: 'sounds'}, true);
+    say(`“${made.name}” is ready.`);
+    const blob = await S.get('audio', made.file);
+    if (blob) hear(clip(blob), document.querySelector(`[aria-label="Options for ${CSS.escape(made.name)}"]`)?.parentElement.querySelector('.face') || $('view'));
+  }));
+  const modes = h('div', {className: 'modes', role: 'group', ariaLabel: 'What to make'}, ['Background', 'Effect'].map((name, i) => btn(name, () => { if (effect !== !!i) { const was = panels[+effect].area.value; effect = !!i; show(was); } }, 'chip')));
+  function show(carry) {
+    [...modes.children].forEach((b, i) => b.setAttribute('aria-pressed', effect === !!i));
+    const p = panels[+effect];
+    box.replaceChildren(p.el); foot.replaceChildren(p.go);
+    if (carry && !p.area.value) p.area.value = carry;
+    about.textContent = effect ? 'Heard once, right after a line.' : 'Plays softly under the voices.';
+    p.start();
   }
-  d.done = () => voice.pause();
-  paint();
+  const about = h('p', {className: 'soft'});
+  d.fill('Make a sound', modes, about, box, foot);
+  show(text);
 }
 // The sounds you have, under short keys the AI can answer with. What a sound was made from says more than its name.
 function ownSounds() {
@@ -1571,6 +1678,8 @@ const NO_EFFECTS = s => `${s.name} makes music only. Choose another model to mak
 const priceNote = s => { const by = serviceName(s.base); return s.each != null ? `${by} charges ${P.dollars(s.each)} for each sound, whatever its length.` : s.every ? `${by} charges ${P.dollars(s.second * s.every)} for each minute started.` : s.second == null ? `${by} lists no price for this model.` : P.soundExact(s) ? `${by} charges ${P.dollars(s.second)} for each second.` : `${by} charges ${P.dollars(s.second)} for each second it makes, usually close to the length you ask for.`; };
 // A suggested effect gets the length the action takes, within what the model can do.
 const ideaLength = (s, x) => { const list = P.soundLengths(s, x.effect); return x.effect && x.seconds && list.length ? list.reduce((a, b) => Math.abs(b - x.seconds) < Math.abs(a - x.seconds) ? b : a) : P.usualLength(s, x.effect); };
+// The first words of a description, never cut in the middle of one.
+const shortName = text => { const t = text.trim().replace(/\s+/g, ' '); return (t.length > 40 ? t.slice(0, 41).replace(/\s+\S*$/, '').slice(0, 40) : t).replace(/[\s.,;:]+$/, ''); };
 // The job record stays until the sound is safely stored, so asking for the same one again picks it up and never pays twice.
 async function makeSound({s, key}, {text, name, effect, seconds, follow = .3}, b = book, c = chapter, on = null) {
   if (effect && !s.effects) throw Error(NO_EFFECTS(s));
@@ -1593,7 +1702,7 @@ async function makeSound({s, key}, {text, name, effect, seconds, follow = .3}, b
     if (dead || job.pending && Date.now() - job.at > 23 * 3600e3) await S.del('jobs', id);
     throw dead ? Error('This sound could not be made. Try describing it another way.') : e;
   } finally { stopHum(); }
-  const made = await shelve(new Blob([buf]), name || text.trim().replace(/\s+/g, ' ').slice(0, 40), effect, text.trim());
+  const made = await shelve(new Blob([buf]), name || shortName(text), effect, text.trim());
   await S.del('jobs', id);
   const cost = job.cost ?? P.soundCost(s, seconds);
   addCost(b, c, {sound: cost == null ? null : Number(cost)});
@@ -1644,7 +1753,7 @@ function makePanel(d, effect, near, use) {
       area.value = '';
       K.finished();
       msg.textContent = '';
-      if (d.open) use(made); else say(`“${made.name}” is ready. Find it in the Sounds tab.`);
+      if (d.open) use(made); else { if (route.view === 'sounds') draw(); say(`“${made.name}” is ready. Find it under Sounds.`); }
     } catch (e) { msg.textContent = e.message; if (!d.open) say(e.message, true); }
     clearInterval(tick);
     for (const x of fixed) x.disabled = false;
@@ -1652,8 +1761,8 @@ function makePanel(d, effect, near, use) {
   }, 'main');
   area.onchange = follow.onchange = keepIdea;
   long.onchange = () => { keepIdea(); show(); };
-  const el = h('div', {className: 'stack'}, magic('What it sounds like', area, 'Improve this description', was => C.soundIdeaPrompt(chapter.rows, near, effect, was), {read: plainText(400)}), who, h('div', {className: 'row even2'}, longField, followField), note, msg);
-  return {el, go, start: async () => { was = await S.get('kv', slot) || {}; if (!area.value) area.value = was.text || ''; if (was.follow) follow.value = was.follow; if (!terms) await load(); }};
+  const el = h('div', {className: 'stack'}, magic('What it sounds like', area, 'Improve this description', was => C.soundIdeaPrompt(c?.rows, near, effect, was, allSounds(effect).map(x => x.text || x.name)), {read: plainText(400)}), who, h('div', {className: 'row even2'}, longField, followField), note, msg);
+  return {el, go, area, start: async () => { was = await S.get('kv', slot) || {}; if (!area.value) area.value = was.text || ''; if (was.follow) follow.value = was.follow; if (!terms) await load(); }};
 }
 // AI reads the chapter and suggests sounds. The list is kept with the chapter until you add or dismiss it.
 const briefSounds = () => brief('sounds', 'Let AI choose', 'AI reads the chapter and suggests backgrounds and a few effects. It looks through the sounds you have before suggesting new ones. You pick which ones to add, and see the price first.', chooseSounds);
@@ -1795,9 +1904,8 @@ function addEffect() {
 }
 // Everything you hear besides the voices, in one place.
 function soundsView() {
-  const c = chapter, all = lines(), n = all.filter(recorded).length, list = scenes(c), fx = all.filter(r => r.fx), quiet = !c.bed && !Object.values(c.scenes || {}).some(Boolean) && !fx.length;
+  const c = chapter, all = lines(), list = scenes(c), fx = all.filter(r => r.fx), quiet = !c.bed && !Object.values(c.scenes || {}).some(Boolean) && !fx.length;
   const head = text => h('div', {className: 'head'}, h('h1', {}, 'Sounds'), h('p', {className: 'soft'}, text));
-  if (performed(c) && !n) return {action: ['Listen', () => go('listen'), 'listen'], body: [head('This chapter came as finished audio, so its sounds are already mixed in.')]};
   const row = (title, small, x, rows, effect, open) => h('div', {className: 'pair'}, x ? h('button', {type: 'button', className: 'face take', ariaLabel: `Hear ${soundName(x)}`, onclick: async e => {
     const el = e.currentTarget;
     el.disabled = true;
@@ -1805,14 +1913,12 @@ function soundsView() {
     el.disabled = false;
   }}, icon('play')) : h('span', {className: 'face none'}, icon('note')), listRow(null, title, small, open));
   const first = scene => `“${C.unquote(scene[0].source).slice(0, 44)}”`;
-  const action = c.ideas?.length ? [`See ${count(c.ideas.length, 'suggestion')}`, suggestSounds, 'spark'] : quiet ? ['Suggest sounds with AI', suggestSounds, 'spark']
-    : n === all.length && !current() ? ['Put the chapter together', async () => { await go('listen'); makeMix(all); }] : recordAction();
-  return {action, body: [head(quiet ? 'Add rain under a scene, or a door closing after a line. The voices always stay in front.' : 'Tap a circle to listen, or a row to change it.'),
+  const action = c.ideas?.length ? [`See ${count(c.ideas.length, 'suggestion')}`, suggestSounds, 'spark'] : quiet && !performed(c) ? ['Suggest sounds with AI', suggestSounds, 'spark'] : recordAction();
+  return {action, body: [head(performed(c) ? 'This chapter came with sounds of its own. Anything you add here plays along with them.' : quiet ? 'Add rain under a scene, or a door closing after a line. The voices always stay in front.' : 'Tap a circle to listen, or a row to change it.'),
     h('div', {className: 'stack'}, h('h2', {}, 'Background'), h('div', {className: 'group'}, row('Whole chapter', soundName(c.bed), c.bed, all, false, wholeSheet),
       list.length > 1 && list.map((scene, i) => { const k = sceneKey(c, scene), x = bedOf(c, scene); return row(`Scene ${i + 1}`, `${k ? soundName(x) : c.bed ? 'Same as the chapter' : 'None'} · ${first(scene)}`, k && x, scene, false, () => sceneSheet(scene, i)); }))),
     h('div', {className: 'stack'}, h('h2', {}, 'Effects'), h('div', {className: 'group'}, fx.map(r => row(soundName(r.fx), `After ${first([r])}`, r.fx, [r], true, () => effectSheet(r))), listRow(icon('plus'), 'Add an effect', fx.length ? '' : 'Heard once, right after a line', addEffect, null))),
-    everySound().length > 0 && listRow(icon('folder'), 'Your sounds', `${count(everySound().length, 'sound')} you made or added`, soundsSheet, 'next', 'card'),
-    !quiet && !c.ideas?.length && btn('Suggest more with AI', suggestSounds, 'quiet wide', 'spark')]};
+    (!quiet || performed(c)) && !c.ideas?.length && btn(quiet ? 'Suggest sounds with AI' : 'Suggest more with AI', suggestSounds, 'quiet wide', 'spark')]};
 }
 
 // ---------- the finished chapter ----------
@@ -1826,7 +1932,7 @@ function mixOf(rows, b = book, c = chapter) {
 const scriptOf = rows => hashOf(rows.map(r => [r.role, r.text ?? r.source, r.instructions, r.gap_ms, r.gain_db, r.version].join())) + ' ' + rows.length;
 const performed = c => !!c.script && c.script === scriptOf(C.speeches(c.rows));
 const sampleOf = () => lines().slice(0, 8);
-async function mixTakes({book: b, chapter: c}, rows, title, wantWav) {
+async function mixTakes({book: b, chapter: c}, rows, title, wantWav, at = (n, of) => stage(title, c.name, n, of)) {
   const v = settings.voice, takes = [], beds = bedsOf(c), whispers = tagSet().has('[whispering]');
   for (const [i, r] of c.rows.entries()) {
     if (r.break || !rows.includes(r)) continue;
@@ -1834,11 +1940,31 @@ async function mixTakes({book: b, chapter: c}, rows, title, wantWav) {
     takes.push({id: r.id, load: () => S.get('audio', k), gap: next?.break ? next.gap_ms : r.gap_ms, bed: await soundOf(beds.get(r)), fx: await soundOf(r.fx, true),
       db: (r.gain_db || 0) - (whispers && /\[whispering\]/.test(r.text || '') ? 2.2 : 0)});
   }
-  stage(title, c.name, 0, takes.length);
-  return A.mix(takes, n => stage(title, c.name, n, takes.length), wantWav);
+  at(0, takes.length);
+  return A.mix(takes, n => at(n, takes.length), wantWav);
 }
-async function buildMix(job, rows) {
-  const {book: b, chapter: c} = job, sig = mixOf(rows, b, c), {mp3, seconds, cues} = await mixTakes(job, rows, 'Putting it together');
+// Sounds over a chapter that came as finished audio.
+const laidOver = c => { const beds = bedsOf(c), rows = C.speeches(c.rows); return rows.some(r => beds.get(r) || r.fx) ? hashOf(rows.map(r => JSON.stringify([beds.get(r), r.fx]))) + '' : ''; };
+async function layOver(c) {
+  const mix = await S.get('audio', 'mix ' + c.id), dry = mix.dry || mix.mp3, beds = [], fx = [], of = bedsOf(c), rows = new Map(C.speeches(c.rows).map(r => [r.id, r])), over = laidOver(c);
+  for (const [i, cue] of mix.cues.entries()) {
+    const r = rows.get(cue.id), x = r && await soundOf(of.get(r)), one = r && await soundOf(r.fx, true), last = beds.at(-1), end = mix.cues[i + 1]?.start ?? mix.seconds;
+    if (x) { if (last?.id === x.id && last.to === cue.start) last.to = end; else beds.push({...x, from: i ? cue.start : 0, to: end}); }
+    if (one) fx.push({...one, at: cue.end});
+  }
+  return {...mix, over, dry, mp3: over ? await A.over(dry, beds, fx) : dry};
+}
+async function buildMix(job, rows, at) {
+  const {book: b, chapter: c} = job;
+  if (performed(c)) {
+    const mix = await layOver(c);
+    if (job.stopped || mix.over !== laidOver(c)) return;
+    if (chapter === c) mixed = mix;
+    return S.put('audio', 'mix ' + c.id, mix);
+  }
+  const sig = mixOf(rows, b, c), {mp3, seconds, cues} = await mixTakes(job, rows, 'Putting it together', false, at);
+  // Changed in the meantime: this one would be out of date before it was heard.
+  if (at && (job.stopped || sig !== mixOf(C.speeches(c.rows), b, c))) return;
   const mix = {id: c.id, sig, sample: rows.length < C.speeches(c.rows).length, mp3, seconds, cues};
   // A sample never replaces a chapter that was finished before.
   if (mix.sample) { const was = await S.get('audio', 'mix ' + c.id), full = was && (was.sample ? was.before : {mp3: was.mp3, seconds: was.seconds}); if (full) mix.before = full; }
@@ -1847,6 +1973,33 @@ async function buildMix(job, rows) {
 }
 // Playback only starts by itself if you stayed to wait for it.
 const playIfWaiting = job => { if (job && watching(job) && !document.hidden) togglePlay(); };
+// Joining is free and needs no decision, so opening a chapter that changed does it. You can go on working, which only makes it start over.
+let joining = null;
+const stuck = new Map(), joinSig = c => performed(c) ? laidOver(c) : mixOf(C.speeches(c.rows), books.find(b => b.chapters.includes(c)), c);
+async function join(show) {
+  const b = book, c = chapter, sig = joinSig(c);
+  if (working) return;
+  if (joining) { joining.show = show; if (joining.chapter !== c || joining.sig !== sig) joining.stopped = true; return; }
+  const job = joining = {book: b, chapter: c, sig, show, stopped: false};
+  try {
+    await buildMix(job, C.speeches(c.rows), (n, of) => { if (job.stopped) throw Error('Stopped'); job.show(n, of); });
+    stuck.delete(c.id);
+  } catch (e) { if (!job.stopped) stuck.set(c.id, [sig, e.message]); }
+  joining = null;
+  if (chapter !== c && route.view !== 'chapter' || working) return;
+  if (!['listen', 'sounds'].includes(route.tab) && route.view !== 'read') return;
+  const on = chapter === c && !player.paused && playing?.chapter === c;
+  draw();
+  // It carries on from the same place if you were listening, or were about to.
+  if (chapter === c && (on || job.play) && current()) togglePlay();
+}
+function joinView(small = '') {
+  const c = chapter, bad = stuck.get(c.id);
+  if (bad && bad[0] === joinSig(c)) return null;
+  const bar = h('progress', {max: 1, ariaLabel: 'Progress'}), text = h('p', {className: 'soft', role: 'status'}, small || 'It will be ready in a moment. You can keep using the app.');
+  if (!working) setTimeout(() => { if (chapter === c && bar.isConnected) join((n, of) => { bar.value = n / of; }); });
+  return h('div', {className: 'player'}, cover(book), h('div', {className: 'head'}, h('h1', {}, 'Putting it together'), text), bar);
+}
 const makeMix = async rows => playIfWaiting(await work('Putting it together', async job => { await buildMix(job, rows); if (!watching(job)) return 'Ready to listen.'; }, {resume: {kind: 'record', sample: rows.length < lines().length}}));
 async function recordAndMix(rows) {
   playIfWaiting(await record(rows, async job => {
@@ -1862,7 +2015,7 @@ function recordAction() {
 // Whether a stored mix is the whole chapter as its script is now.
 function whole(mix, b, c) {
   const rows = C.speeches(c.rows);
-  return !!mix && (mix.script ? mix.script === scriptOf(rows) : !mix.sample && mix.sig === mixOf(rows, b, c) && rows.every(r => recordedIn(b, r)));
+  return !!mix && (mix.script ? mix.script === scriptOf(rows) && (mix.over || '') === laidOver(c) : !mix.sample && mix.sig === mixOf(rows, b, c) && rows.every(r => recordedIn(b, r)));
 }
 const wholeMix = async (b, c) => { const mix = await S.get('audio', 'mix ' + c.id); return whole(mix, b, c) ? mix : null; };
 // The mix that fits the open script, if there is one.
@@ -2050,7 +2203,7 @@ const follow = btn('Follow', () => { tracking = true; readNow?.(true); }, 'chip'
 let tracking = true, readNow = null;
 function readView() {
   const mix = current();
-  if (!mix) return {title: chapter.name, body: [h('p', {className: 'soft'}, 'This chapter changed. Put it together again to read along.')]};
+  if (!mix) return {title: chapter.name, body: [(performed(chapter) || lines().every(recorded)) && joinView() || h('p', {className: 'soft'}, 'This chapter changed. Record the new lines to read along.')]};
   loadPlayer();
   tracking = true;
   const cues = new Map(mix.cues.map(c => [c.id, c])), spots = new Map();
@@ -2118,7 +2271,7 @@ async function exportBook() {
 }
 // The finished chapter as it was before the script changed.
 function olderSheet(mix) {
-  const b = book, c = chapter, d = sheet('Before your changes', h('p', {className: 'soft'}, `The finished chapter as it was, ${time(mix.seconds)} long. It stays here until you put the whole chapter together again.`),
+  const b = book, c = chapter, d = sheet('Before your changes', h('p', {className: 'soft'}, `The finished chapter as it was, ${time(mix.seconds)} long. It stays here until every line is recorded again.`),
     btn('Play', e => hear(clip(mix.mp3), e.currentTarget), 'wide', 'play'), btn('Save MP3', async () => saveFile(await chapterMp3(b, c, mix), fileName(`${b.title} - ${c.name}`) + '.mp3'), 'wide', 'save'));
   d.done = () => voice.pause();
 }
@@ -2126,8 +2279,11 @@ function listenView() {
   const all = lines(), n = all.filter(recorded).length, done = n === all.length, mix = current(), words = chapter.source;
   const undirected = all.some(r => !r.role || !r.instructions);
   const was = mixed?.id === chapter.id && (mixed.sample ? mixed.before : mix ? null : mixed), older = !!was && btn('Hear it as it was before', () => olderSheet(was), 'quiet wide');
-  if (mix) return {action: mix.sample && ['Record the rest', () => recordAndMix(all)], body: [playerView(mix), older]};
-  if (done) return {action: ['Put the chapter together', () => makeMix(all)], body: [h('div', {className: 'player'}, cover(book), h('div', {className: 'head'}, h('h1', {}, 'Every line is recorded'), h('p', {className: 'soft'}, 'Join them into one chapter. This is free and happens on your phone.'))), older]};
+  if (mix) return {action: book.sample ? ['Start your own book', () => nav({view: 'new'}), 'plus'] : mix.sample && ['Record the rest', () => recordAndMix(all)], body: [playerView(mix), older]};
+  if (done || performed(chapter)) {
+    const view = joinView();
+    return view ? {body: [view, older]} : {action: ['Try again', () => { stuck.delete(chapter.id); draw(); }], body: [h('div', {className: 'player'}, cover(book), h('div', {className: 'head'}, h('h1', {}, 'Every line is recorded'), h('p', {className: 'bad'}, `Putting them together did not work. ${stuck.get(chapter.id)[1]}`))), older]};
+  }
   const ring = h('div', {className: 'ring', role: 'img', ariaLabel: `${n} of ${all.length} lines recorded`}, h('b', {}, String(n)), h('small', {}, `of ${count(all.length, 'line')}`));
   ring.style.setProperty('--p', 100 * n / all.length);
   const [first] = recordAction();
@@ -2205,7 +2361,7 @@ async function storageSheet() {
     other.length > 0 && listRow(icon('bin'), 'Clear takes from other voice models', `${count(other.length, 'recording')}, ${mb(otherSize)}. Needed if you switch back to that model.`, clear(other, 'recordings from other voice models')),
     idle.length > 0 && listRow(icon('bin'), 'Clear unused sounds', `${count(idle.length, 'sound')} no chapter uses now, ${mb(idleSize)}`, clear(idle, count(idle.length, 'unused sound'), `${idle.slice(0, 6).map(k => soundName({file: k})).join(', ')}${idle.length > 6 ? ` and ${idle.length - 6} more` : ''}. Sounds you made would have to be bought again.`)),
     samples.size > 0 && listRow(icon('bin'), 'Clear voice samples', `${count(samples.size, 'short clip')} of voices you tried, ${mb(demoSize)}`, async () => { d.shut(); if (!await ask('Delete the voice samples?', 'Delete', 'Hearing one of these voices again would make a new sample.')) return; for (const k of samples) await S.del('kv', k); samples = new Set(); say('Space cleared.'); }),
-    everySound().length > 0 && listRow(icon('note'), 'Your sounds', 'Listen first, or delete them one by one', () => { d.shut(); soundsSheet(); })),
+    everySound().length > 0 && listRow(icon('note'), 'Your sounds', 'Listen first, or delete them one by one', () => { d.shut(); nav({view: 'sounds'}); })),
   !old.length && !other.length && !idle.length && !samples.size && h('p', {className: 'soft'}, 'There is nothing to clear. Every recording is in use.'));
 }
 const keyRow = (base, onclick) => listRow(null, serviceName(base) + ' key', keyFor(base) ? 'Saved. Tap to change it.' : 'Tap to add your key', onclick, keyFor(base) ? 'check' : 'plus');
@@ -2217,7 +2373,7 @@ const KINDS = {
 };
 // Some voices take no written directions, only the words and perhaps tags.
 const undirectable = v => !!v.model && (v.fields ? !v.fields.instructions : v.type === 'openrouter' && !v.directs);
-const chosenName = kind => settings[kind].name || modelName(settings[kind].model);
+const chosenName = kind => { const {name, model} = settings[kind]; return name && name !== model ? name : modelName(model); };
 const offers = type => { const all = Object.values(KINDS).filter(k => k.services[type]).map(k => k.does); return all.length < 2 ? all[0] : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`; };
 // Makes sure there is a model for each kind before a job that needs it. False when you back out.
 async function ready(...kinds) {
@@ -2309,7 +2465,7 @@ const PRICED = {
 // Service, search, sorting and filters on one sheet. Tapping a model chooses it. The list is kept on the phone,
 // so it opens at once, and is fetched again after a day or when you ask. Resolves to whether something was chosen.
 const chooseModel = (kind, start) => new Promise(done => {
-  const K1 = KINDS[kind], all = K1.services, using = settings[kind], label = x => x.name || modelName(x.id);
+  const K1 = KINDS[kind], all = K1.services, using = settings[kind], label = x => x.name && x.name !== x.id ? x.name : modelName(x.id);
   // Without a choice of its own yet, a kind starts at the service you already use for the others.
   const near = () => Object.keys(KINDS).map(k => settings[k].type).find(t => all[t] && t !== 'custom');
   const first = start || using.type || near() || '';
@@ -2328,12 +2484,13 @@ const chooseModel = (kind, start) => new Promise(done => {
   const known = new Map(), scored = x => { if (!known.has(x.id)) known.set(x.id, marks && P.scoreOf(x.id, marks.all)); return known.get(x.id); };
   // [label, order, whether a model has what it takes, the fact shown on each row]
   const month = t => new Date(t * 1000).toLocaleDateString('en', {month: 'short', year: 'numeric'}), size = n => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e3)}K`;
+  const born = x => x.created || marks?.born && P.scoreOf(x.id, marks.born) || 0;
   const score = x => { const s = scored(x); return s ? `Score ${s[1] ? '' : 'about '}${s[0]}` : ''; };
   const ORDERS = {
-    fresh: ['Newest', (a, b) => b.created - a.created, x => x.created, x => x.created ? month(x.created) : ''],
+    fresh: ['Newest', (a, b) => born(b) - born(a), born, x => born(x) ? month(born(x)) : ''],
     name: ['A to Z', () => 0, () => true, () => ''],
     cheap: ['Cheapest', (a, b) => (a.price ?? 1e9) - (b.price ?? 1e9), x => x.price != null, () => ''],
-    able: ['Benchmark score', (a, b) => (scored(b)?.[0] || 0) - (scored(a)?.[0] || 0) || b.created - a.created, scored, score],
+    able: ['Benchmark score', (a, b) => (scored(b)?.[0] || 0) - (scored(a)?.[0] || 0) || born(b) - born(a), scored, score],
     value: ['Score for the price', (a, b) => worth(b) - worth(a), x => worth(x) > 0, score],
     reads: ['Reads most at once', (a, b) => b.reads - a.reads, x => x.reads, x => x.reads ? `Reads ${size(x.reads)} tokens` : ''],
     voices: ['Most voices', (a, b) => b.count - a.count, x => x.count, x => x.count ? count(x.count, 'voice') : ''],
@@ -2417,14 +2574,14 @@ const chooseModel = (kind, start) => new Promise(done => {
     try {
       const kept = await S.get('kv', slot);
       let got = kept;
-      if (fresh || !kept || Date.now() - kept.at > 864e5) try {
+      if (fresh || !kept?.dated || Date.now() - kept.at > 864e5) try {
         const key = type === 'custom' ? keyFor(base) : await needKey(base), found = await lookup(() => K1.list({type, base}, key));
-        got = {at: Date.now(), list: found.sort((a, b) => label(a).localeCompare(label(b), 'en', {numeric: true, sensitivity: 'base'}))};
+        got = {at: Date.now(), dated: true, list: found.sort((a, b) => label(a).localeCompare(label(b), 'en', {numeric: true, sensitivity: 'base'}))};
         await S.put('kv', slot, got);
       } catch (e) { if (!kept || fresh) throw e; }
       // Scores are the same for every service, so they are kept once. Without them, that way of sorting is simply missing.
       let rated = kind === 'writer' ? await S.get('kv', 'scores') : null;
-      if (kind === 'writer' && (!rated || Date.now() - rated.at > 864e5)) try { rated = {at: Date.now(), all: await P.scores()}; await S.put('kv', 'scores', rated); } catch { /* Kept as it was. */ }
+      if (kind === 'writer' && (!rated?.born || Date.now() - rated.at > 864e5)) try { rated = {at: Date.now(), ...await P.scores()}; await S.put('kv', 'scores', rated); } catch { /* Kept as it was. */ }
       if (now !== turn) return;
       saved = got; marks = rated; known.clear();
       open = Object.keys(ORDERS).filter(k => k === 'name' || saved.list.some(ORDERS[k][2]));
@@ -2461,7 +2618,7 @@ const chooseModel = (kind, start) => new Promise(done => {
 // ---------- shell ----------
 function draw() {
   onTick = () => {};
-  const v = {library: libraryView, book: bookView, new: newView, chapter: chapterView, read: readView}[route.view](), dark = matchMedia('(prefers-color-scheme:dark)').matches;
+  const v = {library: libraryView, book: bookView, new: newView, chapter: chapterView, read: readView, sounds: shelfView}[route.view](), dark = matchMedia('(prefers-color-scheme:dark)').matches;
   document.documentElement.style.setProperty('--h', book ? hueOf(book) : 275);
   document.body.dataset.view = v.view || route.view;
   document.querySelector('meta[name=theme-color]').content = v.view === 'welcome' ? '#2b2350' : dark ? '#15131c' : '#ffffff';
@@ -2471,7 +2628,13 @@ function draw() {
   $('more').ariaLabel = v.more ? 'More' : 'Settings';
   $('more').onclick = v.more || openSettings;
   $('tabs').hidden = !v.tabs;
-  for (const b of $('tabs').children) if (b.dataset.tab === route.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  if (v.tabs && $('tabs').of !== v.tabs) {
+    $('tabs').of = v.tabs;
+    $('tabs').ariaLabel = v.tabs === HOME ? 'Home' : 'Chapter';
+    $('tabs').replaceChildren(...v.tabs.map(([tab, name, ic]) => { const b = btn(name, () => { if (b.hasAttribute('aria-current')) return; if (v.tabs === HOME) nav({...route, view: tab}, true); else go(tab); }, '', ic || tab); b.dataset.tab = tab; return b; }));
+  }
+  const here = v.tabs === HOME ? route.view : route.tab;
+  for (const b of $('tabs').children) if (b.dataset.tab === here) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   const y = scrollY, [label, fn, ic] = v.action || [];
   $('action').hidden = !label;
   $('view').replaceChildren(...v.body.flat().filter(Boolean));
@@ -2484,7 +2647,6 @@ function draw() {
 new ResizeObserver(([e]) => document.documentElement.style.setProperty('--dock', Math.ceil(e.borderBoxSize?.[0]?.blockSize ?? $('dock').offsetHeight) + 'px')).observe($('dock'));
 $('back').append(icon('back'));
 $('dismiss').append(icon('close'));
-for (const b of $('tabs').children) { b.prepend(icon(b.dataset.tab)); b.onclick = () => { if (b.dataset.tab !== route.tab) go(b.dataset.tab); }; }
 $('stop').onclick = () => { if (working) { working.stopped = true; $('stop').hidden = true; tell(working); } };
 $('dismiss').onclick = () => say('');
 $('shrink').onclick = () => { if (working) shrink(working, true); };
@@ -2499,6 +2661,7 @@ try {
   have = new Set((await S.keysOf('audio')).filter(k => !k.startsWith('mix ')));
   places = await S.get('kv', 'places') || {};
   shelf = await S.get('kv', 'sounds') || [];
+  Object.assign(loose, await S.get('kv', 'spent'));
   samples = new Set((await S.keysOf('kv')).filter(k => String(k).startsWith('demo ')));
   await loadSettings();
   await adoptTakes(settings.voice);

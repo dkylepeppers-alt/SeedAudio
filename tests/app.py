@@ -275,7 +275,7 @@ class Fake:
             return route.fulfill(status=401, headers=HEADERS, json={"error": {"message": "Malformed API key."}})
         if path.startswith("/audio-models"):
             return route.fulfill(headers=HEADERS, json={"data": [
-                {"id": "bytedance/seed-tts-3.0", "pricing": {"per_thousand_chars": 0.02},
+                {"id": "bytedance/seed-tts-3.0", "created": int(time.time()), "pricing": {"per_thousand_chars": 0.02},
                  "supported_parameters": {"max_chars": 10000, "voices": ["joanne_en", "adrian_en", "spencer_en", "dean_en", "tina_zh"]}},
                 {"id": "some/music", "pricing": {"per_generation": 0.1}, "supported_parameters": {}}]})
         if path.startswith("/api/subscription"):
@@ -356,6 +356,7 @@ def main():
         heading("Which service do you use?")
         snap("service")
         row("^SpicyAPI")
+        assert pg.get_by_role("link", name="Get a key from SpicyAPI").get_attribute("href") == "https://spicyapi.ai"
         snap("key")
         pg.get_by_label("Your SpicyAPI key").fill(KEY)
         tap("Save")
@@ -375,6 +376,8 @@ def main():
         tap("Continue")
         heading("Chapter 1")
         pg.get_by_label("Guidance for the AI (optional)").fill("Keep it salty & cost $& nothing.")
+        # What the AI will cost is there before the button is tapped.
+        pg.get_by_text(re.compile(r"^Costs (about \$0\.0\d|less than \$0\.01), with Writer on SpicyAPI\.$")).wait_for()
         snap("setup")
 
         # One tap casts and directs. A dropped connection is retried, and the phone closing the app loses nothing.
@@ -398,14 +401,16 @@ def main():
         fake.hold, fake.drop = False, 1
         fake.held.clear()
         tap("Continue")
-        message("Found Keeper, Pilot. 2 things to check.")
+        message("Found Keeper, Pilot.")
         tap("See")
-        heading("Things to check")
+        # Respelled words are news, not a problem.
+        heading("Good to know")
         pg.get_by_role("button", name=re.compile("^2 tricky words respelled: VHF, light")).wait_for()
         pg.get_by_role("button", name=re.compile("^1 tag did not fit and was left out")).wait_for()
         snap("check")
         tap("Close")
         heading("Meet your cast")
+        assert pg.locator(".chip.warn").count() == 0
         assert sum("chat/completions" in c for c in fake.calls) == 6, fake.calls
         # Guidance reaches every step, also after the app was closed.
         assert len(fake.prompts) == 4 and all(p.count("Keep it salty & cost $& nothing.") == 1 for p in fake.prompts)
@@ -434,7 +439,15 @@ def main():
         tap("Edit Keeper")
         how = pg.get_by_label("How they sound")
         assert how.input_value() == "Calm over a marine radio."
+        # The wand names its price once for each model, and nothing is sent before you agree.
+        sent = len(fake.calls)
         tap("Improve this description")
+        heading("Use the wand?")
+        snap("wand-price")
+        tap("Cancel")
+        assert len(fake.calls) == sent
+        tap("Improve this description")
+        tap("Go ahead")
         pg.get_by_text("Improved.").wait_for()
         assert how.input_value() == "Low, weathered and unhurried."
         assert '"Calm over a marine radio."' in fake.polish and "The voice already chosen: Joanne" in fake.polish
@@ -550,7 +563,7 @@ def main():
         snap("ready")
         tap("Record the chapter")
         tap("Record")
-        message("1 had a problem. Tap record to try again. 3 things to check.")
+        message("1 had a problem. Tap record to try again. 1 thing to check.")
         snap("problem")
         tap("Record the rest")
         fake.slow = time.time() + 2
@@ -589,7 +602,7 @@ def main():
         snap("library")
         pg.locator(".shelf button").click()
         heading("Signal")
-        pg.locator("#view").get_by_text(re.compile("Ready to listen|left · |Finished · ")).wait_for()
+        pg.locator("#view").get_by_text(re.compile("Ready to listen|left$|Finished · ")).wait_for()
         snap("book")
         tap("More")
         snap("book-menu")
@@ -599,7 +612,7 @@ def main():
         pg.get_by_role("button", name=re.compile("^Chapter 1")).click()
         pg.locator(".wave").wait_for()
 
-        # Changing a pause makes the mix out of date. Rebuilding is free.
+        # Changing a pause makes the mix out of date. It is joined again by itself, for free.
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
         pg.get_by_text("Pause and volume").click()
@@ -607,7 +620,6 @@ def main():
         tap("Close")
         before = len(fake.calls)
         tap("Listen")
-        tap("Put the chapter together")
         pg.locator(".wave").wait_for()
         assert len(fake.calls) == before
 
@@ -754,6 +766,8 @@ def main():
         tap("NanoGPT")
         pg.get_by_role("button", name=re.compile("^Seed TTS 3.0|seed-tts-3.0")).last.wait_for()
         assert pg.get_by_text("some/music").count() == 0
+        # NanoGPT dates every voice model with the time of the request. That is no release date, so none is shown.
+        assert pg.locator("dialog").last.get_by_text(re.compile(r" 20\d\d$|^Newest")).count() == 0
         snap("nano-models")
         row("[Ss]eed.[Tt][Tt][Ss].3.0")
         pg.get_by_role("button", name=re.compile("^Voices.*NanoGPT")).wait_for()
@@ -794,7 +808,6 @@ def main():
         delete("Do you see the light?")
         delete("came the reply")
         tab("listen")
-        tap("Put the chapter together")
         pg.locator(".wave").wait_for()
         cues = """async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
             const a = await new Promise(r => { const q = d.transaction('audio').objectStore('audio').getAll(); q.onsuccess = () => r(q.result); });
@@ -811,7 +824,6 @@ def main():
         heading("The script")
         assert pg.locator(".line").all_inner_texts() == before
         tab("listen")
-        tap("Put the chapter together")
         pg.locator(".wave").wait_for()
         assert len(pg.evaluate(cues)) == 5 and len(fake.nano_takes) == 5
         tab("cast")

@@ -374,14 +374,23 @@ ${DATA}
 ${list('lines_they_speak', said)}${list('lines_about_them', about)}`;
 }
 
-// The wand on a described sound. `near` is the line an effect follows, or the lines a background plays under.
-export function soundIdeaPrompt(rows, near, effect, note) {
+const ONCE = 'If several things happen, give them in order. Never ask for an exact number of repeats.', STEADY = 'Choose one steady source with no sudden sounds.';
+// The wand on a described sound. `near` is the line an effect follows, or the lines a background plays under. Without it, the sound is for any book.
+export function soundIdeaPrompt(rows, near, effect, note, have = []) {
+  if (!near) return `You are the sound designer of audiobooks. Describe one ${effect ? 'sound effect, heard once after a line' : 'background sound, playing softly under a scene'}, for an AI that makes sounds from words.
+
+${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep the sound they ask for. Make it clearer, more specific and easier to make.` : `The user has written nothing yet. Suggest one that many stories could use${have.length ? ', and that is unlike these they already have: ' + have.slice(0, 40).map(x => JSON.stringify(x)).join(', ') : ''}.`}
+
+Write one plain sentence under 250 characters. Say what makes the sound, what it is made of, how near it is, and what kind of room or weather. ${effect ? ONCE : STEADY} No speech, no music unless the user asks for it, no names of characters, no square brackets.
+
+Reply with only this JSON:
+{"id":"sound","instructions":"..."}`;
   const [before, after] = effect ? around(rows, near, 8, 3) : ['', ''];
   return `You are the sound designer of an audiobook. Describe one ${effect ? 'sound effect, heard once right after the line inside <line>' : 'background sound, playing softly under the lines inside <scene>'}, for an AI that makes sounds from words.
 
 ${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep the sound they ask for. Make it clearer, more specific and easier to make.` : `The user has written nothing yet. Suggest the sound that would serve this ${effect ? 'moment' : 'part'} best.`}
 
-Write one plain sentence under 250 characters. Say what makes the sound, what it is made of, how near it is, and what kind of room or weather. ${effect ? 'If several things happen, give them in order. Never ask for an exact number of repeats.' : 'Choose one steady source with no sudden sounds.'} No speech, no music unless the user asks for it, no names of characters, no square brackets.
+Write one plain sentence under 250 characters. Say what makes the sound, what it is made of, how near it is, and what kind of room or weather. ${effect ? ONCE : STEADY} No speech, no music unless the user asks for it, no names of characters, no square brackets.
 
 Reply with only this JSON:
 {"id":"sound","instructions":"..."}
