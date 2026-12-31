@@ -56,6 +56,7 @@ The original kit also runs from a terminal with Python 3.10 or later, curl and F
 app/                 The phone app
 studio.py            Command-line runner
 START-HERE.md        Command-line walkthrough
+MISSION.md           What the app is for, and the standard every change is held to
 AGENTS.md            Command-line instructions for AI models
 MODEL-HANDOFF.md     Single-file version for text-only models
 Casting.html         Offline casting page and source of the voice demos
