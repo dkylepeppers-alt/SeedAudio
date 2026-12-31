@@ -374,6 +374,46 @@ ${DATA}
 ${list('lines_they_speak', said)}${list('lines_about_them', about)}`;
 }
 
+// The wand on a described sound. `near` is the line an effect follows, or the lines a background plays under.
+export function soundIdeaPrompt(rows, near, effect, note) {
+  const [before, after] = effect ? around(rows, near, 8, 3) : ['', ''];
+  return `You are the sound designer of an audiobook. Describe one ${effect ? 'sound effect, heard once right after the line inside <line>' : 'background sound, playing softly under the lines inside <scene>'}, for an AI that makes sounds from words.
+
+${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep the sound they ask for. Make it clearer, more specific and easier to make.` : `The user has written nothing yet. Suggest the sound that would serve this ${effect ? 'moment' : 'part'} best.`}
+
+Write one plain sentence under 250 characters. Say what makes the sound, what it is made of, how near it is, and what kind of room or weather. ${effect ? 'If several things happen, give them in order. Never ask for an exact number of repeats.' : 'Choose one steady source with no sudden sounds.'} No speech, no music unless the user asks for it, no names of characters, no square brackets.
+
+Reply with only this JSON:
+{"id":"sound","instructions":"..."}
+
+${DATA}
+${before}<${effect ? 'line' : 'scene'}>
+${near.map(r => r.source).join('\n').slice(0, 8000)}
+</${effect ? 'line' : 'scene'}>
+${after}`;
+}
+
+// The wand on one word: a respelling that comes out right.
+export function sayPrompt(book, word, rows, note) {
+  return `You are preparing an audiobook script for a text-to-speech voice. Respell one word or phrase so the voice says it correctly.
+
+Word: ${JSON.stringify(word)}
+${note ? `The user's own try: ${JSON.stringify(note)}\nKeep the way of saying it that they mean, and spell it so a voice gets it right.` : 'Work out how it is said, from the lines below where they help.'}
+
+Write ordinary-looking lowercase syllables an English reader would say right the first time, such as "shivawn" for Siobhan, "led" for the metal lead, "V H F" for VHF, "nineteen eighty-four" for the year 1984. No phonetic symbols, slashes, or capitals for stress. Never swap in another word.
+
+Reply with only this JSON:
+{"id":"say","instructions":"..."}
+
+${DATA}
+<lines>
+${rows.slice(0, 12).map(r => r.source).join('\n')}
+</lines>`;
+}
+// Capitals for stress would be spelled out letter by letter.
+const respelled = x => { const say = String(x || '').trim().replace(/\p{Lu}{2,}/gu, t => t.toLowerCase()); return say.length <= 80 && /^[\p{L}\p{N}\s'’.,-]+$/u.test(say) ? say : ''; };
+export const readSay = got => respelled(got.values().next().value.instructions);
+
 // The wand on the guidance box: what to ask of the AI for one job in this chapter.
 const JOBS = {
   prepare: ['prepare the chapter: find the characters and give them voices, fix pronunciation, and direct every line', 'who the characters are and how they sound, the mood of the narration, pace, and how sparing to be with sighs and laughs'],
@@ -488,9 +528,8 @@ export function readWords(reply) {
 export function applyWords(book, batch, list, fixed) {
   const added = [], held = [];
   for (const x of list) {
-    // Capitals for stress would be spelled out letter by letter.
-    const say = x.say.replace(/\p{Lu}{2,}/gu, t => t.toLowerCase());
-    if (say === x.word || say.length > 80 || !/^[\p{L}\p{N}\s'’.,-]+$/u.test(say)) continue;
+    const say = respelled(x.say);
+    if (!say || say === x.word) continue;
     const rows = batch.filter(r => (!x.id || r.id === x.id) && hasWord(r, x.word));
     if (!rows.length) continue;
     const row = x.id ? rows[0] : null, map = row ? row.say || {} : book.pronunciation;

@@ -1057,7 +1057,11 @@ function editWord(x, done) {
     else delete book.pronunciation[x.word];
   };
   const finish = async () => { await saveBook(); d.shut(); draw(); done(); };
-  const d = sheet(x ? x.word : 'Add a word', x?.why && h('p', {className: 'soft'}, x.why), field('Written as', word), field('Said as', say),
+  const d = sheet(x ? x.word : 'Add a word', x?.why && h('p', {className: 'soft'}, x.why), field('Written as', word), magic('Said as', say, 'Suggest how to say it', was => {
+    const w = word.value.trim();
+    if (!w) throw Error('Enter the word first.');
+    return C.sayPrompt(book, w, x ? x.all : book.chapters.flatMap(c => C.speeches(c.rows)).filter(r => C.hasWord(r, w)), was);
+  }, {read: C.readSay, busy: 'Working out how it is said', done: 'Suggested.'}),
     h('p', {className: 'soft'}, 'Spell it the way it sounds, in small letters. For initials, put spaces between them: V H F.'),
     used > 0 && h('p', {className: 'soft'}, `${count(used, 'recorded line')} will need recording again if you change this.`), msg,
     btn('Save', async () => { if (await keepWord()) await finish(); }, 'main'),
@@ -1208,24 +1212,25 @@ function deletedLines() {
     h('div', {className: 'group'}, gone.map(r => listRow(null, C.stripTags(r.text ?? r.source), r.role || 'No speaker yet', back([r]), 'plus'))),
     gone.length > 1 && btn('Bring them all back', back(gone), 'wide'));
 }
-// A text box with a wand that improves what you wrote, or writes it for you when it is empty.
-function magic(label, input, name, request) {
+// A text box with a wand that improves what you wrote, or writes it for you when it is empty. `read` takes the new text from the reply.
+const plainText = max => got => C.stripTags(String(got.values().next().value.instructions || '')).trim().slice(0, max);
+function magic(label, input, name, request, {read = plainText(1000), busy = '', done = 'Improved.'} = {}) {
   const note = h('p', {className: 'soft', role: 'status', hidden: true});
   const wand = iconBtn('wand', name, async () => {
+    if (input.readOnly) return;
     const was = input.value;
     wand.disabled = input.readOnly = true;
     startHum();
     wand.classList.add('busy');
     note.hidden = false;
-    note.textContent = was.trim() ? 'Improving what you wrote' : 'Writing a suggestion';
+    note.textContent = busy || was.trim() ? busy || 'Improving what you wrote' : 'Writing a suggestion';
     try {
-      const got = C.readLines(await askWriter(request(was.trim()), null)).values().next().value;
-      const better = C.stripTags(String(got.instructions || '')).trim().slice(0, 1000);
+      const better = read(C.readLines(await askWriter(request(was.trim()), null)));
       if (!better) throw Error('Nothing useful came back. Try again.');
       // Changes count the same as typing.
       const put = x => { input.value = x; for (const e of ['input', 'change']) input.dispatchEvent(new Event(e)); };
       put(better);
-      note.replaceChildren('Improved. ', btn('Undo', () => { put(was); note.hidden = true; }, 'quiet'));
+      note.replaceChildren(done + ' ', btn('Undo', () => { put(was); note.hidden = true; }, 'quiet'));
     } catch (e) { note.textContent = e.message; }
     stopHum();
     wand.classList.remove('busy');
@@ -1273,6 +1278,9 @@ async function openLine(r) {
     for (const c of people.children) c.setAttribute('aria-pressed', c === e.currentTarget);
   }}, face(x.name, true), x.name)));
   const how = h('textarea', {rows: 3, maxLength: 1000, value: r.instructions}), words = h('textarea', {rows: 2, className: 'words', value: r.text ?? C.unquote(r.source)});
+  // The tag wand works on the line as it stands in the boxes. Only tags are added, never words.
+  let draft;
+  const tagging = () => draft = {...r, role: who, text: words.value.trim() || C.unquote(r.source), instructions: how.value.trim()};
   const slider = (label, value, min, max, step, text) => {
     const out = h('span', {}, text(value)), input = h('input', {type: 'range', min, max, step, value, oninput: e => { out.textContent = text(+e.target.value); }});
     return [h('label', {}, h('span', {className: 'between'}, label, out), input), input];
@@ -1301,7 +1309,12 @@ async function openLine(r) {
         try { const buf = await f.arrayBuffer(); await A.decode(buf.slice(0)); await keep(r, key, buf); await saveBook(); d.shut(); draw(); }
         catch (x) { d.shut(); say(x.message, true); }
       })),
-    people, field('Words', words), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), magic('How to say it', how, 'Improve this direction', note => C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), note)),
+    people, tagSet().size ? magic('Words', words, 'Add tags to this line', () => C.tagPrompt(book, chapter.rows.map(x => x === r ? tagging() : x), [draft], tagSet(), false), {busy: 'Finding the right tags', done: 'Tags added.', read: got => {
+      const had = C.tagCount(draft);
+      C.applyTags([draft], got, tagSet(), false);
+      if (C.tagCount(draft) <= had) throw Error('This line is fine without more tags.');
+      return draft.text;
+    }}) : field('Words', words), said.length > 0 && h('p', {className: 'soft'}, 'Said as: ' + said.map(([w, s]) => `${w} → ${s}`).join(', ')), magic('How to say it', how, 'Improve this direction', note => C.polishPrompt(book, chapter.rows, r, who, words.value.trim(), note)),
     h('details', {}, h('summary', {}, 'Pause, volume and sound'), gapField, dbField,
       listRow(icon('note'), 'Sound after this line', soundName(r.fx), () => { d.shut(); effectSheet(r); })),
     h('div', {className: 'row'}, blob && btn('Play', e => hear(url, e.currentTarget), 'even', 'play'),
@@ -1548,7 +1561,7 @@ async function makeSound({v, key, price}, {text, name, effect, seconds, follow =
   return made;
 }
 // What you typed is kept until the sound exists, so closing the app in between loses nothing.
-async function describeSound(effect, use) {
+async function describeSound(effect, near, use) {
   const slot = effect ? 'effect idea' : 'bed idea', was = await S.get('kv', slot) || {}, d = sheet('Describe a sound');
   const area = h('textarea', {rows: 3, maxLength: 400, value: was.text || '', placeholder: effect ? 'An old iron gate slowly creaks open, then clangs shut' : 'Steady rain on a tin roof, heard from inside'});
   const by = h('select', {}, Object.entries(P.SOUND_MAKERS).map(([k, m]) => h('option', {value: k}, m.name))), long = h('select'), msg = h('p', {className: 'soft', role: 'status'}), cost = h('p', {className: 'price'}), note = h('p', {className: 'soft'});
@@ -1594,7 +1607,7 @@ async function describeSound(effect, use) {
   area.onchange = follow.onchange = keepIdea; long.onchange = () => { keepIdea(); show(); };
   by.value = maker(); by.onchange = async () => { await setMaker(by.value); await load(); };
   d.fill('Describe a sound', h('p', {className: 'soft'}, effect ? 'Say what makes the sound, what it is made of and how near it is. If several things happen, put them in order.' : 'Say what is heard, and where. It repeats softly for as long as it is needed.'),
-    field('What it sounds like', area), field('Length', long), field('Made by', by), closer, cost, note, msg, h('div', {className: 'foot'}, go));
+    magic('What it sounds like', area, 'Improve this description', was => C.soundIdeaPrompt(chapter.rows, near, effect, was), {read: plainText(400)}), field('Length', long), field('Made by', by), closer, cost, note, msg, h('div', {className: 'foot'}, go));
   await load();
 }
 // AI reads the chapter and suggests sounds. The list is kept with the chapter until you add or dismiss it.
@@ -1656,7 +1669,7 @@ const addIdeas = (chosen, terms) => work('Adding sounds', async job => {
   return job.stopped ? `Stopped with ${done} added. The rest are kept under Background sound.` : {text: `${count(done, 'sound')} added.`, act: ['See', () => { if (chapter === c) bedSheet(); }]};
 });
 // The sheet for choosing one sound. `trial` gets the choice and returns something to listen to.
-function soundSheet(title, text, now, effect, trial, keep, extra = []) {
+function soundSheet(title, text, now, effect, near, trial, keep, extra = []) {
   const kinds = Object.entries(effect ? B.EFFECTS : B.BEDS).map(([k, v]) => [k, [v].flat()]), msg = h('p', {className: 'soft', role: 'status'});
   let pick = now ? {...now} : null, turn = 0, url;
   const d = sheet(title), none = h('div', {className: 'group'}), list = h('div', {className: 'group'}), ownList = h('div', {className: 'group'}), ownHead = h('h2', {}, 'Your sounds'), out = h('span'), vol = h('input', {type: 'range', min: -36, max: effect ? 3 : -8, step: 1, ariaLabel: 'Loudness'});
@@ -1688,7 +1701,7 @@ function soundSheet(title, text, now, effect, trial, keep, extra = []) {
   };
   vol.oninput = () => { pick.db = +vol.value; out.textContent = word(pick.db); };
   vol.onchange = () => play(null);
-  d.fill(title, h('p', {className: 'soft'}, text), btn('Describe a sound', () => { turn++; voice.pause(); describeSound(effect, x => { pick = x; paint(); play(null); }); }, 'wide', 'wand'), none, ownHead, ownList, h('h2', {}, 'Comes with the app'), list, filePick('Use my own sound', 'audio/*', async f => { msg.textContent = 'Opening your sound'; try { pick = await ownSound(f, effect); paint(); play(null); } catch (e) { msg.textContent = e.message; } }, 'button wide', 'file'),
+  d.fill(title, h('p', {className: 'soft'}, text), btn('Describe a sound', () => { turn++; voice.pause(); describeSound(effect, near, x => { pick = x; paint(); play(null); }); }, 'wide', 'wand'), none, ownHead, ownList, h('h2', {}, 'Comes with the app'), list, filePick('Use my own sound', 'audio/*', async f => { msg.textContent = 'Opening your sound'; try { pick = await ownSound(f, effect); paint(); play(null); } catch (e) { msg.textContent = e.message; } }, 'button wide', 'file'),
     msg, volume, ...extra.map(f => f(d)), h('div', {className: 'foot'}, btn('Save', async () => { await keep(pick); d.shut(); }, 'main')));
   d.done = () => { turn++; voice.pause(); if (url) URL.revokeObjectURL(url); };
   paint();
@@ -1709,17 +1722,17 @@ function setScene(c, scene, x) {
   if (x !== undefined) c.scenes[scene[0].id] = x;
   if (!Object.keys(c.scenes).length) delete c.scenes;
 }
-const effectSheet = r => soundSheet('Sound after this line', 'Heard once, right after the line. Tap one to hear it.', r.fx, true, x => trialOf([r], null, x), async x => { if (x) r.fx = x; else delete r.fx; await saveBook(); draw(); });
+const effectSheet = r => soundSheet('Sound after this line', 'Heard once, right after the line. Tap one to hear it.', r.fx, true, [r], x => trialOf([r], null, x), async x => { if (x) r.fx = x; else delete r.fx; await saveBook(); draw(); });
 function bedSheet() {
   if (locked()) return;
   const c = chapter, list = scenes(c), done = async () => { await saveBook(); draw(); }, d = sheet('Background sound'), open = fn => () => { d.shut(); fn(); };
-  const whole = () => soundSheet(list.length > 1 ? 'Whole chapter' : 'Background sound', 'Plays softly under the voices. Tap one to hear it.', c.bed, false, x => trialOf(lines(), x), async x => { if (x) c.bed = x; else delete c.bed; await done(); });
+  const whole = () => soundSheet(list.length > 1 ? 'Whole chapter' : 'Background sound', 'Plays softly under the voices. Tap one to hear it.', c.bed, false, lines(), x => trialOf(lines(), x), async x => { if (x) c.bed = x; else delete c.bed; await done(); });
   d.fill('Background sound', h('p', {className: 'soft'}, list.length > 1 ? 'One sound for the whole chapter, or a different one for each scene. Scenes blend into each other.' : 'Plays softly under the voices.'),
     btn(c.ideas?.length ? `See ${count(c.ideas.length, 'suggested sound')}` : 'Let AI choose', open(suggestSounds), 'wide', 'spark'),
     h('div', {className: 'group'}, listRow(icon('note'), 'Whole chapter', soundName(c.bed), open(whole)), soundsRow(open)),
     list.length > 1 && [h('h2', {}, 'Scenes'), h('div', {className: 'group'}, list.map((scene, i) => {
       const k = sceneKey(c, scene);
-      return listRow(null, `${i + 1}. ${scene[0].source.slice(0, 60)}`, k ? soundName(c.scenes[k]) : c.bed ? `Same as the chapter: ${soundName(c.bed)}` : 'None', open(() => soundSheet(`Scene ${i + 1}`, 'Plays softly under this scene only. Tap one to hear it.', bedOf(c, scene), false, x => trialOf(scene, x), async x => { setScene(c, scene, x); await done(); },
+      return listRow(null, `${i + 1}. ${scene[0].source.slice(0, 60)}`, k ? soundName(c.scenes[k]) : c.bed ? `Same as the chapter: ${soundName(c.bed)}` : 'None', open(() => soundSheet(`Scene ${i + 1}`, 'Plays softly under this scene only. Tap one to hear it.', bedOf(c, scene), false, scene, x => trialOf(scene, x), async x => { setScene(c, scene, x); await done(); },
         [d => k && btn('Same as the chapter', async () => { setScene(c, scene); await done(); d.shut(); }, 'quiet wide')])));
     }))],
     lines().some(r => r.fx) && [h('h2', {}, 'After a line'), h('div', {className: 'group'}, lines().filter(r => r.fx).map(r => listRow(null, soundName(r.fx), `After “${r.source.slice(0, 60)}”`, open(() => effectSheet(r)))))]);
