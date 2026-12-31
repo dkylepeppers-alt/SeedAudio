@@ -50,11 +50,11 @@ export function split(source) {
 // Prepares a chapter for casting when every line so far belongs to the Narrator. Finished narration is kept.
 export function reopen(chapter) {
   if (speeches(chapter.rows).some(r => r.role && r.role !== 'Narrator')) return;
-  const old = new Map(speeches(chapter.rows).map(r => [r.source, r])), cut = new Set(chapter.rows.filter(r => r.cut).map(r => r.id + r.source));
+  const old = new Map(speeches(chapter.rows).map(r => [r.source, r])), said = new Map(speeches(chapter.rows).filter(r => r.say).map(r => [r.id + r.source, {say: r.say, why: r.why, ...r.ipa && {ipa: r.ipa}}])), cut = new Set(chapter.rows.filter(r => r.cut).map(r => r.id + r.source));
   chapter.rows = split(chapter.source).map(r => {
     if (cut.has(r.id + r.source)) return {...r, cut: true};
     const was = !r.break && r.role && old.get(r.source);
-    return was ? {...was, id: r.id} : r;
+    return was ? {...was, id: r.id} : {...r, ...said.get(r.id + r.source)};
   });
 }
 
@@ -74,9 +74,16 @@ export const hasWord = (row, word) => pronounce(unquote(row.source), {[word]: '\
 // What a row's text and the book's list say about one word. A line's own reading wins.
 export const wordsIn = (row, map) => Object.entries({...map, ...row.say}).filter(([w]) => hasWord(row, w));
 
+// A line's own respelling wins over the book's exact sounds.
+const exactly = (ipa, own, all) => Object.fromEntries(Object.entries(ipa || {}).filter(([w]) => Object.hasOwn(all || {}, w) && !Object.hasOwn(own || {}, w)).map(([w, x]) => [w, `/${x}/`]));
 // `write` turns a tag into what the voice model understands. Without it the tags are left out.
-export const spokenText = (row, map, write) => {
-  const s = pronounce(row.text ?? unquote(row.source), row.say ? {...map, ...row.say} : map);
+// `ipa` holds exact sounds for some of the words, for a voice that reads them.
+export const spokenText = (row, map, write, ipa) => {
+  const all = row.say ? {...map, ...row.say} : map;
+  let s = pronounce(row.text ?? unquote(row.source), write?.ipa ? {...all, ...exactly(ipa, row.say, all), ...exactly(row.ipa, null, all)} : all);
+  if (write?.ipa) s = s.replace(/\/([^/\s][^/]*)\/['’]s(?!\p{L})/gu, (_, x) => `/${x}${/[szʃʒ]$|[td]͡?[ʃʒ]$/u.test(x) ? 'ɪz' : /[ptkfθ]$/u.test(x) ? 's' : 'z'}/`);
+  // Tags made up for a voice that takes any wording mean nothing to the others, which might read them aloud.
+  if (row.free && write && !write.open) s = s.replace(TAG, t => row.free.includes(t) ? '' : t);
   if (!write) return stripTags(s).trim();
   if (write.exact) return s;
   let out = '', close = '';
@@ -88,6 +95,23 @@ export const spokenText = (row, map, write) => {
   }
   return (out.trimEnd() + close).replace(/\0\s*/g, '').replace(/ {2,}/g, ' ').replace(/\[(\w+)=[\w-]+\] (?=\[\1=)/g, '').trim();
 };
+
+// Remembers which tags in a line are in free words, so they are left out when another voice reads it.
+export function noteFree(row, tags) {
+  if (!tags.open) return;
+  const free = (row.text?.match(TAG) || []).filter(t => !tags.listed.has(t));
+  if (free.length) row.free = [...new Set([...row.free || [], ...free])];
+}
+const freeIn = row => (row.text?.match(TAG) || []).filter(t => row.free?.includes(t)).map(t => t.slice(1, -1));
+
+// What a voice that takes any wording is told about its tags.
+const openTags = tags => `This voice takes plain-language tags. Write your own, in one to five lowercase words with no punctuation. Each one must be something a listener hears:
+  - how the words are said: warmly, low gravelly voice, rushed, barely holding back tears, strong french accent
+  - a human sound or a pause: laughs softly, shaky breath, gulps, long pause
+${tags.effects ? `  - a sound of the scene: door slams, gunshot, gentle footsteps, leaves rustling. It is made together with the voice, so put it exactly where it is heard. Use one only when the text says or clearly implies it happens at that moment, at most one in a line, and never in a line that has "sound_after". A sound someone merely talks about gets no tag. No music and no background that goes on under the words.
+` : ''}  Describe the voice plainly so a manner is not taken for a noise. Never tag what can only be seen, such as a grin.${tags.told ? '' : `
+  When a line should not sound neutral, open it with a tag that carries the heart of the delivery. If a character has an accent their voice lacks, put it in a tag at the start of every line of theirs.`}
+  Tags known to work: ${[...tags].map(t => t.slice(1, -1)).join(', ')}`;
 
 // A deleted line stays in the script, marked `cut`, so it can be brought back where it was.
 export const speeches = rows => rows.filter(r => !r.break && !r.cut);
@@ -263,29 +287,42 @@ export function applySpeakers(book, batch, got) {
   return {notes, missing};
 }
 
+// Who will read the script. A direction is only worth writing where this voice model can use it.
+export function voiceBrief(tags) {
+  if (tags.told == null) return '';
+  const name = tags.name ? ` is ${tags.name}` : '';
+  return `\nThe voice model${name}. ${tags.told
+    ? tags.size ? 'It follows the written instructions and also performs tags. Put how the line sounds as a whole in the instructions. Use a tag only for what happens at one spot: a sound, or a turn within the line. Never ask for the same thing in both.'
+      : 'It follows the written instructions and performs no tags. Everything that should be heard has to be in the instructions, including where in the line the delivery turns and any breath, sigh or laugh.'
+    : tags.size ? `It hears only the words and the tags. It never gets the instructions, which stay in the script as a note, so keep those to one short sentence. Decide how the line should sound, then say it ${tags.open ? 'in tags' : 'as well as the allowed tags can. Leave out what they cannot do'}.`
+      : 'It hears only the words. It gets no instructions and no tags, so keep the instructions to one short sentence, as a note. What you can shape is the silence after each line, so choose that with care.'}\n`;
+}
+const castList = (book, cast, tags) => book.roles.filter(r => cast.has(r.name)).map(r => { const v = r.voice_id && tags.voice?.(r.voice_id); return `- ${r.name}: ${r.notes}${v ? ` (read by ${v}, so do not ask for what this voice already has)` : ''}`; }).join('\n');
+
 // Step 2: how each line is performed. The model never writes the words back, it only points at them.
 export function directPrompt(book, rows, batch, tags) {
   const [before, after] = around(rows, batch, 6, 2), cast = new Set(batch.map(r => r.role));
   return `You are directing a full-cast audiobook. The speakers are settled. For every line inside <lines>, say how to perform it.
-
+${voiceBrief(tags)}
 Characters:
-${book.roles.filter(r => cast.has(r.name)).map(r => `- ${r.name}: ${r.notes}`).join('\n')}
+${castList(book, cast, tags)}
 
 For each line give:
-- instructions: one or two plain sentences under 400 characters. Describe audible delivery, what the speaker wants and any accent. Each line is recorded separately, so repeat the character's basic voice every time.
+- instructions: ${tags.told === false ? 'one short plain sentence on how the line should sound.' : "one or two plain sentences under 400 characters. Describe audible delivery, what the speaker wants and any accent. Each line is recorded separately, so repeat the character's basic voice every time."}
 - gap_ms: silence after the line. 55-100 before a quick attribution, 120-220 between replies, 220-450 at a new paragraph, 850-1400 at a scene change.
-${tags.size ? `- tags: only when a sound or a sudden change helps. Most lines need none, so use []. "tag" is one of the allowed tags. "before" copies the two to four words from the line that come right after the tag, or is "END" for a sound after the last word.
-Allowed tags: ${[...tags].map(t => t.slice(1, -1)).join(', ')}
+${tags.size ? `- tags: ${tags.told === false ? 'the performance itself, as this is all the voice gets besides the words. Plain narration needs none, so use [].' : 'only when a sound or a sudden change helps. Most lines need none, so use [].'} "tag" is ${tags.open ? 'in your own words, as explained below' : 'one of the allowed tags'}. "before" copies the two to four words from the line that come right after the tag, or is "END" for a sound after the last word.
+${tags.open ? openTags(tags) : `Allowed tags: ${[...tags].map(t => t.slice(1, -1)).join(', ')}`}
 ` : ''}
 Reply with one JSON object per line and nothing else. Include every id:
 {"id":"${batch[0].id}","instructions":"...","gap_ms":170${tags.size ? ',"tags":[{"tag":"whispering","before":"do you see"}]' : ''}}
 
 ${DATA}
 ${before}<lines>
-${batch.map(r => JSON.stringify({id: r.id, speaker: r.role, line: r.source})).join('\n')}
+${batch.map(r => JSON.stringify({id: r.id, speaker: r.role, line: r.source, ...soundAfter(r, tags)})).join('\n')}
 </lines>
 ${after}`;
 }
+const soundAfter = (r, tags) => tags.effects && r.fx ? {sound_after: r.fx.name || r.fx.kind} : {};
 
 const wordList = s => [...s.matchAll(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu)].map(m => ({at: m.index, end: m.index + m[0].length, is: m[0].toLowerCase().replace(/’/g, "'")}));
 // Puts tags into the original words. Returns the tagged text and how many tags had no place to go.
@@ -294,7 +331,7 @@ export function placeTags(source, wanted, tags, kept = null) {
   const base = kept ? source : unquote(source), words = wordList(base), spots = [];
   let lost = 0, next = 0;
   for (const x of wanted) {
-    const tag = '[' + String(x?.tag ?? x).toLowerCase().replace(/[[\]]/g, '').trim() + ']', before = String(x?.before ?? '').trim();
+    const tag = '[' + String(x?.tag ?? x).toLowerCase().replace(/[[\]]/g, '').replace(tags.open ? /[^a-z]+/g : /$^/g, ' ').trim() + ']', before = String(x?.before ?? '').trim();
     if (!tags.has(tag)) { lost++; continue; }
     const want = wordList(stripTags(before)).map(w => w.is);
     if (before === 'END') { spots.push([base.length, tag]); continue; }
@@ -306,7 +343,7 @@ export function placeTags(source, wanted, tags, kept = null) {
     if (i < 0) { lost++; continue; }
     next = i;
     let at = i ? words[i].at : 0;
-    while (at && /[“"‘'«(]/.test(base[at - 1])) at--;
+    while (at && /[“"‘'«($£€¥]/.test(base[at - 1])) at--;
     spots.push([at, tag]);
   }
   let out = base;
@@ -331,19 +368,20 @@ export function applyDirection(batch, got, tags) {
     const placed = placeTags(row.source, Array.isArray(x.tags) ? x.tags : typeof x.text === 'string' ? tagsIn(x.text) : [], tags);
     lost += placed.lost;
     if (placed.text !== unquote(row.source)) row.text = placed.text;
+    noteFree(row, tags);
   }
   return {notes: [], missing, lost};
 }
 
 // The wand on one line: turns a rough note, or nothing, into a full direction.
-export function polishPrompt(book, rows, row, speaker, words, note) {
+export function polishPrompt(book, rows, row, speaker, words, note, tags = {}) {
   const [before, after] = around(rows, [row], 8, 4), role = book.roles.find(r => r.name === speaker);
   return `You are directing one line of a full-cast audiobook. Write the best delivery instruction for it.
-
+${tags.told === false ? `\nThe voice model${tags.name ? `, ${tags.name},` : ''} hears only the words${tags.size ? ' and the tags in them. This instruction is what the tags are chosen from afterwards, so name the few things that matter most, each in words that would make a good tag' : '. This instruction stays in the script as a note'}. Write one short sentence.\n` : tags.told && !tags.size ? '\nThe voice model performs no tags, so the instruction has to say where in the line anything changes, and any breath, sigh or laugh.\n' : ''}
 Speaker: ${speaker || 'unknown'}${role?.notes ? ` (${role.notes})` : ''}
 ${note ? `The user's note for this line: ${JSON.stringify(note)}\nKeep everything the note asks for, even where it departs from the obvious reading. Make it clearer, more specific and easier to act on.` : 'There is no note yet. Work out the delivery from the scene.'}
 
-Write one to three plain sentences under 400 characters. Say how it should sound: voice, pace, volume, emotion, where it changes, and what the speaker wants from the listener. The line is recorded on its own, so include the speaker's basic voice and accent. Do not quote the line or use square brackets.
+Write ${tags.told === false ? 'one plain sentence under 160 characters' : 'one to three plain sentences under 400 characters'}. Say how it should sound: voice, pace, volume, emotion, where it changes, and what the speaker wants from the listener. The line is recorded on its own, so include the speaker's basic voice and accent. Do not quote the line or use square brackets.
 
 Reply with only this JSON:
 {"id":"${row.id}","instructions":"..."}
@@ -403,6 +441,20 @@ ${after}`;
 }
 
 // The wand on one word: a respelling that comes out right.
+export function ipaPrompt(word, say, rows) {
+  return `Write how one word or phrase of an audiobook is said, in the International Phonetic Alphabet.
+
+Word: ${JSON.stringify(word)}
+${say ? `It should sound like this respelling: ${JSON.stringify(say)}\n` : ''}Use standard IPA symbols with stress marks (ˈ and ˌ), and the accent the lines below suggest. No slashes or brackets.
+
+Reply with only this JSON:
+{"id":"say","instructions":"ʃɪˈvɔːn"}
+
+${DATA}
+<lines>
+${rows.slice(0, 12).map(r => r.source).join('\n')}
+</lines>`;
+}
 export function sayPrompt(book, word, rows, note) {
   return `You are preparing an audiobook script for a text-to-speech voice. Respell one word or phrase so the voice says it correctly.
 
@@ -422,6 +474,9 @@ ${rows.slice(0, 12).map(r => r.source).join('\n')}
 // Capitals for stress would be spelled out letter by letter.
 const respelled = x => { const say = String(x || '').trim().replace(/\p{Lu}{2,}/gu, t => t.toLowerCase()); return say.length <= 80 && /^[\p{L}\p{N}\s'’.,-]+$/u.test(say) ? say : ''; };
 export const readSay = got => respelled(got.values().next().value.instructions);
+// Exact sounds as a voice takes them: letters and marks of the IPA, without the slashes around them.
+export const cleanIpa = x => { const s = String(x || '').trim().replace(/^[/[]+|[/\]]+$/g, '').replace(/'/g, 'ˈ').trim(); return s.length <= 80 && /\p{L}/u.test(s) && !/\p{Lu}/u.test(s) && /^[\p{L}\p{M}ˈˌːˑʰʲʷ‿.\s-]+$/u.test(s) ? s : ''; };
+export const readIpa = got => cleanIpa(got.values().next().value.instructions);
 
 // The wand on the guidance box: what to ask of the AI for one job in this chapter.
 const JOBS = {
@@ -462,9 +517,9 @@ export const tagCount = r => r.text != null ? tagSpots(r.text).length : 0;
 export function tagPrompt(book, rows, batch, tags, fresh) {
   const [before, after] = around(rows, batch, 6, 3), cast = new Set(batch.map(r => r.role));
   return `You are the tagging editor of a full-cast audiobook. The words, speakers and directions are final. ${fresh ? 'Choose the audio tags for every line inside <lines> from scratch.' : 'The lines inside <lines> had a first round of tags. Find the moments it missed and add tags there. The tags already in a line stay, so do not repeat them.'}
-
+${voiceBrief(tags)}
 Characters:
-${book.roles.filter(r => cast.has(r.name)).map(r => `- ${r.name}: ${r.notes}`).join('\n')}
+${castList(book, cast, tags)}
 
 Listen to the scene in your head, line by line:
 - Where would the actor audibly breathe, laugh, sigh, gasp, falter or swallow? Those sounds happen once, at the exact spot.
@@ -473,15 +528,15 @@ Listen to the scene in your head, line by line:
 - Tags must agree with the line's direction and with what has just happened. Build across a scene instead of repeating one tag.
 - Charged dialogue can take one or two tags in a line. Calm dialogue and narration mostly need none. Never put two tags in one spot.
 
-For each line give "tags", a list that may be empty. "tag" is one of the allowed tags. "before" copies the two to four words that come right after the tag, or is "END" for a sound after the last word.
-Allowed tags: ${[...tags].map(t => t.slice(1, -1)).join(', ')}
+For each line give "tags", a list that may be empty. "tag" is ${tags.open ? 'in your own words, as explained below' : 'one of the allowed tags'}. "before" copies the two to four words that come right after the tag, or is "END" for a sound after the last word.
+${tags.open ? openTags(tags) : `Allowed tags: ${[...tags].map(t => t.slice(1, -1)).join(', ')}`}
 
 Reply with one JSON object per line and nothing else. Include every id:
 {"id":"${batch[0].id}","tags":[{"tag":"sighs","before":"I know"}]}
 
 ${DATA}
 ${before}<lines>
-${batch.map(r => JSON.stringify({id: r.id, speaker: r.role, direction: r.instructions, line: fresh ? spokenBase(r) : r.text ?? unquote(r.source)})).join('\n')}
+${batch.map(r => JSON.stringify({id: r.id, speaker: r.role, direction: r.instructions, line: fresh ? spokenBase(r) : r.text ?? unquote(r.source), ...soundAfter(r, tags)})).join('\n')}
 </lines>
 ${after}`;
 }
@@ -494,14 +549,17 @@ export function applyTags(batch, got, tags, fresh) {
     const base = spokenBase(row), placed = placeTags(base, x.tags, tags, fresh || row.text == null ? [] : tagSpots(row.text));
     lost += placed.lost;
     if (placed.text !== unquote(row.source)) row.text = placed.text; else delete row.text;
+    noteFree(row, tags);
   }
   return {notes: [], missing, lost};
 }
 
 // Tricky words: what a voice would misread, and a respelling that comes out right.
 export const WORDS = 100;
-export function wordPrompt(book, batch) {
-  const known = Object.entries(book.pronunciation).map(([w, s]) => `- ${w}: ${s}`).join('\n');
+export function wordPrompt(book, batch, ipa = false) {
+  const settled = [...new Map([...Object.entries(book.pronunciation), ...batch.flatMap(r => Object.entries(r.say || {}))])], line = ([w, s]) => `- ${w}: ${s}`;
+  // Names found while casting have a respelling but no exact sounds yet.
+  const open = ipa ? settled.filter(([w]) => Object.hasOwn(book.pronunciation, w) && !book.ipa?.[w] && batch.some(r => hasWord(r, w))) : [], known = settled.filter(x => !open.includes(x)).map(line).join('\n');
   return `You are preparing an audiobook script for a text-to-speech voice. Find the words inside <lines> that the voice is likely to say wrong, and respell each one so it comes out right.
 
 Check every line for:
@@ -517,7 +575,8 @@ For each word give:
 - say: how to spell it so it is read aloud correctly. Write ordinary-looking lowercase syllables an English reader would say right the first time, such as "shivawn" for Siobhan, "led" for the metal lead, "V H F" for VHF, "nineteen eighty-four" for the year 1984. No phonetic symbols, slashes, or capitals for stress. Never change the meaning or swap in another word.
 - why: the reason in a few words. If you cannot know how an invented name is said, choose the most natural way and start with "Guess:".
 - id: only when the reading belongs to that one line, as with lead, read or a number. Leave id out for names and other words that are always said the same way.
-${known ? `\nAlready settled, do not list these again:\n${known}\n` : ''}
+${ipa ? `- ipa: for names, foreign words and words with two pronunciations, the same sounds as "say" in the International Phonetic Alphabet, with stress marks and without slashes, such as "ʃɪˈvɔːn". Leave it out for initials, numbers and symbols.
+` : ''}${open.length ? `\nThese are respelled already. List each one again with the same "say" and add "ipa":\n${open.map(line).join('\n')}\n` : ''}${known ? `\nAlready settled, do not list these again:\n${known}\n` : ''}
 Reply with one JSON object per line and nothing else, or with NONE:
 {"word":"Siobhan","say":"shivawn","why":"Irish name"}
 {"word":"lead","say":"led","why":"the metal","id":"${batch[0].id}"}
@@ -529,7 +588,7 @@ ${batch.map(r => JSON.stringify({id: r.id, line: r.source})).join('\n')}
 }
 export function readWords(reply) {
   const s = clean(reply), all = [...s.matchAll(/\{[^{}]*\}/g)].map(m => firstObject(m[0]) || looseObject(m[0]));
-  const out = all.filter(x => x.word && x.say).map(x => ({word: String(x.word).trim(), say: String(x.say).trim(), why: String(x.why || '').trim().slice(0, 80), id: x.id == null ? '' : lineId(x.id)}));
+  const out = all.filter(x => x.word && x.say).map(x => ({word: String(x.word).trim(), say: String(x.say).trim(), ipa: cleanIpa(x.ipa), why: String(x.why || '').trim().slice(0, 80), id: x.id == null ? '' : lineId(x.id)}));
   if (!out.length && !/\bnone\b|\[\s*\]/i.test(s)) throw unreadable(reply);
   return out;
 }
@@ -542,8 +601,10 @@ export function applyWords(book, batch, list, fixed) {
     const rows = batch.filter(r => (!x.id || r.id === x.id) && hasWord(r, x.word));
     if (!rows.length) continue;
     const row = x.id ? rows[0] : null, map = row ? row.say || {} : book.pronunciation;
+    if (!row && x.ipa && Object.hasOwn(map, x.word) && !book.ipa?.[x.word] && !fixed(x.word, null)) book.ipa = {...book.ipa, [x.word]: x.ipa};
     if (Object.hasOwn(map, x.word) || row && book.pronunciation[x.word] === say) continue;
     if (fixed(x.word, row)) { held.push(x.word); continue; }
+    if (x.ipa) (row || book).ipa = {...(row || book).ipa, [x.word]: x.ipa};
     if (row) { row.say = {...row.say, [x.word]: say}; row.why = {...row.why, [x.word]: x.why}; }
     else { book.pronunciation[x.word] = say; book.why = {...book.why, [x.word]: x.why}; }
     added.push(x.word);
@@ -568,7 +629,7 @@ export function soundPrompt(scenes, beds, effects, own = {beds: {}, effects: {}}
   return `You are the sound designer of an audiobook. Choose background sound for the scenes inside <scenes>, and a few sound effects. Listeners should feel the place and never have to strain to hear the words.
 
 Background: at most one for each scene, playing softly under all of it. Choose what would really be heard there. Leave out a scene where silence is stronger or where the place is unclear.
-Effects: a single sound heard right after a line in which it happens, such as a door closing. Use very few, about one for every 200 words at most, and only for moments that matter. Never for something a character only talks about.
+Effects: a single sound heard right after a line in which it happens, such as a door closing. Use very few, about one for every 200 words at most, and only for moments that matter. Never for something a character only talks about, and never for a sound listed under "already_heard", which the voice makes itself.
 
 Making a new sound costs money, so look through the sounds that already exist first. When one of them fits, put its key in "use".${has ? ` Prefer the user's own where both fit.
 The user's own sounds:${Object.keys(own.beds).length ? `\n- Backgrounds:${mine(own.beds)}` : ''}${Object.keys(own.effects).length ? `\n- Effects:${mine(own.effects)}` : ''}
@@ -584,7 +645,7 @@ Reply with one JSON object per line and nothing else, or with NONE. "name" is a 
 
 ${DATA}
 <scenes>
-${scenes.map((rows, i) => `Scene ${i + 1}\n` + rows.map(r => JSON.stringify({id: r.id, line: r.source})).join('\n')).join('\n\n')}
+${scenes.map((rows, i) => `Scene ${i + 1}\n` + rows.map(r => JSON.stringify({id: r.id, line: r.source, ...freeIn(r).length && {already_heard: freeIn(r)}})).join('\n')).join('\n\n')}
 </scenes>`;
 }
 export function readSounds(reply, scenes, beds, effects, own = {beds: {}, effects: {}}) {

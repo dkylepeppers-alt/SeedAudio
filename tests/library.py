@@ -332,7 +332,6 @@ def main():
         pg.get_by_role("button", name="Make it for about $0.06").wait_for()
         # The wand suggests a sound that fits the scene, or sharpens yours.
         tap("Improve this description")
-        tap("Go ahead")
         pg.get_by_text("Improved.").wait_for()
         assert pg.get_by_label("What it sounds like").input_value().startswith("Wind moaning") and "<scene>" in fake.polish
         snap("sound-wand")
@@ -613,6 +612,11 @@ def main():
         until(lambda: "The Lamp Room/03 The Glass.mp3" in pg.evaluate(FILES, "Audiobooks"), "The folder did not follow the new order")
         assert "The Lamp Room/02 The Glass.mp3" not in pg.evaluate(FILES, "Audiobooks")
 
+        # A save that was already running can hold the order from before. The next one, seconds later, puts that right.
+        order = """async () => { const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('Audiobooks'), dir = await root.getDirectoryHandle('Audiobook Studio backup');
+            return JSON.parse(await (await (await dir.getFileHandle('books.json')).getFile()).text()).books[0].chapters.map(c => c.name); }"""
+        until(lambda: pg.evaluate(order) == ["The Stair", "The Sea", "The Glass"], "The saved book did not follow the new order")
+
         # Everything comes back from the folder after the browser's data is gone.
         tap("Settings") if pg.get_by_role("button", name="Settings", exact=True).count() else None
         before = state()
@@ -624,7 +628,15 @@ def main():
         message(f"Backup restored, with {len(takes)} recordings.")
         after = state()
         assert after["settings"]["voice"]["model"] == before["settings"]["voice"]["model"], "The voice model the recordings belong to comes back"
-        assert after["books"] == before["books"] and sorted(after["audio"]) == sorted(takes)
+        def differs(a, b, at=""):
+            if isinstance(a, dict) and isinstance(b, dict):
+                return [x for k in a.keys() | b.keys() for x in differs(a.get(k), b.get(k), f"{at}.{k}")]
+            if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+                return [x for i, (x1, y1) in enumerate(zip(a, b)) for x in differs(x1, y1, f"{at}[{i}]")]
+            return [] if a == b else [f"{at}: {str(a)[:80]} / {str(b)[:80]}"]
+
+        assert not (wrong := differs(before["books"], after["books"])), wrong
+        assert sorted(after["audio"]) == sorted(takes)
         snap("library-sounds")
         tab("sounds")
         listed(["Night shore", "Wind in an old lighthouse", "Older stair"])
@@ -676,13 +688,49 @@ def main():
         # A tagged line recorded before other models got tags is still recorded after the update.
         kept = pg.evaluate("async () => { " + DB + """ const P = await import('./providers.js'), v = {...P.FIRST.voice, model: 'elevenlabs/v4/text-to-speech', voices: [], fields: {voice_id: true}, seen: Date.now()};
             const [[id, b]] = await all('books'), r = b.chapters[0].rows.find(r => !r.break && !r.cut), [[, sound]] = await all('audio');
-            r.text = '[sighs]Up we go.'; const old = P.plainKey(v, b, r), key = P.takeKey(v, b, r), was = Object.fromEntries(await all('kv')).settings;
+            b.chapters[0].voiceModel = {name: 'Seed Speech 3.0', can: 'seed'}; r.text = '[sighs]Up we go.'; const old = P.plainKey(v, b, r), key = P.takeKey(v, b, r), was = Object.fromEntries(await all('kv')).settings;
             const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); t.objectStore('books').put(b, id); t.objectStore('audio').put(sound, old);
             t.objectStore('kv').put({...was, voice: v}, 'settings'); await new Promise(r => { t.oncomplete = r; }); return [old, key]; }""")
         assert kept[0] != kept[1] and kept[1] not in state()["audio"]
         pg.reload()
         heading("The Lamp Room")
         assert set(kept) <= set(state()["audio"])
+        # Eleven v4 makes a sound of the scene as it speaks, so an effect needs nothing made or bought.
+        row("^The Stair")
+        tab("script")
+        # A script is directed for one voice model. After a switch the app says so and offers to fit it.
+        tap("Directed for Seed Speech 3.0")
+        heading("Direct for ElevenLabs V4")
+        pg.get_by_text(re.compile("ElevenLabs V4 hears only words and tags, so directing it again will suit it better")).wait_for()
+        snap("eleven-fit")
+        tap("Close")
+        pg.locator(".line", has_text="Night came.").click()
+        pg.get_by_text(re.compile("like .barely a whisper. or .door slams.")).wait_for()
+        pg.get_by_text(re.compile("hears only the words and tags")).wait_for()
+        snap("eleven-line")
+        row("^Sound after this line")
+        snap("eleven-effect")
+        calls = len(fake.calls)
+        row("^Let the voice make it")
+        pg.get_by_label("What should be heard?").fill("Door slams!")
+        snap("eleven-sound")
+        tap("Save")
+        message("will make “door slams” when you record this line.")
+        said = [r for r in next(iter(state()["books"].values()))["chapters"][0]["rows"] if r.get("source") == "Night came."][0]
+        assert said["text"].endswith("Night came. [door slams]") and said["free"] == ["[door slams]"] and len(fake.calls) == calls, said
+        pg.locator(".cue", has_text="door slams").wait_for()
+        # It also reads exact sounds, kept beside the respelling that other voices use.
+        tap("Tools")
+        row("^Pronunciation")
+        tap("Add a word")
+        pg.get_by_label("Written as").fill("Night")
+        pg.get_by_label("Said as").fill("nite")
+        pg.get_by_label("Exact sounds, in IPA (optional)").fill("/naɪt/")
+        snap("eleven-ipa")
+        tap("Save")
+        pg.get_by_role("button", name=re.compile("^Night → .naɪt.")).wait_for()
+        assert next(iter(state()["books"].values()))["ipa"] == {"Night": "naɪt"}
+        tap("Close")
 
         # An update never swaps a model. Whoever had chosen, or was using what the app used to fill in, keeps it. A new phone starts with no choice made.
         def begin(settings, book):
@@ -757,7 +805,6 @@ def main():
             pg.get_by_role("button", name=re.compile("^Make it for ")).wait_for()
             tap("Improve this description")
             pg.locator("dialog").last.locator(".item", has_text="Writer").click()
-            tap("Go ahead")
             pg.get_by_text("Improved.").wait_for()
             assert "Steady rain on a tin roof" in fake.polish and "<scene>" not in fake.polish
             snap("make-sound")

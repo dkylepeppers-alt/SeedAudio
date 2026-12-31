@@ -16,7 +16,7 @@ ROUTER_KEY = "router-key-24680"
 TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8")
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
-CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js')]).then(([C, P]) => {
+CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), import('./figures.js')]).then(([C, P, F]) => {
   const lines = t => C.speeches(C.split(t)).map(r => (r.role ? 'N:' : '?:') + r.source).join('|');
   const same = (a, b) => { if (a !== b) throw Error(a + ' should be ' + b); };
   same(lines("‘Don’t go,’ said Ann. ‘It’s late.’"), "?:‘Don’t go,’|N:said Ann.|?:‘It’s late.’");
@@ -34,6 +34,14 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js')]).t
   same(book.roles.map(r => r.name).join(), 'Narrator,Ann');
   same(c.rows[1].role, 'Ann');
   const tags = new Set(['[whispering]', '[sighs]', '[angry]']);
+  // Prices and phone numbers are put in words before any AI reads the text. The manuscript itself stays as it is.
+  const aloud = t => { const rows = C.speeches(C.split(t)); F.sayFigures(t, rows, {}, () => false); if (rows.map(r => r.source).join(' ') !== t) throw Error('changed ' + t); return rows.map(r => C.spokenText(r, {})).join(' '); };
+  for (const [a, b] of [['$1,000', 'one thousand dollars'], ['£1000', 'one thousand pounds'], ['€1000', 'one thousand euros'], ['¥1000', 'one thousand yen'],
+    ['$1,234.56', 'one thousand two hundred thirty-four dollars and fifty-six cents'], ['555-555-5555', 'five five five, five five five, five five five five'],
+    ['It cost $1.', 'It cost one dollar.'], ['£2.01 or $0.50?', 'two pounds and one penny or fifty cents?'], ['$2.5m, then $3 million', 'two point five million dollars, then three million dollars'],
+    ['Tips of $5–$10.', 'Tips of five to ten dollars.'], ['A $500 reward? Only $500!', 'A five hundred dollar reward? Only five hundred dollars!'], ['Two $20 bills.', 'Two twenty dollar bills.'],
+    ['Call (555) 010-0199.', 'Call five five five, zero one zero, zero one nine nine.'], ['On 2026-12-31 in 1984 for US$5.', 'On 2026-12-31 in 1984 for US$5.'], ['Das kostet $5 und nicht mehr.', 'Das kostet $5 und nicht mehr.']]) same(aloud(a), b);
+  same(C.placeTags('Pay $1,000 now.', [{tag: 'angry', before: '1,000 now'}], tags).text, 'Pay [angry]$1,000 now.');
   const put = (source, ...t) => C.placeTags(source, t, tags).text;
   same(put('“Well, don’t you see it? See it now.”', {tag: '[Whispering]', before: "don't you"}, {tag: 'angry', before: 'see it now'}), 'Well, [whispering]don’t you see it? [angry]See it now.');
   same(put('“He said (loudly) go.”', {tag: 'angry', before: 'loudly go'}, {tag: 'sighs', before: 'END'}), 'He said [angry](loudly) go.[sighs]');
@@ -80,6 +88,33 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js')]).t
   same(P.tagWriter({model: 'minimax/speech-02-turbo'}) + '', 'null');
   same([...P.performed({model: 'minimax/speech-2.8-hd/text-to-speech'}, tags)].join(), '[sighs]');
   same([...P.performed({model: 'tts-1'}, tags)].length + '', '0');
+  // ElevenLabs and Fish Audio take tags in anyone's words, and ElevenLabs also makes sounds. Other voices never hear those tags.
+  const nano = model => ({type: 'nano', model}), free = P.performed(nano('elevenlabs/eleven-v4'), tags), fish = P.performed(nano('fish-audio/s3-pro'), tags);
+  same([free.open, free.effects, free.told, fish.open, fish.effects, P.performed({model: C.SEED}, tags).open].join(), 'true,true,false,true,false,');
+  const er = {id: 't0001', role: 'Ann', source: '“Wait. Who is there?”', version: 1};
+  C.applyDirection([er], C.readLines('{"id":"t1","instructions":"Afraid.","tags":[{"tag":"Low, gravelly voice","before":"Wait"},{"tag":"door slams","before":"Who is"},{"tag":"tense music","before":"there"},{"tag":"sighs","before":"END"}]}'), free);
+  same(er.text, '[low gravelly voice]Wait. [door slams]Who is there?[sighs]');
+  same(er.free.join(), '[low gravelly voice],[door slams]');
+  same(C.spokenText(er, {}, P.tagWriter(nano('elevenlabs/eleven-v4'))), '[low gravelly voice] Wait. [door slams] Who is there? [sighs]');
+  same(C.spokenText(er, {}, P.tagWriter({model: C.SEED})), 'Wait. Who is there?[sighs]');
+  same(C.spokenText(er, {}, P.tagWriter(nano('gemini-3.1-flash-tts-preview'))), 'Wait. Who is there? [sighs]');
+  const ask = (t, rows = [er]) => C.directPrompt({roles: []}, rows, rows, t), told = P.performed({type: 'spicy', model: 'elevenlabs/v4/text-to-speech', fields: {instructions: true}}, tags);
+  same([ask(free).includes('door slams'), ask(free).includes('It hears only the words and the tags'), ask(told).includes('It hears only the words'), ask(fish).includes('door slams'), ask(tags).includes('Allowed tags: whispering')].join(), 'true,true,false,false,true');
+  // The writer knows which voice model will read the script, and writes only what that model can use.
+  const able = v => { const t = P.performed(v, tags); t.name = 'Test Voice'; t.voice = () => 'Joanne, Female, American'; return t; }, brief = v => C.voiceBrief(able(v));
+  for (const [v, want] of [[{type: 'spicy', model: C.SEED}, 'Never ask for the same thing in both'], [nano('gpt-4o-mini-tts'), 'performs no tags'], [nano('Minimax-Speech-2.8-HD'), 'as well as the allowed tags can'],
+    [nano('elevenlabs/eleven-v4'), 'then say it in tags'], [nano('Kokoro-82m'), 'It hears only the words. It gets no instructions']]) if (!brief(v).includes(want) || !brief(v).includes('is Test Voice.')) throw Error(v.model + ': ' + brief(v));
+  const cast = {roles: [{name: 'Ann', notes: 'Dry.', voice_id: 'j'}]}, deaf = able(nano('Minimax-Speech-2.8-HD'));
+  same([C.directPrompt(cast, [er], [er], deaf), C.tagPrompt(cast, [er], [er], deaf, true)].map(p => p.includes('read by Joanne, Female, American') && p.includes('Test Voice')).join(), 'true,true');
+  same([C.polishPrompt(cast, [er], er, 'Ann', 'Wait.', '', deaf), C.polishPrompt(cast, [er], er, 'Ann', 'Wait.', '', able({type: 'spicy', model: C.SEED}))].map(p => p.includes('under 160')).join(), 'true,false');
+  // Eleven v4 reads exact sounds. Every other voice keeps the respelling, and a line's own reading wins.
+  const ib = {roles: [], pronunciation: {Mara: 'mah-ra'}}, ir = C.speeches(C.split('Siobhan’s lead met Mara and Ross’s van.')), v4 = P.tagWriter(nano('elevenlabs/eleven-v4'));
+  if (!C.wordPrompt(ib, ir, true).includes('- Mara: mah-ra') || C.wordPrompt(ib, ir).includes('ipa')) throw Error('The word request is wrong');
+  C.applyWords(ib, ir, C.readWords('{"word":"Siobhan","say":"shivawn","ipa":"/ʃɪˈvɔːn/"}\n{"word":"Mara","say":"mah-ra","ipa":"ˈmɑːrə"}\n{"word":"Ross","say":"ross","ipa":"rɒs"}\n{"word":"lead","say":"led","ipa":"LED","id":"t1"}'), () => false);
+  same(C.spokenText(ir[0], ib.pronunciation, v4, ib.ipa), '/ʃɪˈvɔːnz/ led met /ˈmɑːrə/ and /rɒsɪz/ van.');
+  same(C.spokenText(ir[0], ib.pronunciation, P.tagWriter(nano('Elevenlabs-V3')), ib.ipa), 'shivawn’s led met mah-ra and ross’s van.');
+  same(C.spokenText({...ir[0], say: {...ir[0].say, Mara: 'marra'}}, ib.pronunciation, v4, ib.ipa).includes('met marra and') + '', 'true');
+  same(ask(free, [{...er, fx: {kind: 'knock'}}]).includes('"sound_after":"knock"') + '', 'true');
   same(JSON.stringify(P.voiceInfo('Emily_v3.1', 'Emily (female, English)')), '{"id":"Emily_v3.1","name":"Emily","sex":"Female","accent":"English"}');
   same(JSON.stringify(P.voiceInfo('ara', 'Ara · female · multilingual')), '{"id":"ara","name":"Ara","sex":"Female"}');
   same(P.voiceInfo('Calm_Woman').name, 'Calm Woman');
@@ -376,8 +411,6 @@ def main():
         tap("Continue")
         heading("Chapter 1")
         pg.get_by_label("Guidance for the AI (optional)").fill("Keep it salty & cost $& nothing.")
-        # What the AI will cost is there before the button is tapped.
-        pg.get_by_text(re.compile(r"^Costs (about \$0\.0\d|less than \$0\.01), with Writer on SpicyAPI\.$")).wait_for()
         snap("setup")
 
         # One tap casts and directs. A dropped connection is retried, and the phone closing the app loses nothing.
@@ -439,15 +472,7 @@ def main():
         tap("Edit Keeper")
         how = pg.get_by_label("How they sound")
         assert how.input_value() == "Calm over a marine radio."
-        # The wand names its price once for each model, and nothing is sent before you agree.
-        sent = len(fake.calls)
         tap("Improve this description")
-        heading("Use the wand?")
-        snap("wand-price")
-        tap("Cancel")
-        assert len(fake.calls) == sent
-        tap("Improve this description")
-        tap("Go ahead")
         pg.get_by_text("Improved.").wait_for()
         assert how.input_value() == "Low, weathered and unhurried."
         assert '"Calm over a marine radio."' in fake.polish and "The voice already chosen: Joanne" in fake.polish
@@ -840,7 +865,7 @@ def main():
         tap("Back")
         heading("Signal")
         pg.get_by_role("button", name=re.compile("Add a chapter")).first.click()
-        story = "\n\n".join(f"“Ann speaks line number {i}, clearly.”\n\n“Then comes line number {i}.”\n\nThey waited." for i in range(60))
+        story = "\n\n".join(f"“Ann speaks line number {i}, clearly.”\n\n“Then comes line number {i}.”\n\nThey waited{'' if i != 5 else ' with $1,234.56 in cash and rang 555-010-0199'}." for i in range(60))
         pg.get_by_label("Text", exact=True).fill(story)
         tap("Continue")
         fake.chapter = fake.hold = True
@@ -880,6 +905,15 @@ def main():
         assert rows[0]["text"] == "Ann speaks [quiet]line number 0, clearly.[sighs]"
         assert ("tags", 30) in fake.asked and all(r["text"].count("[sighs]") == 1 for r in rows)
         assert len(fake.asked) < 60, fake.asked
+        # Its price and phone number were put in words first, on the phone. They can be changed like any other word.
+        assert rows[17]["say"] == {"$1,234.56": "one thousand two hundred thirty-four dollars and fifty-six cents", "555-010-0199": "five five five, zero one zero, zero one nine nine"}, rows[17]
+        assert sum("say" in r for r in rows) == 1 and "$1,234.56" in rows[17]["source"]
+        pg.get_by_role("button", name=re.compile("to check$|^Good to know$")).last.click()
+        row("^2 prices and phone numbers spelled out: \\$1,234.56, 555-010-0199")
+        heading("Pronunciation")
+        pg.get_by_role("button", name=re.compile("^\\$1,234.56 → one thousand .*Price · Only line 18")).wait_for()
+        snap("figures")
+        tap("Close")
         tab("script")
         heading("The script")
         snap("long")
