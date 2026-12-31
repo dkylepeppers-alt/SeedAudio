@@ -775,9 +775,18 @@ function useCast(b, c, reply) {
     : b.roles.length > 1 ? 'No new characters in this chapter.' : 'No speaking characters found, so the Narrator reads it all.')
     + (silent ? ` ${silent} still need${silent > 1 ? '' : 's'} a voice.` : '')};
 }
+// Lines like * * * or ----- become pauses. In a chapter from before the app knew them, one with a recording or a sound waits until the script is directed again.
+function clearDividers(b, c, all) {
+  if (!isCast(c)) { const was = JSON.stringify(c.rows); C.reopen(c); return was !== JSON.stringify(c.rows); }
+  const gone = r => !r.break && !r.cut && !r.fx && C.isDivider(r.source) && (all || !recordedIn(b, r));
+  if (!c.rows.some(gone)) return false;
+  c.rows = c.rows.map(r => gone(r) ? {break: r.source, gap_ms: 1100} : r);
+  return true;
+}
 // The first step for every chapter: prices and phone numbers in words. It is done here, once, and costs nothing.
 function spellFigures(b, c) {
-  if (c.figures) return false;
+  const cleared = clearDividers(b, c);
+  if (c.figures) return cleared;
   c.figures = sayFigures(c.source, C.speeches(c.rows), b.pronunciation, r => recordedIn(b, r));
   return true;
 }
@@ -908,7 +917,7 @@ const autoWords = async () => {
 };
 async function directNow(job, redo = '') {
   const c = job.chapter, notes = [];
-  if (redo && !job.saved?.redone) { c.redone = scriptNow(c); c.redoneFor = c.voiceModel; if (job.saved) job.saved.redone = true; await S.put('books', job.book.id, job.book); await keepPlace(job); }
+  if (redo && !job.saved?.redone) { c.redone = scriptNow(c); c.redoneFor = c.voiceModel; clearDividers(job.book, c, true); if (job.saved) job.saved.redone = true; await S.put('books', job.book.id, job.book); await keepPlace(job); }
   if (!redo && !c.words) {
     // A problem here should not hold up the rest of the script.
     try {
