@@ -12,6 +12,7 @@ from tools import build_app
 SHOTS = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 KEY = "test-key-123456"
 NANO_KEY = "nano-key-654321"
+ROUTER_KEY = "router-key-24680"
 TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8")
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
@@ -108,7 +109,7 @@ class Fake:
     """SpicyAPI chat, catalog and jobs. Loses the first createTask reply to prove a retry reuses the same purchase."""
 
     def __init__(self):
-        self.calls, self.tasks, self.lose, self.slow, self.nano_takes = [], {}, True, 0, []
+        self.calls, self.tasks, self.lose, self.slow, self.nano_takes, self.router_takes = [], {}, True, 0, [], []
         self.chapter, self.asked, self.cast_prompt = False, [], ""
         self.hold, self.held, self.drop, self.fail = False, [], 0, True
         self.stall, self.retagged, self.lists, self.prompts = None, [], 0, []
@@ -125,6 +126,8 @@ class Fake:
             return self.nano(route, url.split("nano-gpt.com", 1)[1])
         if url.startswith("https://nano-gpt.com/api/v1/"):
             return self.nano(route, url.split("/api/v1", 1)[1])
+        if url.startswith("https://openrouter.ai/api/v1/") and url != "https://openrouter.ai/api/v1/models":
+            return self.router(route, url.split("/api/v1", 1)[1])
         if url == "https://openrouter.ai/api/v1/models":
             assert "authorization" not in req.headers
             arena = lambda elo: {"design_arena": [{"arena": "models", "elo": elo}] * 4}
@@ -142,11 +145,19 @@ class Fake:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/writer/chat", "familyDisplayName": "Writer", "available": True, "startingPrice": price},
                                                                                         {"model": "x/soon/chat", "available": False, "startingPrice": price}]}})
         if "/api/v1/models?task=text-to-audio" in path:
-            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/music/text-to-audio"}, *[
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/music/text-to-audio", "familyDisplayName": "Some Music", "startingPrice": {"unit": "per_request", "price": "0.12"}}, *[
                 {"model": f"bytedance/seed-audio-{n}/text-to-audio", "startingPrice": {"unit": "per_second", "price": "0.004"}} for n in ("1.0", "1.5")],
                 {"model": "elevenlabs/sound-effects-v3/text-to-audio", "startingPrice": {"unit": "per_second", "price": "0.0036"}}]}})
         if "/api/v1/models?" in path:
-            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/plain/text-to-speech"}]}})
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [
+                {"model": "x/plain/text-to-speech", "familyDisplayName": "Plain", "startingPrice": {"unit": "per_1k_characters", "price": "0.01"}},
+                {"model": "bytedance/seed-speech-3.0/text-to-speech", "familyDisplayName": "Seed Speech 3.0", "startingPrice": {"unit": "per_1k_characters", "price": "0.02"}}]}})
+        if "/api/v1/models/" in path and "text-to-audio" in path:
+            model = path.split("/api/v1/models/")[1]
+            music, eleven = "music" in model, "elevenlabs" in model
+            props = {"prompt": {"maxLength": 1000}, **({"duration_seconds": {"minimum": .5, "maximum": 30}, "loop": {}, "prompt_influence": {}} if eleven else {"instrumental": {}} if music else {})}
+            price = {"unit": "per_request", "price": "0.12"} if music else {"unit": "per_second", "price": "0.0036" if eleven else "0.004"}
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"model": model, "familyDisplayName": "Some Music" if music else "ElevenLabs Sound Effects V3" if eleven else "Seed Audio 1.5", "inputSchema": {"properties": props}, "startingPrice": price}})
         if "/api/v1/models/" in path:
             props = {"text": {}, "voice_id": {"enum": ["ann", "bob", "cid"], "x-ui": {"enum_labels": {"ann": "Anneliese (female, English)"}}}}
             if "seed-speech-3.0" in path:
@@ -246,6 +257,17 @@ class Fake:
         text = "\n".join(rows[1:] if len(rows) > 5 else rows)
         say(text[:int(len(text) * 0.7)] if len(rows) > 20 else text)
 
+    def router(self, route, path):
+        """OpenRouter lists voices in one place, and formats and voice names in another. This model only sends bare samples."""
+        assert route.request.headers.get("authorization") == "Bearer " + ROUTER_KEY
+        if path == "/models?output_modalities=speech":
+            return route.fulfill(headers=HEADERS, json={"data": [{"id": "x/open-voice", "name": "X: Open Voice", "supported_voices": ["mara", "finn"], "created": 9, "pricing": {"prompt": "0.00001", "completion": "0"}}]})
+        if path == "/audio/speech/models":
+            return route.fulfill(headers=HEADERS, json={"data": [{"id": "x/open-voice", "output_modalities": [{"type": "speech", "supported_parameters": {"response_format": {"values": ["pcm"]}, "voice": {"values": ["mara", "finn"]}}}]}]})
+        assert path == "/audio/speech", path
+        self.router_takes.append(route.request.post_data_json)
+        route.fulfill(headers=HEADERS, body=tone()[44:], content_type="audio/pcm;rate=24000;channels=1")
+
     def nano(self, route, path):
         """NanoGPT returns the audio itself and lists music models among its voices."""
         self.calls.append("nano" + path)
@@ -325,18 +347,23 @@ def main():
         pg.goto(home)
         heading("Your story, performed by a full cast")
         snap("welcome")
-        # Browsing models before any key is saved asks for the key first.
+        # Nothing is chosen for you. A service comes first, then its key, then a tap on a model.
+        row = lambda text: pg.get_by_role("button", name=re.compile(text)).last.click()
         tap("Settings")
-        pg.get_by_role("button", name=re.compile("^Writer")).click()
-        pg.get_by_role("button", name=re.compile("^Gemini 3.8 Flash")).click()
+        assert pg.get_by_role("button", name=re.compile("Not chosen yet")).count() == 3
+        snap("first-settings")
+        row("^Writer")
+        heading("Which service do you use?")
+        snap("service")
+        row("^SpicyAPI")
         snap("key")
         pg.get_by_label("Your SpicyAPI key").fill(KEY)
         tap("Save")
-        heading("Choose a model")
+        pg.locator(".cost").first.wait_for(state="attached")
         assert pg.locator(".cost").all_text_contents() == ["$3.19"]
-        pg.get_by_role("button", name=re.compile("^Writer.*x.writer.chat")).click()
-        tap("Save")
-        pg.get_by_role("button", name=re.compile("^Writer.*Casts and directs: Writer on SpicyAPI")).wait_for()
+        snap("writers")
+        row("^Writer ?.*3.19")
+        pg.get_by_role("button", name=re.compile("^Writer.*Writer on SpicyAPI")).wait_for()
         tap("Close")
         tap("Start a book")
         pg.get_by_label("Book title").fill("Signal")
@@ -353,6 +380,11 @@ def main():
         # One tap casts and directs. A dropped connection is retried, and the phone closing the app loses nothing.
         fake.hold = True
         tap("Prepare with AI")
+        # The voices are still missing, so the app asks at the moment it needs them, at the service you already use.
+        pg.get_by_role("heading", name="Voices").wait_for()
+        pg.get_by_role("button", name="SpicyAPI", exact=True, pressed=True).wait_for()
+        snap("pick-voices")
+        row("^Seed Speech 3.0")
         heading("Finding your characters")
         pg.locator("#steps li").nth(3).wait_for()
         assert pg.locator("#steps .current").inner_text() == "Finding your characters"
@@ -429,7 +461,11 @@ def main():
         tap("See the script")
         heading("The script")
         snap("script")
-        tap("Pronunciation · 2 words")
+        tap("Tools")
+        snap("tools")
+        tap("Close")
+        tap("Tools")
+        row("^Pronunciation ?2 words")
         pg.get_by_role("button", name=re.compile("VHF → V H F ?radio initials · 1 line here")).wait_for()
         snap("words")
         pg.get_by_role("button", name=re.compile("light → lite ?a lamp · Only line 2")).click()
@@ -439,7 +475,8 @@ def main():
         pg.get_by_text("Said as: light → lyte").wait_for()
         snap("said-as")
         tap("Close")
-        tap("Pronunciation · 2 words")
+        tap("Tools")
+        row("^Pronunciation ?2 words")
         pg.get_by_role("button", name=re.compile("light → lyte")).click()
         tap("Remove")
         tap("Add a word")
@@ -453,7 +490,8 @@ def main():
         tap("Remove")
         tap("Close")
         # The optional tagging pass adds to what is there, never on top of it, and can be undone.
-        tap("Tags · 1")
+        tap("Tools")
+        row("^Tags")
         assert pg.get_by_label("Guidance for the AI (optional)").input_value() == "Keep it salty & cost $& nothing."
         pg.get_by_label("Guidance for the AI (optional)").fill("More sighs.")
         snap("tags")
@@ -462,10 +500,12 @@ def main():
         assert "More sighs." in fake.prompts[-1] and "salty" not in fake.prompts[-1]
         assert pg.locator(".line", has_text="Do you").text_content().endswith("“Do you sighssee the light?”")
         assert pg.locator(".line", has_text="Almost").locator(".cue").count() == 1
-        tap("Tags · 2")
+        tap("Tools")
+        row("^Tags")
         tap("Undo the last tag pass")
         message("Tags put back.")
-        tap("Tags · 1")
+        tap("Tools")
+        row("^Tags")
         pg.get_by_label("Always do a second pass").check()
         tap("Close")
         pg.locator(".line", has_text="Do you see the light?").click()
@@ -562,7 +602,7 @@ def main():
         # Changing a pause makes the mix out of date. Rebuilding is free.
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
-        pg.get_by_text("Pause, volume and sound").click()
+        pg.get_by_text("Pause and volume").click()
         pg.get_by_label("Pause after").fill("900")
         tap("Close")
         before = len(fake.calls)
@@ -594,18 +634,31 @@ def main():
         pg.get_by_role("button", name=re.compile("^SpicyAPI key ?Saved")).wait_for()
 
         # Another voice model brings its own voices and drops Seed-only fields.
-        pg.get_by_role("button", name=re.compile("^Voices")).click()
-        pg.get_by_role("button", name=re.compile("^Seed Speech")).click()
-        pg.get_by_role("button", name=re.compile("x.plain.text-to-speech")).click()
+        row("^Voices")
+        pg.get_by_role("button", name=re.compile("^Seed Speech 3.0 ?In use")).wait_for()
         snap("model")
-        tap("Save")
+        row("^Plain")
+        pg.get_by_role("button", name=re.compile("^Voices.*Plain on SpicyAPI")).wait_for()
         tap("Close")
         pg.locator(".shelf button").click()
         pg.get_by_role("button", name=re.compile("^Chapter 1")).click()
         tab("cast")
         assert pg.get_by_role("button", name="Choose a voice").count() == 3
         pg.get_by_role("button", name="Choose a voice").nth(1).click()
-        pg.get_by_role("button", name=re.compile("^A ?Anneliese ?Female · English$")).click()
+        # A voice without a ready-made preview speaks one short line. It costs once, after you agree, and is kept.
+        before = len(fake.tasks)
+        tap("Hear Anneliese")
+        pg.get_by_text(re.compile("A short sample costs")).wait_for()
+        assert len(fake.tasks) == before
+        snap("hear")
+        tap("Make a sample")
+        pg.locator("dialog .playing").wait_for()
+        assert len(fake.tasks) == before + 1
+        pg.locator("dialog .playing").click()
+        tap("Hear Anneliese")
+        pg.locator("dialog .playing").wait_for()
+        assert len(fake.tasks) == before + 1, "A sample is bought once"
+        pg.get_by_role("button", name=re.compile("^Anneliese ?Female · English$")).click()
         tap("Use Anneliese")
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
@@ -624,7 +677,6 @@ def main():
         pg.get_by_role("button", name=re.compile("^Voices")).click()
         tap("Type a model name")
         pg.get_by_label("Model name").fill("bytedance/seed-speech-3.0/text-to-speech")
-        tap("Save")
         tap("Save")
         pg.get_by_role("button", name=re.compile("^Voices.*Seed Speech")).wait_for()
         tap("Close")
@@ -646,17 +698,12 @@ def main():
         pg.get_by_role("button", name=re.compile("^NanoGPT key ?Tap to add")).click()
         pg.get_by_label("Your NanoGPT key").fill(NANO_KEY)
         tap("Save")
-        heading("Use NanoGPT now?")
+        heading("Use NanoGPT for")
+        pg.get_by_role("button", name=re.compile("^Choose a sound maker ?Not chosen yet")).wait_for()
         snap("nano-offer")
-        pg.get_by_role("button", name=re.compile("^For everything")).click()
-        pg.get_by_role("button", name=re.compile("^Writer.*NanoGPT")).wait_for()
-        pg.get_by_role("button", name=re.compile("^Voices.*Seed TTS 3.0 on NanoGPT")).wait_for()
-        pg.get_by_role("button", name=re.compile("^NanoGPT key ?Saved")).wait_for()
-        snap("nano-key")
         # Writer models show what a subscription covers. The list survives a dropped connection.
-        pg.get_by_role("button", name=re.compile("^Writer")).click()
-        pg.get_by_role("button", name=re.compile("^Gemini 3.8 Flash")).click()
-        heading("Choose a model")
+        row("^Choose a writer")
+        pg.get_by_role("button", name=re.compile("^Model 1 ")).wait_for()
         assert fake.lists == 2
         assert sorted(set(pg.locator(".cost").all_text_contents())) == ["$1.25 · $20.00", "Plan", "Plan ×2", "Varies"]
         snap("plan")
@@ -672,41 +719,43 @@ def main():
         pg.locator(".facet .chip", has_text="Google").click()
         snap("filters")
         tap("Show 3 models")
-        pg.get_by_label("Sort by").select_option("fresh")
+        pg.get_by_role("button", name=re.compile("^Sort by")).click()
+        row("^Newest")
         assert pg.locator(".long .item b").all_text_contents() == ["Model 10", "Model 8", "Model 6"]
-        pg.get_by_label("Sort by").select_option("able")
+        pg.get_by_role("button", name=re.compile("^Sort by")).click()
+        row("^Benchmark score")
         pg.get_by_text("3 of 13 models").wait_for()
         snap("filtered")
         tap("Filters · 2")
         tap("Clear filters")
         tap("Show 13 models")
         # Measured scores come first, then estimated ones, then models nobody has scored, newest first.
-        pg.get_by_text(re.compile("^Score 61 · x/model-7")).wait_for()
-        pg.get_by_text(re.compile("^Score about 30 · x/model-3")).wait_for()
+        pg.get_by_text(re.compile("^Score 61")).wait_for()
+        pg.get_by_text(re.compile("^Score about 30")).wait_for()
         assert pg.locator(".long .item b").all_text_contents()[:4] == ["Model 7", "Model 3", "Model 11", "Model 10"]
         snap("capable")
-        pg.get_by_label("Sort by").select_option("cheap")
-        # The list is kept, and fetched again only when asked.
-        pg.get_by_role("button", name="Close").last.click()
-        pg.get_by_role("button", name=re.compile("^Gemini 3.8 Flash")).click()
-        heading("Choose a model")
-        assert fake.lists == 2 and pg.get_by_label("Sort by").input_value() == "cheap"
+        pg.get_by_role("button", name=re.compile("^Sort by")).click()
+        row("^Cheapest")
+        # A tap chooses, and the offer goes on with what is left. The list is kept, and fetched again only when asked.
+        row("^Model 1 .*Plan ×2")
+        heading("Use NanoGPT for")
+        pg.get_by_role("button", name=re.compile("^Choose a writer")).wait_for(state="detached")
+        row("^Done")
+        row("^Writer.*Model 1 on NanoGPT")
+        pg.get_by_role("button", name=re.compile("^Model 1 ?In use")).wait_for()
+        assert fake.lists == 2 and pg.get_by_role("button", name="Sort by: Cheapest").count() == 1
         tap("Refresh the list")
         until(lambda: fake.lists == 3)
-        pg.get_by_role("button", name=re.compile("^Model 1 ?x.model-1 ?Plan")).click()
-        pg.get_by_role("button", name=re.compile("^Model 1 ?x.model-1")).wait_for()
-        # Back to SpicyAPI for writing, and the key is shown next to the service.
-        pg.get_by_role("button", name=re.compile("^NanoGPT key ?Saved")).last.wait_for()
-        pg.get_by_label("Service").select_option("spicy")
-        tap("Save")
-        pg.get_by_role("button", name=re.compile("^Writer.*SpicyAPI")).wait_for()
-        pg.get_by_role("button", name=re.compile("^Voices")).click()
-        pg.get_by_role("button", name=re.compile("^Seed TTS 3.0")).click()
-        heading("Choose a model")
+        # Back to SpicyAPI for writing. It still knows which model you used there.
+        tap("SpicyAPI")
+        row("^Writer ?Used last")
+        pg.get_by_role("button", name=re.compile("^Writer.*Writer on SpicyAPI")).wait_for()
+        row("^Voices")
+        tap("NanoGPT")
+        pg.get_by_role("button", name=re.compile("^Seed TTS 3.0|seed-tts-3.0")).last.wait_for()
         assert pg.get_by_text("some/music").count() == 0
         snap("nano-models")
-        pg.get_by_role("button", name=re.compile("seed-tts-3.0")).last.click()
-        tap("Save")
+        row("[Ss]eed.[Tt][Tt][Ss].3.0")
         pg.get_by_role("button", name=re.compile("^Voices.*NanoGPT")).wait_for()
         assert NANO_KEY not in pg.evaluate(stored)
         tap("Close")
@@ -778,7 +827,7 @@ def main():
         # A long chapter with a model that keeps breaking its replies still ends up complete, word for word.
         tap("Back")
         heading("Signal")
-        pg.get_by_role("button", name=re.compile("Add a chapter|New chapter")).first.click()
+        pg.get_by_role("button", name=re.compile("Add a chapter")).first.click()
         story = "\n\n".join(f"“Ann speaks line number {i}, clearly.”\n\n“Then comes line number {i}.”\n\nThey waited." for i in range(60))
         pg.get_by_label("Text", exact=True).fill(story)
         tap("Continue")
@@ -839,7 +888,8 @@ def main():
             tap("Continue")
 
         fake.stall = 3
-        pg.get_by_role("button", name=re.compile("^Tags")).click()
+        tap("Tools")
+        row("^Tags")
         tap("Redo all tags")
         until(lambda: fake.held)
         done = pg.evaluate(stored_rows)[1]
@@ -849,7 +899,8 @@ def main():
         quiet = sum("[quiet]" in t for t in texts)
         message(f"{quiet} lines changed, {quiet} tags fewer.")
         assert not set(done) & set(fake.retagged) and set(done) | set(fake.retagged) == {r["id"] for r in rows}
-        pg.get_by_role("button", name=re.compile("^Tags")).click()
+        tap("Tools")
+        row("^Tags")
         tap("Undo the last tag pass")
         message("Tags put back.")
         assert pg.evaluate(stored_rows) == [texts, []]
@@ -894,6 +945,28 @@ def main():
         message("Nothing was bought.")
         tab("cast")
 
+        # OpenRouter's voices work too. Bare samples from a model become a file that plays, and a model that takes no directions gets none.
+        tap("Back")
+        heading("Signal")
+        tap("Back")
+        tap("Settings")
+        row("^Voices")
+        tap("OpenRouter")
+        pg.get_by_label("Your OpenRouter key").fill(ROUTER_KEY)
+        tap("Save")
+        row("^Open Voice")
+        pg.get_by_role("button", name=re.compile("^Voices ?Open Voice on OpenRouter. Goes by the words, not by directions.")).wait_for()
+        tap("Close")
+        pg.locator(".shelf button").click()
+        row("^Chapter 1")
+        tab("cast")
+        pg.get_by_role("button", name="Choose a voice").first.click()
+        tap("Hear Mara")
+        tap("Make a sample")
+        pg.locator("dialog .playing").wait_for()
+        assert list(fake.router_takes[0]) == ["model", "voice", "input", "response_format"] and fake.router_takes[0]["response_format"] == "pcm"
+        snap("open-voices")
+        tap("Close")
         # The installed app still opens with no connection.
         pg.evaluate("navigator.serviceWorker.ready.then(() => 1)")
         pg.reload()

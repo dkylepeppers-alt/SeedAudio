@@ -3,28 +3,30 @@ import {SEED, spokenText} from './core.js';
 
 const SPICY = 'https://api.spicyapi.ai', NANO = 'https://nano-gpt.com/api/v1', NANO_SEED = 'bytedance/seed-tts-3.0';
 export const WRITERS = {
-  spicy: ['SpicyAPI (Claude, GPT, Gemini and more)', SPICY + '/v1'],
-  nano: ['NanoGPT (Claude, GPT, Gemini and more)', NANO],
+  spicy: ['SpicyAPI', SPICY + '/v1'],
+  nano: ['NanoGPT', NANO],
   openrouter: ['OpenRouter', 'https://openrouter.ai/api/v1'],
   openai: ['OpenAI', 'https://api.openai.com/v1'],
   gemini: ['Google Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai'],
-  custom: ['Other (OpenAI-compatible)', ''],
+  custom: ['Other', ''],
 };
 export const VOICES = {
   spicy: ['SpicyAPI', SPICY + '/api/v1'],
   nano: ['NanoGPT', NANO],
+  openrouter: ['OpenRouter', 'https://openrouter.ai/api/v1'],
   openai: ['OpenAI', 'https://api.openai.com/v1'],
-  custom: ['Other (OpenAI-compatible)', ''],
+  custom: ['Other', ''],
 };
-export const DEFAULTS = {
+export const SOUNDS = {spicy: VOICES.spicy, nano: VOICES.nano};
+// Nothing is chosen for you. The first job that needs a model asks for one.
+export const NONE = {writer: {type: '', base: '', model: ''}, voice: {type: '', base: '', model: '', voices: []}, sound: {type: '', base: '', model: ''}};
+// What the app used before it asked. Books made then, and the sample, belong to these voices.
+export const FIRST = {
   writer: {type: 'spicy', base: WRITERS.spicy[1], model: 'google/gemini-3.8-flash/chat'},
   voice: {type: 'spicy', base: VOICES.spicy[1], model: SEED, voices: []},
 };
-// The model filled in when a service is chosen.
-export const SUGGESTED = {
-  writer: {spicy: DEFAULTS.writer.model, nano: 'google/gemini-3.8-flash'},
-  voice: {spicy: SEED, nano: NANO_SEED},
-};
+const MAKERS_BEFORE = {eleven: {spicy: 'elevenlabs/sound-effects-v3/text-to-audio', nano: 'elevenlabs/sound-effects/v3'}, seed: {spicy: 'bytedance/seed-audio-1.5/text-to-audio', nano: 'bytedance/seed-audio-1.0'}};
+export const soundBefore = (maker, type) => ({type, base: SOUNDS[type][1], model: (MAKERS_BEFORE[maker] || MAKERS_BEFORE.eleven)[type]});
 export const hostOf = base => { try { return new URL(base).host; } catch { return ''; } };
 // The voice demos, under the IDs this service uses. `clip` names the demo file. NanoGPT calls Joanne "joanne_en".
 export function demosFor(v, demos) {
@@ -62,14 +64,6 @@ export function performed(v, tags) {
   const write = tagWriter(v);
   return new Set(write ? [...tags].filter(write) : []);
 }
-// The suggested model, or the newest of its family once the service has dropped it.
-const FAMILY = {writer: /gemini.*flash(?!-(lite|image|live|tts))/i, voice: /seed-(speech|tts)/i};
-export async function suggested(kind, cfg, key) {
-  const list = await (kind === 'voice' ? voiceModels : writerModels)(cfg, key).catch(() => []);
-  return list.some(m => m.id === cfg.model) ? cfg.model : newest(list.filter(m => FAMILY[kind].test(m.id)))?.id || cfg.model;
-}
-const newest = list => list.sort((a, b) => (b.id || b.model).localeCompare(a.id || a.model, 'en', {numeric: true}))[0];
-
 class HttpError extends Error {
   constructor(status, code, detail) {
     const hint = {401: 'Check your API key.', 402: 'Check your balance or spending cap.', 403: 'This key cannot use that model.',
@@ -114,7 +108,7 @@ export async function chat(w, key, prompt, spent) {
 // Every list below becomes the same shape: id, name, cost to show, price to sort by, and the facets to filter on.
 const data = async (url, key) => (await (await request(url, {key})).json()).data || [];
 const num = x => x == null || x === '' || !(Number(x) >= 0) ? null : Number(x);
-const dollars = n => '$' + (n >= .1 || !n ? n.toFixed(2) : String(Number(n.toPrecision(2))));
+export const dollars = n => '$' + (n >= .1 || !n ? n.toFixed(2) : String(Number(n.toPrecision(2))));
 const TOKENS = ['Under $1', '$1 to $5', '$5 to $15', '$15 and up'], READS = ['Under 32K tokens', '32K to 128K', '128K to 1M', '1M and up'], CHARS = ['Under $0.02', '$0.02 to $0.05', '$0.05 and up'], COUNTS = ['Under 10', '10 to 50', '50 and up'];
 // Ranges keep this order in the filters. Everything else is listed by how common it is.
 export const BANDS = [...TOKENS, ...READS, ...CHARS, 'Priced another way', ...COUNTS];
@@ -200,13 +194,18 @@ async function nanoVoices(v, key) {
   return (await data(v.base + '/audio-models?type=tts&detailed=true', key)).filter(m => usable(m) && m.supported_parameters?.voices?.length && (m.supported_parameters.max_chars || 1000) >= 1000);
 }
 // Voice prices come per 1,000 characters where possible. Anything else names its unit.
-function speaker(id, {name, by, unit, price, voices, created, more = []}) {
+function speaker(id, {name, by, unit, price, free, voices, created, more = []}) {
   const p = num(price) || null, chars = unit === 'per_1k_characters';
-  return {id, name, created: created || 0, count: voices || 0, price: chars ? p : null, cost: p == null ? '' : chars ? dollars(p) : unit === 'per_second' ? `${dollars(p * 60)} a minute` : unit === 'per_1k_tokens' ? `${dollars(p * 1000)} per 1M tokens` : `${dollars(p)} a line`, facets: {
+  return {id, name, created: created || 0, count: voices || 0, price: free ? 0 : chars ? p : null, cost: free ? 'Free' : p == null ? '' : chars ? dollars(p) : unit === 'per_second' ? `${dollars(p * 60)} a minute` : unit === 'per_1k_tokens' ? `${dollars(p * 1000)} per 1M tokens` : `${dollars(p)} a line`, facets: {
     'Price per 1,000 characters': chars ? band(p, [.02, .05], CHARS) : p ? ['Priced another way'] : [],
     Voices: band(voices ?? null, [10, 50], COUNTS), 'Good at': more, Maker: [maker(by)].filter(Boolean)}};
 }
 export async function voiceModels(v, key) {
+  if (v.type === 'openrouter') return (await data(v.base + '/models?output_modalities=speech', key)).map(m => {
+    // Models billed by the character list that as the price of text sent. The others count tokens of audio.
+    const p = m.pricing || {}, sent = num(p.prompt), made = num(p.completion), [by, name] = m.name?.includes(': ') ? m.name.split(/: (.*)/) : [m.id.split('/')[0], m.name];
+    return speaker(m.id, {name, by, unit: made > 1e-4 ? 'per_second' : made ? 'per_1k_tokens' : 'per_1k_characters', price: made > 1e-4 ? made : made ? made * 1000 : sent == null ? null : sent * 1000, free: !sent && !made, voices: m.supported_voices?.length || null, created: m.created, more: [usesTags({model: m.id}) && 'Performance tags'].filter(Boolean)});
+  });
   if (v.type === 'nano') return (await nanoVoices(v, key)).map(m => {
     const p = m.pricing || {}, perK = perThousand(p), [unit, price] = perK ? ['per_1k_characters', perK] : p.per_second ? ['per_second', p.per_second]  : p.completion ? ['per_1k_tokens', p.completion / 1000] : ['per_request', p.per_generation], c = m.capabilities || {};
     return speaker(m.id, {name: m.name, by: m.owned_by, unit, price, voices: m.supported_parameters.voices.length, created: m.created, more: [usesTags({model: m.id}) && 'Performance tags', c.voice_cloning && 'Voice cloning'].filter(Boolean)});
@@ -224,6 +223,12 @@ export function voiceInfo(id, label) {
 const OPENAI = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'], OPENAI_NEW = ['ballad', 'cedar', 'marin', 'verse'];
 // SpicyAPI and NanoGPT publish what each model accepts, including its voices.
 export async function describe(v, key) {
+  if (v.type === 'openrouter') {
+    const all = await data(v.base + '/audio/speech/models', key), m = all.find(x => x.id === v.model), has = m?.output_modalities?.find(x => x.type === 'speech')?.supported_parameters;
+    if (!has) throw Error('OpenRouter has no voice model with that name.');
+    const p = (await voiceModels(v, key).catch(() => [])).find(x => x.id === v.model), formats = has.response_format?.values || [];
+    return {voices: has.voice?.values || [], names: null, fields: null, rate: p?.price || null, flat: null, free: p?.cost === 'Free', format: ['wav', 'mp3', 'pcm'].find(x => formats.includes(x)) || 'mp3', directs: !!has.instructions};
+  }
   if (!['spicy', 'nano'].includes(v.type)) return {fields: null, rate: null, flat: null, names: null, voices: v.type !== 'openai' ? [] : /^tts-1/.test(v.model) ? OPENAI : [...OPENAI, ...OPENAI_NEW].sort()};
   if (v.type === 'nano') {
     const m = (await nanoVoices(v, key)).find(x => x.id === v.model), p = m?.supported_parameters;
@@ -240,6 +245,7 @@ export function takeRequest(v, book, row, write = tagWriter(v)) {
   const text = spokenText(row, book.pronunciation, write);
   const instructions = (row.instructions || role?.notes || 'Read naturally.').slice(0, 1000);
   if (v.type === 'nano') return {model: v.model, voice, input: text, instructions, ...(v.wav && {response_format: 'wav'})};
+  if (v.type === 'openrouter') return {model: v.model, voice, input: text, ...(v.directs && {instructions}), response_format: v.format};
   if (v.type !== 'spicy') return {model: v.model, voice, input: text, instructions, response_format: 'wav'};
   const f = v.fields || {voice_id: true, instructions: true, wav: true};
   return {model: v.model, input: {text, ...(f.voice_id && {voice_id: voice}),
@@ -285,10 +291,19 @@ export async function quote(v, key, req, job, save) {
   await save(job);
   return job.max;
 }
+// Bare samples get the header that makes them a WAV file.
+function wavOf(pcm, rate) {
+  const b = new DataView(new ArrayBuffer(44)), word = (at, t) => [...t].forEach((c, i) => b.setUint8(at + i, c.charCodeAt(0))), n = pcm.byteLength;
+  word(0, 'RIFF'); b.setUint32(4, 36 + n, true); word(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+  b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); word(36, 'data'); b.setUint32(40, n, true);
+  return new Blob([b, pcm]).arrayBuffer();
+}
 export async function render(v, key, req, job, save, allowed) {
   if (v.type !== 'spicy') {
     const r = await request(v.base + '/audio/speech', {key, body: req, timeout: 180000});
-    if (!/json/.test(r.headers.get('content-type') || '')) return r.arrayBuffer();
+    const kind = r.headers.get('content-type') || '';
+    if (/pcm/.test(kind) || req.response_format === 'pcm' && !/json/.test(kind)) return wavOf(await r.arrayBuffer(), Number(kind.match(/rate=(\d+)/)?.[1]) || (/heygen/i.test(v.model) ? 44100 : 24000));
+    if (!/json/.test(kind)) return r.arrayBuffer();
     // Some models answer with a link instead of the audio itself.
     const x = await r.json(), url = x.audioUrl || x.url;
     if (!url?.startsWith('https://')) throw Error(x.error?.message || 'No audio came back. Try another voice model.');
@@ -325,39 +340,59 @@ export async function render(v, key, req, job, save, allowed) {
 }
 
 // ---------- sounds from a description ----------
-// Both services have both makers. Lengths are in seconds, first for effects, then for backgrounds, with the usual choice for each.
-export const SOUND_MAKERS = {
-  eleven: {name: 'ElevenLabs Sound Effects', about: 'Backgrounds that loop smoothly, effects from half a second, and a set price', is: /^elevenlabs\/sound-effects/i,
-    spicy: 'elevenlabs/sound-effects-v3/text-to-audio', nano: 'elevenlabs/sound-effects/v3', lengths: {true: [.5, 1, 2, 3, 5, 10, 20], false: [10, 20, 30]}, usual: {true: 3, false: 30}},
-  seed: {name: 'ByteDance Seed Audio', about: 'Longer backgrounds, up to 45 seconds', is: /seed-audio/i,
-    spicy: 'bytedance/seed-audio-1.5/text-to-audio', nano: 'bytedance/seed-audio-1.0', lengths: {true: [3, 6, 12], false: [15, 25, 45]}, usual: {true: 6, false: 25}},
-};
-// The listed price: per second, or the same for every sound. `most` is the highest amount one request can reach.
-export async function soundPrice(v, key) {
-  const {name, is, ...maker} = SOUND_MAKERS[v.maker], eleven = v.maker === 'eleven';
-  // Another version takes over once the service has dropped this one.
-  const choose = (list, id) => { const on = list.filter(m => usable(m) && is.test(m[id])); return on.find(m => m[id] === maker[v.type]) || newest(on); };
-  const gone = () => Object.assign(Error(`${v.type === 'nano' ? 'NanoGPT' : 'SpicyAPI'} does not offer ${name} right now.`), {gone: true});
-  if (v.type === 'nano') {
-    const m = choose(await data(v.base + '/audio-models?detailed=true', key), 'id'), each = num(m?.pricing?.per_generation), second = num(m?.pricing?.per_second);
-    if (!m) throw gone();
-    // It sets aside one second more than you ask for and gives back what is left.
-    return {model: m.id, ...(each == null ? {second, most: second * 31} : {each, most: each})};
-  }
-  const x = choose((await (await request(v.base + '/models?task=text-to-audio&limit=1000', {key})).json()).data.items, 'model'), p = num(x?.startingPrice?.price);
-  if (!x) throw gone();
-  // ElevenLabs costs exactly the length you ask for. Seed Audio reserves six minutes for each request and then charges for the length it made.
-  return {model: x.model, ...(x.startingPrice?.unit === 'per_second' ? {second: p, most: p * (eleven ? 30 : 360), exact: eleven} : {each: p, most: p})};
+// Every model that turns words into a sound or into music without singing. Each entry holds what it costs, how long it can run and what it accepts.
+const CANNOT = /cover|extend|inpaint|video-to|music-to-music|lyrics|podcast|speech|(?:generate|to)[-/]song|midi|remix|recognize|describe/i, SINGS = /from (structured|supplied) lyrics|and (required |structured )?(custom )?lyrics|required .*lyrics/i;
+function sounder(s, {by, created}) {
+  const cost = s.each != null ? `${dollars(s.each)} each` : s.every ? `${dollars(s.second * s.every)} a minute` : s.second != null ? `${dollars(s.second * 60)} a minute` : '';
+  return {id: s.model, name: s.name, created: created || 0, cost, price: soundCost(s, 30), makes: s.effects ? 'Effects and backgrounds' : 'Music', spec: s, facets: {
+    Makes: [s.effects ? 'Effects and backgrounds' : 'Music'], 'Good at': [s.loop && 'Seamless loops', s.max && 'You set the length'].filter(Boolean),
+    Longest: s.max ? [s.max > 60 ? 'Over a minute' : 'Up to a minute'] : [], Maker: [maker(by)].filter(Boolean)}};
 }
-export const soundCost = (price, seconds) => price.each ?? price.second * Math.max(1, Math.ceil(seconds));
-// `follow` is how closely ElevenLabs keeps to the words, from 0 to 1.
-export function soundRequest(v, text, effect, seconds, follow) {
+// Seed Audio takes its timing inside the words.
+const timed = id => /seed-audio/i.test(id) ? {timed: true, min: 3, max: 45} : {};
+function nanoSound(v, m) {
+  const p = m.supported_parameters || {}, c = m.pricing || {}, min = num(p.min_duration ?? p.duration?.min ?? p.duration_seconds?.min), max = num(p.max_duration ?? p.duration?.max), least = num(c.minimum);
+  const second = num(c.per_second) || num(c.per_billing_interval) / (num(c.billing_interval_seconds) || 60) || null;
+  return {...v, model: m.id, name: m.name || m.id, effects: m.category !== 'audio_music' || /sfx|sound-effects/i.test(m.id), chars: num(p.max_chars) || num(p.prompt?.max_length) || 1000,
+    ...(second ? {second, least: least || 0, ...(c.per_billing_interval && {every: num(c.billing_interval_seconds) || 60})} : {each: num(c.per_generation) ?? least ?? num(c.default_prepaid_ceiling)}),
+    ...(max && {min: min || 1, max, field: 'duration', seconds: !!p.duration_seconds}), loop: !!p.loop, follow: !!p.prompt_influence, ...((p.num_samples || p.sample_count_parameter) && {fixed: {num_samples: 1}}), ...timed(m.id)};
+}
+function spicySound(v, m) {
+  const p = m.inputSchema?.properties || {}, price = num(m.startingPrice?.price), long = p.duration_seconds, name = m.familyDisplayName || m.model;
+  return {...v, model: m.model, name, effects: /effects|seed-audio/i.test(m.model), chars: p.prompt?.maxLength || 1000, ...(m.startingPrice?.unit === 'per_second' ? {second: price, least: 0} : {each: price}),
+    ...(long && {min: long.minimum || 1, max: long.maximum || 30, field: 'duration_seconds'}), loop: !!p.loop, follow: !!p.prompt_influence,
+    fixed: {...(p.instrumental && {instrumental: true}), ...(p.output_format?.enum?.includes('mp3') && {output_format: 'mp3'})}, ...timed(m.model)};
+}
+const nanoSounds = async (v, key) => (await data(v.base + '/audio-models?detailed=true', key)).filter(m => usable(m) && (m.capabilities?.text_to_audio || m.capabilities?.text_to_music) && !CANNOT.test(m.id) && !SINGS.test(m.description || '') && !needsMore(m));
+const needsMore = m => (m.supported_parameters?.required || []).some(x => x !== 'prompt' && x !== 'input');
+export async function soundModels({type, base}, key) {
+  const v = {type, base};
+  if (type === 'nano') return (await nanoSounds(v, key)).map(m => sounder(nanoSound(v, m), {by: m.owned_by, created: m.created}));
+  const {items} = (await (await request(base + '/models?task=text-to-audio&limit=1000', {key})).json()).data;
+  // The list leaves out what each model accepts, so the choice of length shows once you pick one.
+  return items.filter(usable).map(m => sounder(spicySound(v, m), {by: m.provider}));
+}
+// The chosen model as it is today: its price, its limits and its fields.
+export async function describeSound({type, base, model}, key) {
+  const v = {type, base}, gone = () => Object.assign(Error(`${type === 'nano' ? 'NanoGPT' : 'SpicyAPI'} no longer offers this sound model. Choose another one.`), {gone: true});
+  if (type === 'nano') { const m = (await nanoSounds(v, key)).find(m => m.id === model); if (!m) throw gone(); return nanoSound(v, m); }
+  const m = (await (await request(`${base}/models/${model}`, {key}).catch(e => { throw e.status === 404 ? gone() : e; })).json()).data;
+  if (!usable(m)) throw gone();
+  return spicySound(v, {...m, model});
+}
+export const soundLengths = (s, effect) => !s.max ? [] : [...new Set([...effect ? [.5, 1, 2, 3, 5, 10, 20] : [10, 15, 20, 30, 45, 60, 120], ...effect && s.min > 20 || !effect && s.max < 10 ? [s.min] : []])].filter(n => n >= s.min && n <= s.max);
+export const usualLength = (s, effect) => soundLengths(s, effect).reduce((a, b) => Math.abs(b - (effect ? 3 : 30)) < Math.abs(a - (effect ? 3 : 30)) ? b : a, 1e9) % 1e9;
+// Whether the price for a length is certain. Without a length to send, a model charges for whatever it makes.
+export const soundExact = s => s.each != null || !!s.field;
+export const soundCost = (s, seconds) => s.each ?? (s.second == null ? null : Math.max(s.least || 0, s.second * (s.every ? Math.ceil(seconds / s.every) * s.every : Math.max(1, Math.ceil(seconds)))));
+// The most a request may reserve. Models that go by the clock without a set length hold back six minutes and return the rest.
+export const soundMost = (s, seconds) => soundExact(s) ? soundCost(s, seconds) : s.second * 360;
+// `follow` is how closely a model keeps to the words, from 0 to 1, where it can be set.
+export function soundRequest(s, text, effect, seconds, follow) {
   const what = text.trim().replace(/[.\s]+$/, '');
-  if (v.maker === 'eleven') {
-    const prompt = `${what.slice(0, 400)}. ${effect ? 'Close and clear, no speech.' : 'Steady and even, no speech.'}`, more = {duration_seconds: seconds, loop: !effect, ...(follow && {prompt_influence: follow})};
-    return v.type === 'nano' ? {model: v.model, input: prompt, duration: seconds, ...more} : {model: v.model, input: {prompt, ...more}};
-  }
-  const prompt = `[0.0s:${seconds}.0s] ` + (effect ? `A single sound effect that starts right away: ${what}. Nobody speaks. Only this sound, close and clear, then silence.`
-    : `Steady background sound to sit quietly under a narrator: ${what}. Nobody speaks. The level stays even from start to end, with no sudden sounds.`);
-  return v.type === 'nano' ? {model: v.model, input: prompt} : {model: v.model, input: {prompt, output_format: 'mp3'}};
+  const prompt = s.timed ? `[0.0s:${seconds}.0s] ` + (effect ? `A single sound effect that starts right away: ${what}. Nobody speaks. Only this sound, close and clear, then silence.`
+    : `Steady background sound to sit quietly under a narrator: ${what}. Nobody speaks. The level stays even from start to end, with no sudden sounds.`)
+    : `${what.slice(0, Math.min(400, s.chars - 60))}. ${!s.effects ? 'Instrumental background music, even in volume, no vocals.' : effect ? 'Close and clear, no speech.' : 'Steady and even, no speech.'}`;
+  const more = {...(s.field && {[s.field]: seconds}), ...(s.seconds && {duration_seconds: seconds}), ...(s.loop && {loop: !effect}), ...(s.follow && follow && {prompt_influence: follow}), ...s.fixed};
+  return s.type === 'nano' ? {model: s.model, input: prompt, ...more} : {model: s.model, input: {prompt, ...more}};
 }
