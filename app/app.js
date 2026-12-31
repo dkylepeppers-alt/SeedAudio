@@ -433,7 +433,7 @@ async function dropAudio(b, c) {
 }
 
 // ---------- keeping copies outside the browser ----------
-const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || [], sounds: shelf, voice: {...settings.voice, seen: 0}, writer: settings.writer});
+const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || [], sounds: shelf, voice: {...settings.voice, seen: 0}, writer: settings.writer, maker: settings.maker});
 // A model from a backup is used only if it is one this app could have saved.
 const fits = (cfg, all) => typeof cfg?.model === 'string' && typeof cfg.base === 'string' && cfg.base.startsWith('https://') && Object.hasOwn(all, cfg.type) && (cfg.type === 'custom' || all[cfg.type][1] === cfg.base);
 const keeper = {
@@ -520,7 +520,7 @@ async function bringBack(from, onlyMissing) {
   if (x.app !== 'audiobook-studio' || !Array.isArray(x.books)) { say('That is not a backup from this app.', true); return null; }
   const first = !books.some(b => !b.sample), voiced = fits(x.voice, P.VOICES);
   // On an empty phone the models come back too. Recordings belong to the voice model they were made with.
-  if (first && !working) { if (voiced) settings.voice = x.voice; if (fits(x.writer, P.WRITERS)) settings.writer = x.writer; rates = {}; await S.put('kv', 'settings', settings); }
+  if (first && !working) { if (voiced) settings.voice = x.voice; if (fits(x.writer, P.WRITERS)) settings.writer = x.writer; if (Object.hasOwn(P.SOUND_MAKERS, x.maker || '')) settings.maker = x.maker; rates = {}; await S.put('kv', 'settings', settings); }
   for (const b of x.books) {
     const mine = books.find(y => y.id === b.id);
     // An identical book needs no question.
@@ -1510,20 +1510,29 @@ function ownSounds() {
 }
 
 // ---------- sounds made from a description ----------
-// Whichever service you have a key for. SpicyAPI has the newer model and charges by the second.
-const soundService = () => { const type = ['spicy', 'nano'].find(t => keyFor(P.VOICES[t][1])) || 'spicy'; return {type, base: P.VOICES[type][1], model: P.SOUND_MODELS[type]}; };
-const LENGTHS = {true: [3, 6, 12], false: [15, 25, 45]};
+// Whichever service you have a key for, with the maker you chose.
+const soundService = () => { const type = ['spicy', 'nano'].find(t => keyFor(P.VOICES[t][1])) || 'spicy'; return {type, base: P.VOICES[type][1]}; };
+const maker = () => Object.hasOwn(P.SOUND_MAKERS, settings.maker || '') ? settings.maker : 'eleven';
+const setMaker = async k => { settings.maker = k; await S.put('kv', 'settings', settings); };
+// If a service has dropped the maker you chose, the other one steps in, and the screen says which it is.
 async function soundTerms() {
   if (S.vault.locked) await S.vault.unlock();
   const v = soundService(), key = await needKey(v.base);
-  const price = await lookup(() => P.soundPrice(v, key));
-  return {v: {...v, model: price.model}, key, price};
+  let gone;
+  for (const m of [maker(), ...Object.keys(P.SOUND_MAKERS).filter(k => k !== maker())]) {
+    try { const price = await lookup(() => P.soundPrice({...v, maker: m}, key)); return {v: {...v, maker: m, model: price.model}, key, price, ...P.SOUND_MAKERS[m]}; }
+    catch (e) { if (!e.gone) throw e; gone ||= e; }
+  }
+  throw gone;
 }
-const priceNote = ({v, price}) => price.each != null ? `${serviceName(v.base)} charges ${usd(price.each)} for each sound, whatever its length.` : `${serviceName(v.base)} charges for the length it makes. The most one sound can cost is ${usd(price.most)}, if it ran on for six minutes.`;
+const priceNote = ({v, price}) => price.each != null ? `${serviceName(v.base)} charges ${usd(price.each)} for each sound, whatever its length.` : price.exact ? `${serviceName(v.base)} charges ${usd(price.second)} for each second. A sound that fails costs nothing.`
+  : v.maker === 'eleven' ? `${serviceName(v.base)} charges ${usd(price.second)} for each second.` : `${serviceName(v.base)} charges for the length it makes. The most one sound can cost is ${usd(price.most)}, if it ran on for six minutes.`;
+// How long a suggested sound will be. ElevenLabs can make an effect just as long as the action takes.
+const ideaLength = (terms, x) => x.effect && x.seconds && terms.v.maker === 'eleven' ? x.seconds : terms.usual[x.effect];
 // The job record stays until the sound is safely stored, so asking for the same one again picks it up and never pays twice.
-async function makeSound({v, key, price}, {text, name, effect, seconds}, b = book, c = chapter, on = null) {
-  const req = P.soundRequest(v, text, effect, seconds), id = 'sound ' + JSON.stringify([v.base, req]), job = await S.get('jobs', id) || {}, save = j => S.put('jobs', id, j);
-  const get = () => P.render(v, key, req, job, save, price.most + 1e-6);
+async function makeSound({v, key, price}, {text, name, effect, seconds, follow = .3}, b = book, c = chapter, on = null) {
+  const req = P.soundRequest(v, text, effect, seconds, follow === .3 ? 0 : follow), id = 'sound ' + JSON.stringify([v.base, req]), job = await S.get('jobs', id) || {}, save = j => S.put('jobs', id, j);
+  const get = () => P.render(v, key, req, job, save, (price.exact ? P.soundCost(price, seconds) : price.most) + 1e-6);
   let buf;
   startHum();
   try { buf = await (v.type === 'spicy' ? steady(get, on) : get()); await A.decode(buf.slice(0)); }
@@ -1535,37 +1544,58 @@ async function makeSound({v, key, price}, {text, name, effect, seconds}, b = boo
   } finally { stopHum(); }
   const made = await shelve(new Blob([buf]), name || text.trim().replace(/\s+/g, ' ').slice(0, 40), effect, text.trim());
   await S.del('jobs', id);
-  addCost(b, c, {sound: v.type === 'spicy' ? Number(job.cost ?? P.soundCost(price, seconds)) : price.each});
+  addCost(b, c, {sound: Number(job.cost ?? P.soundCost(price, seconds))});
   return made;
 }
 // What you typed is kept until the sound exists, so closing the app in between loses nothing.
 async function describeSound(effect, use) {
-  const slot = effect ? 'effect idea' : 'bed idea', was = await S.get('kv', slot) || {}, d = sheet('Describe a sound', h('p', {className: 'soft'}, 'Looking up the price'));
-  let terms;
-  try { terms = await soundTerms(); } catch (e) { return d.fill('Describe a sound', h('p', {className: 'soft', role: 'status'}, e.message)); }
-  if (!d.open) return;
-  const area = h('textarea', {rows: 3, maxLength: 400, value: was.text || '', placeholder: effect ? 'An old iron gate slowly creaks open' : 'A harbor at night, small waves and a distant buoy bell'});
-  const long = h('select', {}, LENGTHS[effect].map((n, i) => h('option', {value: n, selected: was.seconds ? was.seconds === n : i === 1}, `${n} seconds`))), msg = h('p', {className: 'soft', role: 'status'}), cost = h('p', {className: 'price'});
+  const slot = effect ? 'effect idea' : 'bed idea', was = await S.get('kv', slot) || {}, d = sheet('Describe a sound');
+  const area = h('textarea', {rows: 3, maxLength: 400, value: was.text || '', placeholder: effect ? 'An old iron gate slowly creaks open, then clangs shut' : 'Steady rain on a tin roof, heard from inside'});
+  const by = h('select', {}, Object.entries(P.SOUND_MAKERS).map(([k, m]) => h('option', {value: k}, m.name))), long = h('select'), msg = h('p', {className: 'soft', role: 'status'}), cost = h('p', {className: 'price'}), note = h('p', {className: 'soft'});
+  const follow = h('select', {}, [[.3, 'Freely'], [.6, 'Closely'], [.9, 'To the letter']].map(([n, name]) => h('option', {value: n, selected: n === was.follow}, name))), closer = h('details', {}, h('summary', {}, 'How closely it follows your words'), field('Follow my words', follow));
+  let terms = null;
+  const words = n => n === .5 ? 'Half a second' : count(n, 'second'), keepIdea = () => S.put('kv', slot, {text: area.value, seconds: +long.value, follow: +follow.value});
+  const show = () => { cost.textContent = terms ? (terms.price.exact || terms.price.each != null ? '' : 'About ') + usd(P.soundCost(terms.price, +long.value)) : ''; };
+  // Prices and lengths depend on who makes it.
+  async function load() {
+    const want = +long.value || was.seconds;
+    terms = null; go.disabled = by.disabled = long.disabled = true;
+    msg.textContent = 'Looking up the price';
+    try {
+      terms = await soundTerms();
+      by.value = terms.v.maker;
+      const list = terms.lengths[effect];
+      long.replaceChildren(...list.map(n => h('option', {value: n}, words(n))));
+      long.value = list.includes(want) ? want : terms.usual[effect];
+      note.textContent = priceNote(terms); msg.textContent = '';
+      closer.hidden = terms.v.maker !== 'eleven';
+    } catch (e) { msg.textContent = e.message; }
+    go.disabled = long.disabled = !terms; by.disabled = false;
+    show();
+  }
   const b = book, c = chapter, go = btn('Make it', async () => {
     if (!area.value.trim()) return area.focus();
     keepIdea();
-    go.disabled = area.readOnly = long.disabled = true;
+    const fixed = [go, by, long, follow];
+    for (const x of fixed) x.disabled = true;
+    area.readOnly = true;
     const began = Date.now(), tick = setInterval(() => { msg.textContent = `Making your sound. ${Math.round((Date.now() - began) / 1000)} s so far, usually under a minute.`; }, 1000);
     msg.textContent = 'Making your sound';
     try {
-      const made = await makeSound(terms, {text: area.value, effect, seconds: +long.value}, b, c);
+      const made = await makeSound(terms, {text: area.value, effect, seconds: +long.value, follow: +follow.value}, b, c);
       await S.del('kv', slot);
       K.finished();
       if (d.open) { d.shut(); use(made); } else say(`“${made.name}” is ready. Find it under Your sounds.`);
     } catch (e) { msg.textContent = e.message; if (!d.open) say(e.message, true); }
     clearInterval(tick);
-    go.disabled = area.readOnly = long.disabled = false;
+    for (const x of fixed) x.disabled = false;
+    area.readOnly = false;
   }, 'main', 'wand');
-  const keepIdea = () => S.put('kv', slot, {text: area.value, seconds: +long.value}), show = () => { cost.textContent = `About ${usd(P.soundCost(terms.price, +long.value))}`; };
-  area.onchange = keepIdea; long.onchange = () => { keepIdea(); show(); };
-  d.fill('Describe a sound', h('p', {className: 'soft'}, effect ? 'ByteDance Seed Audio makes it for you. Say what is heard, and how near.' : 'ByteDance Seed Audio makes it for you. Say what is heard, and where. It repeats softly for as long as it is needed.'),
-    field('What it sounds like', area), field('Length', long), cost, h('p', {className: 'soft'}, priceNote(terms)), msg, go);
-  show();
+  area.onchange = follow.onchange = keepIdea; long.onchange = () => { keepIdea(); show(); };
+  by.value = maker(); by.onchange = async () => { await setMaker(by.value); await load(); };
+  d.fill('Describe a sound', h('p', {className: 'soft'}, effect ? 'Say what makes the sound, what it is made of and how near it is. If several things happen, put them in order.' : 'Say what is heard, and where. It repeats softly for as long as it is needed.'),
+    field('What it sounds like', area), field('Length', long), field('Made by', by), closer, cost, note, msg, h('div', {className: 'foot'}, go));
+  await load();
 }
 // AI reads the chapter and suggests sounds. The list is kept with the chapter until you add or dismiss it.
 const briefSounds = () => brief('sounds', 'Let AI choose', 'AI reads the chapter and suggests backgrounds and a few effects. It looks through the sounds you have before suggesting new ones. You pick which ones to add, and see the price first.', chooseSounds);
@@ -1588,8 +1618,8 @@ async function ideaSheet() {
   const paint = () => {
     const make = [...on].filter(x => x.make);
     go.disabled = !on.size || make.length > 0 && !terms;
-    go.textContent = `Add ${count(on.size, 'sound')}` + (make.length && terms ? ` for about ${usd(make.reduce((n, x) => n + P.soundCost(terms.price, LENGTHS[x.effect][1]), 0))}` : '');
-    if (!make.length) sum.textContent = 'You already have these, so they cost nothing.'; else if (terms) sum.textContent = `${count(make.length, 'sound')} will be made by ByteDance Seed Audio. ${priceNote(terms)}`;
+    go.textContent = `Add ${count(on.size, 'sound')}` + (make.length && terms ? ` for about ${usd(make.reduce((n, x) => n + P.soundCost(terms.price, ideaLength(terms, x)), 0))}` : '');
+    if (!make.length) sum.textContent = 'You already have these, so they cost nothing.'; else if (terms) sum.textContent = `${count(make.length, 'sound')} will be made by ${terms.name}. ${priceNote(terms)}`;
   };
   async function add() {
     const chosen = [...on];
@@ -1614,7 +1644,7 @@ const addIdeas = (chosen, terms) => work('Adding sounds', async job => {
   await each([...chosen].sort((x, y) => !!x.make - !!y.make), 3, async x => {
     if (job.stopped || bad?.fatal) return;
     try {
-      const row = c.rows.find(r => r.id === x.id), db = x.effect ? -6 : -20, got = x.file ? {file: x.file, name: x.name, db} : x.kind ? {kind: x.kind, db} : await makeSound(terms, {text: x.make, name: x.name, effect: x.effect, seconds: LENGTHS[x.effect][1]}, b, c, job);
+      const row = c.rows.find(r => r.id === x.id), db = x.effect ? -6 : -20, got = x.file ? {file: x.file, name: x.name, db} : x.kind ? {kind: x.kind, db} : await makeSound(terms, {text: x.make, name: x.name, effect: x.effect, seconds: ideaLength(terms, x)}, b, c, job);
       if (x.effect) row.fx = got; else if (list.length < 2) c.bed = got; else setScene(c, list.find(s => s.includes(row)), got);
       c.ideas = c.ideas.filter(y => y !== x);
       if (!c.ideas.length) delete c.ideas;
@@ -2037,7 +2067,8 @@ async function openSettings() {
     lock.onchange = guard(msg, async () => { try { await S.vault.setLock(lock.checked); } finally { lock.checked = !!S.vault.lock; } });
     const pick = (label, small, kind) => listRow(null, label, `${small}: ${modelName(settings[kind].model)} on ${serviceName(settings[kind].base)}`, () => openService(kind, fill));
     d.fill('Settings', msg,
-      h('h2', {}, 'AI models'), h('div', {className: 'group'}, pick('Writer', 'Casts and directs', 'writer'), pick('Voices', 'Performs the lines', 'voice')),
+      h('h2', {}, 'AI models'), h('div', {className: 'group'}, pick('Writer', 'Casts and directs', 'writer'), pick('Voices', 'Performs the lines', 'voice'),
+        listRow(null, 'Sounds', `Makes backgrounds and effects: ${P.SOUND_MAKERS[maker()].name}`, () => menu('Sounds', Object.entries(P.SOUND_MAKERS).map(([k, m]) => [m.name, m.about, async () => { await setMaker(k); fill(); }, k === maker() ? 'on' : ''])))),
       h('h2', {}, 'API keys'), h('div', {className: 'group'}, used.map(row),
         canLock && h('label', {className: 'item switch'}, lock, h('span', {className: 'grow'}, 'Ask for my fingerprint', h('small', {}, 'Or your screen lock, before keys are used')))),
       spare.length > 0 && h('details', {className: 'fold'}, h('summary', {}, `Add another service · ${spare.length}`), spare.map(row)),

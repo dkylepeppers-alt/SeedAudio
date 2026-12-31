@@ -143,7 +143,8 @@ class Fake:
                                                                                         {"model": "x/soon/chat", "available": False, "startingPrice": price}]}})
         if "/api/v1/models?task=text-to-audio" in path:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/music/text-to-audio"}, *[
-                {"model": f"bytedance/seed-audio-{n}/text-to-audio", "startingPrice": {"unit": "per_second", "price": "0.004"}} for n in ("1.0", "1.5")]]}})
+                {"model": f"bytedance/seed-audio-{n}/text-to-audio", "startingPrice": {"unit": "per_second", "price": "0.004"}} for n in ("1.0", "1.5")],
+                {"model": "elevenlabs/sound-effects-v3/text-to-audio", "startingPrice": {"unit": "per_second", "price": "0.0036"}}]}})
         if "/api/v1/models?" in path:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/plain/text-to-speech"}]}})
         if "/api/v1/models/" in path:

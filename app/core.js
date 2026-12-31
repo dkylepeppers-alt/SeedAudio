@@ -527,12 +527,12 @@ The user's own sounds:${Object.keys(own.beds).length ? `\n- Backgrounds:${mine(o
 Sounds that come with the app:` : ''}
 - Backgrounds: ${list(beds)}
 - Effects: ${list(effects)}
-Only when none of these would sound right, describe a new one in "make", in one plain sentence: what is heard, how near, and what kind of room or weather. No speech, no words, no names of characters.
+Only when none of these would sound right, describe a new one in "make", in one plain sentence: what makes the sound, what it is made of, how near it is, and what kind of room or weather. If several things happen, give them in order. For a background, choose one steady source. Never ask for an exact number of repeats. No speech, no words, no names of characters.
 
-Reply with one JSON object per line and nothing else, or with NONE. "name" is a label of two to four words.
+Reply with one JSON object per line and nothing else, or with NONE. "name" is a label of two to four words. "seconds" is how long a new effect takes, from 1 to 10.
 {"scene":1,"name":"Rain","use":"rain"}
 {"scene":2,"name":"Harbor at night","make":"Small waves against a stone pier, with a halyard tapping a mast in the distance"}
-{"after":"t0012","name":"Gate creaks","make":"An old iron gate slowly creaks open outdoors"}
+{"after":"t0012","name":"Gate creaks","make":"An old iron gate slowly creaks open outdoors","seconds":3}
 
 ${DATA}
 <scenes>
@@ -548,7 +548,7 @@ export function readSounds(reply, scenes, beds, effects, own = {beds: {}, effect
     const kind = Object.hasOwn(effect ? effects : beds, x.use) ? x.use : null, make = typeof x.make === 'string' ? stripTags(x.make).trim().slice(0, 400) : '';
     if (!id || seen.has(effect + id) || !had && !kind && !make) continue;
     seen.add(effect + id);
-    out.push({id, effect, name: had?.name || String(x.name || make).trim().slice(0, 40), ...had ? {file: had.file} : kind ? {kind} : {make}});
+    out.push({id, effect, name: had?.name || String(x.name || make).trim().slice(0, 40), ...had ? {file: had.file} : kind ? {kind} : {make, ...(effect && x.seconds > 0 && {seconds: Math.min(10, Math.max(1, Math.round(x.seconds)))})}});
   }
   return out;
 }
