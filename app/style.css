@@ -184,4 +184,3 @@ header:has(#job:not([hidden])) #title{display:none}
 .grip{cursor:grab;touch-action:none;color:var(--soft)}.sorting .item{user-select:none;padding-right:6px;background:var(--card)}.sorting .held{background:var(--fill)}.sorting .held .grip{color:var(--act)}
 .row.full>.even{padding-inline:12px;font-size:15px}.keep .quiet{flex:none;padding-inline:10px}
 .chip.note{color:var(--soft)}.soft .link{color:var(--act)}.even2:empty{display:none}
-.price-line{display:flex;align-items:center;gap:8px}.price-line svg{width:20px;height:20px;color:var(--act)}

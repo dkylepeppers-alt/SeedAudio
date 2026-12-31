@@ -699,11 +699,10 @@ def main():
         # Eleven v4 makes a sound of the scene as it speaks, so an effect needs nothing made or bought.
         row("^The Stair")
         tab("script")
-        # A script is directed for one voice model. After a switch the app says so and offers to fit it, with the price first.
+        # A script is directed for one voice model. After a switch the app says so and offers to fit it.
         tap("Directed for Seed Speech 3.0")
         heading("Direct for ElevenLabs V4")
         pg.get_by_text(re.compile("ElevenLabs V4 hears only words and tags, so directing it again will suit it better")).wait_for()
-        pg.locator("dialog .price-line", has_text=re.compile("^Costs|gives no price here")).wait_for()
         snap("eleven-fit")
         tap("Close")
         pg.locator(".line", has_text="Night came.").click()

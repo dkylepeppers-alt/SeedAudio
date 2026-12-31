@@ -142,12 +142,10 @@ function guideField(kind) {
   return magic('Guidance for the AI (optional)', note, 'Improve this guidance', was => C.guidePrompt(b, c, kind, was));
 }
 // A last word before an AI job starts.
-function brief(kind, title, text, run, redo = '') {
+function brief(kind, title, text, run) {
   if (locked(true)) return;
-  const price = priceLine(kind, () => ({redo})), d = sheet(title, h('p', {className: 'soft'}, text), guideField(kind), price.el, btn('Start', async () => {
-    // With a model just chosen, its price is shown before anything starts.
-    if (!settings.writer.model) { if (await ready('writer')) price.fill(); return; }
-    if (!await ready(kind === 'cast' && 'voice')) return;
+  const d = sheet(title, h('p', {className: 'soft'}, text), guideField(kind), btn('Start', async () => {
+    if (!await ready('writer', kind === 'cast' && 'voice')) return;
     d.shut(); run();
   }, 'main', 'spark'));
 }
@@ -179,14 +177,7 @@ async function work(title, fn, {steps = [title], resume = null} = {}) {
       if (!held) throw Error('The app is already working in another tab.');
       await keepPlace(job);
       await awake();
-      const guess = resume?.kind in HINTS && !from && settings.writer.model ? await writingCost(planned(resume.kind, {...resume, rows: resume.ids && lines().filter(r => resume.ids.includes(r.id))})).catch(() => ({})) : {};
       const got = await fn(job) || '';
-      // The next estimate follows what this model really used.
-      if (guess.sum && job.paid && !job.stopped) {
-        const id = writerId(), was = settings.drift?.[id] || 1;
-        settings.drift = {...settings.drift, [id]: Math.max(.2, Math.min(20, was * job.paid / guess.sum))};
-        await S.put('kv', 'settings', settings);
-      }
       end = typeof got === 'string' ? [got, false] : [got.text, false, got.notes, got.act];
       fine = !job.stopped;
     });
@@ -698,21 +689,7 @@ async function rateOf(w) {
   }
   return rates[id];
 }
-// ---------- what AI writing will cost, before it starts ----------
-// The requests a job would send, so their length is known. The replies are guessed from what each step writes.
-function planned(kind, {redo = '', rows = null, fresh = false} = {}) {
-  const b = book, c = chapter, all = lines(), out = [], add = (prompt, words) => out.push([prompt.length / 4, words]);
-  const some = (list, size, prompt, each) => { for (const part of C.batches(list, size)) add(prompt(part), part.length * each); };
-  if (kind === 'sounds') add(C.soundPrompt(scenes(c), B.BEDS, B.EFFECTS, ownSounds()), 700);
-  if (['prepare', 'cast'].includes(kind) || kind === 'direct' && !isCast(c)) for (const part of C.sections(c.source)) add(C.castPrompt(b, part, voiceChoices(), starredIds()), 600);
-  if (['prepare', 'words'].includes(kind) || kind === 'direct' && !redo && !c.words) for (const part of C.batches(c.rows, C.WORDS)) add(C.wordPrompt(b, part, P.readsIpa(settings.voice)), 250);
-  if (['prepare', 'direct'].includes(kind)) {
-    if (redo !== 'performance') some(all.filter(r => redo || C.needsSpeaker(r)), C.SPEAKERS, part => C.speakerPrompt(b, c.rows, part), 22);
-    some(all.filter(r => redo || !r.instructions), C.DIRECTIONS, part => C.directPrompt(b, c.rows, part, tagSet()), 75);
-  }
-  if (kind === 'tags' || ['prepare', 'direct'].includes(kind) && settings.retag && tagSet().size) some(rows || all.filter(r => !recorded(r)), C.RETAG, part => C.tagPrompt(b, c.rows, part, tagSet(), fresh), 30);
-  return out;
-}
+// ---------- what a wand costs ----------
 const writerId = () => settings.writer.base + ' ' + settings.writer.model;
 // {plan}, {free}, {none} for a service that names no price, or {sum} in dollars.
 async function writingCost(asked) {
@@ -721,24 +698,9 @@ async function writingCost(asked) {
   if (rate?.received === 0 || rate?.cost === 'Free') return {free: true};
   // Models that reason first write that down too, and bill for it.
   const think = rate?.facets['Good at']?.includes('Reasoning') ? 1000 : 0, list = asked.map(([sent, back]) => P.chatCost({prompt_tokens: sent, completion_tokens: back + think}, rate));
-  return !rate || list.includes(null) ? {none: true} : {sum: list.reduce((a, b) => a + b, 0) * (settings.drift?.[writerId()] || 1)};
+  return !rate || list.includes(null) ? {none: true} : {sum: list.reduce((a, b) => a + b, 0)};
 }
 const costWords = x => x.sum < .01 ? 'less than $0.01' : 'about ' + usd(x.sum);
-// One line under an AI button. Call it again when what would be sent changes.
-function priceLine(kind, more = () => ({})) {
-  const text = h('span', {className: 'grow'}), el = h('p', {className: 'soft price-line', role: 'status'}, icon('spark'), text);
-  let turn = 0;
-  const fill = async () => {
-    const now = ++turn, w = settings.writer, by = serviceName(w.base);
-    if (!w.model) { text.textContent = 'You choose a writer model first, and see its price.'; return; }
-    text.textContent = 'Looking up the price';
-    let x;
-    try { x = await writingCost(planned(kind, more())); } catch { x = {none: true}; }
-    if (now === turn) text.textContent = x.plan ? `Covered by your ${by} plan, with ${chosenName('writer')}.` : x.free ? `Free, with ${chosenName('writer')} on ${by}.` : x.none ? `${by} gives no price here. It bills you at its own rates.` : `Costs ${costWords(x)}, with ${chosenName('writer')} on ${by}.`;
-  };
-  fill();
-  return {el, fill};
-}
 // A tap on the wand is a small request, so its price is agreed once for each model.
 async function wandPrice() {
   const w = settings.writer, id = writerId();
@@ -782,7 +744,6 @@ async function askWriter(prompt, job = working) {
   try {
     return await steady(patient(() => P.chat(w, key, prompt, async usage => {
       const rate = await rateOf(w).catch(() => null);
-      if (job) job.paid = (job.paid || 0) + (rate?.plan ? 0 : P.chatCost(usage, rate) || 0);
       addCost(b, c, {writer: P.chatCost(usage, rate), plan: rate?.plan, words: (usage.prompt_tokens || 0) + (usage.completion_tokens || 0)});
     })), job);
   } finally { if (job) job.asking = 0; }
@@ -1012,17 +973,15 @@ function tagSheet() {
   const all = lines(), n = all.reduce((x, r) => x + C.tagCount(r), 0), done = all.filter(recorded).length;
   const include = h('input', {type: 'checkbox'}), always = h('input', {type: 'checkbox', checked: !!settings.retag, onchange: async () => { settings.retag = always.checked; await S.put('kv', 'settings', settings); }});
   const line = (input, title, small) => h('label', {className: 'item switch'}, input, h('span', {className: 'grow'}, title, h('small', {}, small)));
-  const price = priceLine('tags', () => ({rows: all.filter(r => include.checked || !recorded(r))}));
-  include.onchange = price.fill;
   const run = fresh => async () => {
-    if (!settings.writer.model) { if (await ready('writer')) price.fill(); return; }
+    if (!await ready('writer')) return;
     const rows = all.filter(r => include.checked || !recorded(r));
     if (!rows.length) { msg.textContent = 'Every line is already recorded. Turn on “Include recorded lines” to change them.'; return; }
     d.shut();
     tagPass(rows, fresh);
   };
   const msg = h('p', {className: 'bad', role: 'alert'});
-  const d = sheet('Tags', h('p', {className: 'soft'}, `${n ? `This chapter has ${count(n, 'tag')}.` : 'This chapter has no tags yet.'} A second pass goes over the script again for tags only: ${tagSet().effects ? 'tone, accents, sighs and laughs, and sounds such as a slammed door, which the voice makes itself' : 'sighs, laughs, whispers and changes of tone'}. Words and directions stay the same.`), skipped > 0 && h('p', {className: 'soft'}, `${count(skipped, 'tag')} here ${skipped > 1 ? 'are' : 'is'} beyond ${modelName(settings.voice.model)}. The script keeps ${skipped > 1 ? 'them' : 'it'} for other models and leaves ${skipped > 1 ? 'them' : 'it'} out of the recording.`), guideField('tags'), price.el, msg,
+  const d = sheet('Tags', h('p', {className: 'soft'}, `${n ? `This chapter has ${count(n, 'tag')}.` : 'This chapter has no tags yet.'} A second pass goes over the script again for tags only: ${tagSet().effects ? 'tone, accents, sighs and laughs, and sounds such as a slammed door, which the voice makes itself' : 'sighs, laughs, whispers and changes of tone'}. Words and directions stay the same.`), skipped > 0 && h('p', {className: 'soft'}, `${count(skipped, 'tag')} here ${skipped > 1 ? 'are' : 'is'} beyond ${modelName(settings.voice.model)}. The script keeps ${skipped > 1 ? 'them' : 'it'} for other models and leaves ${skipped > 1 ? 'them' : 'it'} out of the recording.`), guideField('tags'), msg,
     btn('Add more tags', run(false), 'main', 'spark'), btn('Redo all tags', run(true), 'wide'),
     chapter.retagged?.length > 0 && btn('Undo the last tag pass', async () => {
       const byId = new Map(all.map(r => [r.id, r]));
@@ -1036,8 +995,7 @@ function tagSheet() {
 }
 // One tap from text to a cast and a directed script.
 const STEPS = ['Checking tricky words', 'Working out who says what', 'Directing the performance'], secondPass = () => settings.retag && tagSet().size > 0 && 'Second pass on the tags';
-// Without a writer yet, choosing one brings up its price first.
-const prepare = async () => !settings.writer.model ? void (await ready('writer') && draw()) : await ready('voice') && work('Finding your characters', async job => {
+const prepare = async () => await ready('writer', 'voice') && work('Finding your characters', async job => {
   const found = await castNow(job);
   if (chapter === job.chapter) await go('cast');
   if (job.stopped) return 'Stopped. Your cast is saved.';
@@ -1063,7 +1021,7 @@ const otherVoice = c => c.voiceModel && settings.voice.model && c.voiceModel.can
 function fitScript() {
   if (locked(true)) return;
   const now = tagSet();
-  brief('direct', `Direct for ${now.name}`, `This script was directed for ${chapter.voiceModel.name}. ${now.name} ${now.told ? now.size ? 'follows directions and performs tags' : 'follows directions but performs no tags' : now.size ? 'hears only words and tags' : 'hears only the words'}, so directing it again will suit it better. Who says what stays.` + redoNote(), () => autoDirect('performance'), 'performance');
+  brief('direct', `Direct for ${now.name}`, `This script was directed for ${chapter.voiceModel.name}. ${now.name} ${now.told ? now.size ? 'follows directions and performs tags' : 'follows directions but performs no tags' : now.size ? 'hears only words and tags' : 'hears only the words'}, so directing it again will suit it better. Who says what stays.` + redoNote(), () => autoDirect('performance'));
 }
 
 // The same first step for whoever prepares a chapter without a writer model.
@@ -1133,8 +1091,8 @@ const chapterMenu = () => menu(chapter.name, [
   ['Read the original text', count(wordsIn(chapter.source), 'word'), () => sheet(chapter.name, h('div', {className: 'full'}, chapter.source))],
   isCast(chapter) && ['Look for characters again', 'Keeps the cast you have', briefCast],
   isCast(chapter) && ['Direct the script again', 'Your words stay the same', () => menu('Direct the script again', [
-    ['Only the performance', 'Keeps who says what. Replaces directions, pauses and tags.', () => brief('direct', 'Direct again', 'Replaces directions, pauses and tags. Who says what stays.' + redoNote(), () => autoDirect('performance'), 'performance')],
-    ['Speakers and performance', 'Starts over, including lines you changed', () => brief('direct', 'Start the script over', 'AI works out who says each line and how, including lines you changed.' + redoNote(), () => autoDirect('both'), 'both')],
+    ['Only the performance', 'Keeps who says what. Replaces directions, pauses and tags.', () => brief('direct', 'Direct again', 'Replaces directions, pauses and tags. Who says what stays.' + redoNote(), () => autoDirect('performance'))],
+    ['Speakers and performance', 'Starts over, including lines you changed', () => brief('direct', 'Start the script over', 'AI works out who says each line and how, including lines you changed.' + redoNote(), () => autoDirect('both'))],
     chapter.redone && ['Switch to the version before', 'The script as it was, with its recordings. You can switch back.', () => swapScript(book, chapter)]])],
   isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', '', () => pasteSheet('cast')], ['Direct the script', '', () => pasteSheet('direct')], tagSet().size > 0 && ['Second pass on the tags', 'Adds tags, keeps the ones you have', () => pasteSheet('tags')]])],
   chapter.rows.some(r => r.cut) && ['Deleted lines', `${count(chapter.rows.filter(r => r.cut).length, 'line')} you can bring back`, deletedLines],
@@ -1153,7 +1111,7 @@ function setupView() {
   return {action: ['Prepare with AI', prepare, 'spark'], body: [h('div', {className: 'head'}, h('h1', {}, chapter.name), h('p', {className: 'soft'}, `${count(wordsIn(chapter.source), 'word')} · ${length(chapter.source)} of audio`)),
     h('div', {className: 'excerpt'}, chapter.source.trim().slice(0, 500)),
     h('div', {className: 'steps'}, step('cast', 'Finds who speaks', 'Every character gets their own voice.'), step('script', 'Directs each line', 'Tone, pace and pauses. Your words never change.'), step('listen', 'Then it’s your call', 'Hear the voices and change anything before you record.')),
-    guideField('prepare'), priceLine('prepare').el,
+    guideField('prepare'),
     btn('Set it up another way', () => menu('Set it up another way', [
       ['Use a chat app', 'ChatGPT, Claude, Gemini or any other. No key needed.', () => pasteSheet('cast')],
       ['Do it by hand', 'Choose the roles, voices and directions yourself', async () => { figuresByHand(); chapter.cast = true; await saveBook(); go('cast'); }]]), 'quiet wide')]};

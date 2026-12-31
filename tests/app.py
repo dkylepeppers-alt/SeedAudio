@@ -411,8 +411,6 @@ def main():
         tap("Continue")
         heading("Chapter 1")
         pg.get_by_label("Guidance for the AI (optional)").fill("Keep it salty & cost $& nothing.")
-        # What the AI will cost is there before the button is tapped.
-        pg.get_by_text(re.compile(r"^Costs (about \$0\.0\d|less than \$0\.01), with Writer on SpicyAPI\.$")).wait_for()
         snap("setup")
 
         # One tap casts and directs. A dropped connection is retried, and the phone closing the app loses nothing.
