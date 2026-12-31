@@ -120,7 +120,7 @@ const freeIn = row => (row.text?.match(TAG) || []).filter(t => row.free?.include
 const openTags = tags => `This voice takes plain-language tags. Write your own, in one to five lowercase words with no punctuation. Each one must be something a listener hears:
   - how the words are said: warmly, low gravelly voice, rushed, barely holding back tears, strong french accent
   - a human sound or a pause: laughs softly, shaky breath, gulps, long pause
-${tags.effects ? `  - a sound of the scene: door slams, gunshot, gentle footsteps, leaves rustling. It is made together with the voice, so put it exactly where it is heard. Use one only when the text says or clearly implies it happens at that moment, at most one in a line, and never in a line that has "sound_after". A sound someone merely talks about gets no tag. No music and no background that goes on under the words.
+${tags.effects ? `  - a sound of the scene: door slams, gunshot, gentle footsteps, leaves rustling. It is made together with the voice, so put it exactly where it is heard. Go through every line for these, narration above all, since that is where doors shut, glasses are set down and phones ring. Tag each distinct sound the text says or clearly implies happens at that moment, right after the words that tell of it, up to two in a line. Small everyday sounds count. Leave out a sound that is only remembered, imagined, denied or talked about, and add none to a line that has "sound_after". No music and no background that goes on under the words.
 ` : ''}  Describe the voice plainly so a manner is not taken for a noise. Never tag what can only be seen, such as a grin.${tags.told ? '' : `
   When a line should not sound neutral, open it with a tag that carries the heart of the delivery. If a character has an accent their voice lacks, put it in a tag at the start of every line of theirs.`}
   Tags known to work: ${[...tags].map(t => t.slice(1, -1)).join(', ')}`;
@@ -322,11 +322,11 @@ ${castList(book, cast, tags)}
 For each line give:
 - instructions: ${tags.told === false ? 'one short plain sentence on how the line should sound.' : "one or two plain sentences under 400 characters. Describe audible delivery, what the speaker wants and any accent. Each line is recorded separately, so repeat the character's basic voice every time."}
 - gap_ms: silence after the line. 55-100 before a quick attribution, 120-220 between replies, 220-450 at a new paragraph, 850-1400 at a scene change.
-${tags.size ? `- tags: ${tags.told === false ? 'the performance itself, as this is all the voice gets besides the words. Plain narration needs none, so use [].' : 'only when a sound or a sudden change helps. Most lines need none, so use [].'} "tag" is ${tags.open ? 'in your own words, as explained below' : 'one of the allowed tags'}. "before" copies the two to four words from the line that come right after the tag, or is "END" for a sound after the last word.
+${tags.size ? `- tags: ${tags.told === false ? 'the performance itself, as this is all the voice gets besides the words. ' + (tags.effects ? 'Narration in which nothing is heard and nothing turns needs none, so use [].' : 'Plain narration needs none, so use [].') : tags.effects ? 'for every sound of the scene, and where a sudden change helps. Other lines need none, so use [].' : 'only when a sound or a sudden change helps. Most lines need none, so use [].'} "tag" is ${tags.open ? 'in your own words, as explained below' : 'one of the allowed tags'}. "before" copies the two to four words from the line that come right after the tag, or is "END" for a sound after the last word.
 ${tags.open ? openTags(tags) : `Allowed tags: ${[...tags].map(t => t.slice(1, -1)).join(', ')}`}
 ` : ''}
 Reply with one JSON object per line and nothing else. Include every id:
-{"id":"${batch[0].id}","instructions":"...","gap_ms":170${tags.size ? ',"tags":[{"tag":"whispering","before":"do you see"}]' : ''}}
+{"id":"${batch[0].id}","instructions":"...","gap_ms":170${tags.size ? `,"tags":[{"tag":"${tags.effects ? 'door slams","before":"and he was' : 'whispering","before":"do you see'}"}]` : ''}}
 
 ${DATA}
 ${before}<lines>
@@ -537,8 +537,8 @@ Listen to the scene in your head, line by line:
 - Where would the actor audibly breathe, laugh, sigh, gasp, falter or swallow? Those sounds happen once, at the exact spot.
 - Where does the delivery turn in the middle of a line, such as from firm to shaking? A style tag lasts until the end of the line, so put it where the turn happens.
 - Is a whole line whispered, shouted or cried? Tag its start.
-- Tags must agree with the line's direction and with what has just happened. Build across a scene instead of repeating one tag.
-- Charged dialogue can take one or two tags in a line. Calm dialogue and narration mostly need none. Never put two tags in one spot.
+${tags.effects ? '- What does the scene itself sound like at this moment? Doors, footsteps, glass, a phone: tag each one where it happens, in narration too.\n' : ''}- Tags must agree with the line's direction and with what has just happened. Build across a scene instead of repeating one tag.
+- Charged dialogue can take one or two tags in a line. Calm dialogue and narration mostly need none${tags.effects ? ', apart from sounds of the scene' : ''}. Never put two tags in one spot.
 
 For each line give "tags", a list that may be empty. "tag" is ${tags.open ? 'in your own words, as explained below' : 'one of the allowed tags'}. "before" copies the two to four words that come right after the tag, or is "END" for a sound after the last word.
 ${tags.open ? openTags(tags) : `Allowed tags: ${[...tags].map(t => t.slice(1, -1)).join(', ')}`}

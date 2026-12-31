@@ -101,6 +101,9 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   same(C.spokenText(er, {}, P.tagWriter(nano('gemini-3.1-flash-tts-preview'))), 'Wait. Who is there? [sighs]');
   const ask = (t, rows = [er]) => C.directPrompt({roles: []}, rows, rows, t), told = P.performed({type: 'spicy', model: 'elevenlabs/v4/text-to-speech', fields: {instructions: true}}, tags);
   same([ask(free).includes('door slams'), ask(free).includes('It hears only the words and the tags'), ask(told).includes('It hears only the words'), ask(fish).includes('door slams'), ask(tags).includes('Allowed tags: whispering')].join(), 'true,true,false,false,true');
+  // A voice that makes sounds is asked for them in narration too. Other voices keep plain narration free of tags.
+  const again = t => C.tagPrompt({roles: []}, [er], [er], t, true);
+  same([free, told, fish, tags].map(t => [ask(t).includes('narration above all'), ask(t).includes('Plain narration needs none') || ask(t).includes('Most lines need none'), again(t).includes('What does the scene itself sound like')].join('/')).join(), 'true/false/true,true/false/true,false/true/false,false/true/false');
   // The writer knows which voice model will read the script, and writes only what that model can use.
   const able = v => { const t = P.performed(v, tags); t.name = 'Test Voice'; t.voice = () => 'Joanne, Female, American'; return t; }, brief = v => C.voiceBrief(able(v));
   for (const [v, want] of [[{type: 'spicy', model: C.SEED}, 'Never ask for the same thing in both'], [nano('gpt-4o-mini-tts'), 'performs no tags'], [nano('Minimax-Speech-2.8-HD'), 'as well as the allowed tags can'],
