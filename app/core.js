@@ -336,7 +336,7 @@ export function sampleRows(rows, chars = 900, most = 8) {
   for (let i = 0; i < rows.length; i++) {
     let n = 0, end = i;
     while (end < rows.length && end - i < most && (n += rows[end].source.length) <= chars) end++;
-    const part = rows.slice(i, Math.max(end, i + 1)), got = Math.min(4, new Set(part.map(r => r.role)).size) + (part.length > 2 ? .5 : 0);
+    const part = rows.slice(i, Math.max(end, i + 1)), got = new Set(part.map(r => r.role)).size + (part.length > 2 ? .5 : 0);
     if (got > score) { best = part; score = got; }
   }
   return best;

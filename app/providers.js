@@ -366,7 +366,8 @@ export async function render(v, key, req, job, save, allowed) {
     // Paid for already: only the download is left.
     if (job.link) try { return await (await request(job.link, {})).arrayBuffer(); } catch (e) {
       e.link = job.link;
-      if (dropped(e) || e.status >= 500) throw e;
+      // Only an answer that says so means it is gone. A slow, busy or broken connection is worth another try.
+      if (![400, 401, 403, 404, 410].includes(e.status)) throw e;
       delete job.link; await save(job);
       throw Error('The finished audio is no longer there to download. Tap record to make it again.');
     }

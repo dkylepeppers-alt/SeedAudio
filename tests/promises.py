@@ -38,6 +38,8 @@ WORDS = r"""Promise.all([import('./core.js'), import('./providers.js')]).then(([
   // The short sample is short, and has the most voices it can.
   const long = (role, n) => ({role, source: 'word '.repeat(n).trim()}), rows = [long('Narrator', 170), long('Narrator', 170), long('Narrator', 20), long('Ann', 10), long('Bo', 10), long('Narrator', 170)];
   same(C.sampleRows(rows).map(x => rows.indexOf(x)), [2, 3, 4]);
+  const many = [...'AABBCCDD', ...'ABCDEFGH'].map(x => long(x, 5));
+  same(C.sampleRows(many).map(x => x.role).join(''), 'ABCDEFGH');
   same(C.sampleRows([long('Narrator', 170), long('Narrator', 170)]).length, 1);
   return 'ok';
 })"""
@@ -47,6 +49,7 @@ class Nano(Fake):
     lose = 0
     link = False
     broken = 0
+    busy = 0
 
     def nano(self, route, path):
         if path == "/audio/speech" and self.lose:
@@ -62,6 +65,9 @@ class Nano(Fake):
         if route.request.url.startswith("https://media.example/") and self.broken:
             self.broken -= 1
             return route.abort()
+        if route.request.url.startswith("https://media.example/") and self.busy:
+            self.busy -= 1
+            return route.fulfill(status=429, headers=HEADERS, json={})
         return super().__call__(route)
 
 
@@ -230,6 +236,19 @@ def main():
         tap("Record")
         message("0 recorded, 1 had a problem")
         bought = len(fake.nano_takes)
+        # A busy server does not mean that the audio is gone.
+        fake.busy = 99
+        pg.locator(".line", has_text="Stay back").click()
+        tap("Record this line")
+        for _ in range(4):
+            if any("Rate limit" in (r.get("error") or "") for r in chapter()["rows"]):
+                break
+            pg.wait_for_timeout(5000)
+        else:
+            raise AssertionError("The busy server was not reported")
+        pg.keyboard.press("Escape")
+        assert any("link" in j for j in db("return await get('jobs');")), "The link to paid audio is kept"
+        fake.busy = 0
         pg.locator(".line", has_text="Stay back").click()
         tap("Record this line")
         until(lambda: len(db("return await keys('audio');")) == 2, "The finished audio was not fetched")
@@ -253,6 +272,14 @@ def main():
         for _ in range(pg.locator("dialog[open]").count()):
             tap("Close")
 
+        # A favorite is part of the copy too.
+        db("const s = await get('kv', 'settings'); s.stars = ['some voice']; await put('kv', 'settings', s);")
+        pg.reload()
+        tap("More")
+        row("^Settings")
+        pg.get_by_role("button", name=re.compile("^Automatic saving is on ?Your latest changes are not in Downloads yet")).wait_for()
+        tap("Close")
+
         # A recording from before brackets were read aloud stays with its line, and the app says which one to hear again.
         db("""const [b] = await get('books'), C = await import('./core.js'), P = await import('./providers.js'), s = await get('kv', 'settings'), r = b.chapters[0].rows[0];
             C.knowTags(C.parseTags(await (await fetch('tags.md')).text()));
@@ -265,6 +292,28 @@ def main():
         snap("bracket-note")
         tap("Close")
         assert pg.get_by_role("button", name="Play this line").count() == 2
+
+        # The same goes for one from before its voice model got tags.
+        keep = db("return [await get('books'), await get('kv', 'settings')];")
+        db("""const [b] = await get('books'), C = await import('./core.js'), P = await import('./providers.js'), s = await get('kv', 'settings'), c = b.chapters[0];
+            C.knowTags(C.parseTags(await (await fetch('tags.md')).text()));
+            s.voice.model = 'Elevenlabs-V3'; c.notes = []; c.rows[0].text = '[sighs]' + c.rows[0].source;
+            const old = P.plainKey(s.voice, b, c.rows[0]), any = (await get('audio'))[0];
+            if (!old) throw Error('This line has no older key');
+            await put('audio', old, any); await put('books', 'b', b); await put('kv', 'settings', s); await put('kv', 'adopted', []);""")
+        pg.reload()
+        tap("1 to check")
+        seen("“keep out” may be missing from the recording")
+        tap("Close")
+        # Without a voice model, a chat app would cast and tag for nobody, so the app asks for one first.
+        db("const s = await get('kv', 'settings'), P = await import('./providers.js'); s.voice = P.NONE.voice; await put('kv', 'settings', s);")
+        pg.reload()
+        tap("More")
+        row("^Use a chat app")
+        row("^Find characters")
+        pg.locator("dialog").last.get_by_role("button", name=re.compile("NanoGPT")).first.wait_for()
+        assert not pg.get_by_role("button", name="Copy the request").count()
+        db("return Promise.all([put('books', 'b', %s), put('kv', 'settings', %s)]);" % (json.dumps(keep[0][0]), json.dumps(keep[1])))
 
         # Larger text from the phone's settings reaches every screen, and nothing falls off the side.
         ctx2 = b.new_context(viewport={"width": 360, "height": 740}, device_scale_factor=2 if SHOTS else 1, is_mobile=True, has_touch=True, service_workers="block", color_scheme=os.getenv("SCHEME", "light"))

@@ -540,8 +540,9 @@ async function dropAudio(b, c) {
 }
 
 // ---------- keeping copies outside the browser ----------
-// Everything that matters for a copy. Opening a book is not a change.
-const booksMark = () => hashOf([JSON.stringify(books.filter(b => !b.sample).map(b => ({...b, opened: 0}))), JSON.stringify(shelf)]);
+// Everything that matters for a copy. Opening a book is not a change, and neither is a service updating its voices or prices.
+const booksMark = () => hashOf([JSON.stringify(books.filter(b => !b.sample).map(b => ({...b, opened: 0}))), JSON.stringify(shelf), JSON.stringify(settings.stars || []),
+  ...['writer', 'voice', 'sound'].map(k => [settings[k].type, settings[k].base, settings[k].model].join(' '))]);
 const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || [], sounds: shelf, voice: {...settings.voice, seen: 0}, writer: settings.writer, sound: settings.sound});
 // A model from a backup is used only if it is one this app could have saved.
 const fits = (cfg, all) => typeof cfg?.model === 'string' && typeof cfg.base === 'string' && cfg.base.startsWith('https://') && Object.hasOwn(all, cfg.type) && (cfg.type === 'custom' || all[cfg.type][1] === cfg.base);
@@ -1126,8 +1127,9 @@ function figuresByHand() {
 }
 // The AI steps by way of a chat app: the same steps in the same order, with you carrying the requests and replies.
 // `kind` is prepare, cast, direct or tags. `redo` starts a finished script over, and `going` carries on with one that was left half done.
-function pasteSheet(kind, redo = '', going = false) {
-  if (locked()) return;
+async function pasteSheet(kind, redo = '', going = false) {
+  // Casting and tags depend on the voice model, here as with a writer model.
+  if (locked() || ['prepare', 'cast'].includes(kind) && !await ready('voice')) return;
   if (kind !== 'tags') figuresByHand();
   const b = book, c = chapter, tagging = kind === 'tags', finding = kind === 'cast' || kind === 'prepare', texts = new Map(lines().map(r => [r, r.text])), left = going && c.chat;
   if (left) redo = left.redo;
@@ -1185,7 +1187,7 @@ function pasteSheet(kind, redo = '', going = false) {
       try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied ✓'; }
       catch { saveFile(new Blob([text], {type: 'text/plain'}), 'request.txt'); }
     }, 'main');
-    d.fill('Use a chat app', h('p', {className: 'soft'}, `${i ? '' : 'Works with ChatGPT, Gemini, Claude or any other. No key needed. '}Step ${i + 1}${i < finds ? '' : ` of ${i + 1 + todo}`}: ${now.name.toLowerCase()}.${i ? ' What you have done so far is saved.' : ''}`), guideField(now.kind),
+    d.fill('Use a chat app', h('p', {className: 'soft'}, `${i ? '' : 'Works with ChatGPT, Gemini, Claude or any other. No writer key needed. '}Step ${i + 1}${i < finds ? '' : ` of ${i + 1 + todo}`}: ${now.name.toLowerCase()}.${i ? ' What you have done so far is saved.' : ''}`), guideField(now.kind),
       h('h2', {}, '1. Send this to your chat app'), copy,
       h('h2', {}, '2. Paste its reply here'), area, pasteInto(area), msg,
       btn(todo || i < finds && kind !== 'cast' ? 'Use reply and continue' : 'Use reply', async () => {
@@ -1239,7 +1241,7 @@ function setupView() {
     h('div', {className: 'steps'}, step('cast', 'Finds who speaks', 'Every character gets their own voice.'), step('script', 'Directs each line', 'Tone, pace and pauses. Your words never change.'), step('listen', 'Then it’s your call', 'Hear the voices and change anything before you record.')),
     guideField('prepare'),
     btn('Set it up another way', () => menu('Set it up another way', [
-      ['Use a chat app', 'ChatGPT, Claude, Gemini or any other. No key needed.', () => pasteSheet('prepare')],
+      ['Use a chat app', 'ChatGPT, Claude, Gemini or any other. No writer key needed.', () => pasteSheet('prepare')],
       ['Do it by hand', 'Choose the roles, voices and directions yourself', async () => { figuresByHand(); chapter.cast = true; await saveBook(); go('cast'); }]]), 'quiet wide')]};
 }
 function chapterView() {
@@ -2652,6 +2654,7 @@ async function refile(old, k) {
   have.add(k);
   if (job) await S.put('jobs', k, job);
 }
+const missingNote = (c, r, take) => c.notes = [...c.notes || [], {text: `Line ${C.speeches(c.rows).indexOf(r) + 1}: “${[...C.ownBrackets(r.source)][0].slice(1, -1)}” may be missing from the recording. Record it again to hear it`, line: r.id, take}];
 // Words in the author's own brackets were once taken for tags. Recordings from then stay with their lines, and the check list says which ones to hear again.
 async function adoptBrackets(v, again) {
   const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + ' brackets';
@@ -2663,13 +2666,14 @@ async function adoptBrackets(v, again) {
       const old = P.bracketKey(v, b, r), k = P.takeKey(v, b, r);
       if (old && have.has(old) && !have.has(k)) {
         await refile(old, k);
-        c.notes = [...c.notes || [], {text: `Line ${C.speeches(c.rows).indexOf(r) + 1}: “${[...C.ownBrackets(r.source)][0].slice(1, -1)}” may be missing from the recording. Record it again to hear it`, line: r.id, take: k}];
+        missingNote(c, r, k);
         changed = true;
       }
       for (const t of r.takes || []) {
         const as = putBack({...r}, t), now = P.takeKey(v, b, as);
         if (t.key === now || P.bracketKey(v, b, as) !== t.key || !have.has(t.key)) continue;
-        if (!have.has(now)) await refile(t.key, now);
+        // Shown once this earlier take is the one in use.
+        if (!have.has(now)) { await refile(t.key, now); missingNote(c, r, now); }
         t.key = now; changed = true;
       }
     }
@@ -2684,7 +2688,9 @@ async function adoptTakes(v, again) {
   if (done.includes(id) && !again) return;
   for (const b of books) for (const c of b.chapters) for (const r of C.speeches(c.rows)) {
     const old = r.role && P.plainKey(v, b, r), k = old && P.takeKey(v, b, r);
-    if (old && have.has(old) && !have.has(k)) await refile(old, k);
+    if (!old || !have.has(old) || have.has(k)) continue;
+    await refile(old, k);
+    if (C.ownBrackets(r.source).size) { missingNote(c, r, k); await S.put('books', b.id, b); }
   }
   await S.put('kv', 'adopted', [...new Set([...done, id])]);
 }
