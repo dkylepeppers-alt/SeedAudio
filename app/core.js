@@ -4,7 +4,30 @@ const TAG = /\[[a-z]+(?: [a-z]+)*\]/g;
 const MAX = 900; // Shortest limit among SpicyAPI voice models is 1,000 characters.
 const QUOTES = [['"', '"'], ['“', '”'], ['‘', '’'], ["'", "'"], ['«', '»']];
 
-export const stripTags = s => s.replace(TAG, '');
+// Words the author put in brackets, such as “the sign read [keep out]”, belong to the story and are read aloud.
+// Only the names of sounds and manners that voices perform count as cues when they stand in the manuscript.
+const SHORT = ['whispers', 'shouts', 'laugh', 'chuckle', 'giggle', 'sigh', 'gasp', 'cough', 'cry', 'yawn', 'breath', 'inhale', 'exhale', 'pause', 'long pause'].map(t => `[${t}]`);
+let cues = new Set(SHORT);
+export const knowTags = tags => { cues = new Set([...tags, ...SHORT]); return tags; };
+const BRACKETS = /\[[^[\]]*\p{L}[^[\]]*\]/gu, NONE = new Set();
+export const ownBrackets = source => source?.includes('[') ? new Set((source.match(BRACKETS) || []).filter(t => !cues.has(t))) : NONE;
+const unbracket = (s, own) => own.size ? s.replace(BRACKETS, t => own.has(t) ? t.slice(1, -1) : t) : s;
+
+// `source` is the line in the manuscript. Without it, everything in lowercase brackets is a tag.
+export const stripTags = (s, source) => { const own = ownBrackets(source); return s.replace(TAG, t => own.has(t) ? t : ''); };
+// The words of a line as it stands in the script, without its tags.
+export const plainWords = (r, quoted) => stripTags(quoted && r.text != null && isSpeech(r) ? r.source[0] + r.text + r.source.at(-1) : r.text ?? r.source, r.source);
+// A line cut into words and tags, which take turns.
+export const cutTags = (s, source) => {
+  const own = ownBrackets(source), out = [''];
+  for (const [i, x] of s.split(/(\[[a-z ]+\])/).entries()) { if (i % 2 && !own.has(x)) out.push(x, ''); else out[out.length - 1] += x; }
+  return out;
+};
+// Tags typed by hand are written the way voices know them: “[Door slams!]” becomes “[door slams]”.
+export const tidyTags = (s, source) => {
+  const own = ownBrackets(source);
+  return s.replace(BRACKETS, t => { const tag = t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(); return own.has(t) || !/^[a-z]+(?: [a-z]+){0,5}$/.test(tag) ? t : `[${tag}]`; });
+};
 export const parseTags = md =>
   new Set([...md.matchAll(/```text\n([\s\S]*?)\n```/g)].flatMap(m => m[1].match(TAG) || []));
 
@@ -82,7 +105,7 @@ function pronounce(text, map) {
   return text.split(/(\[[a-z ]+\])/).map((p, i) => i % 2 ? p : p.replace(re, m => map[m])).join('');
 }
 
-export const hasWord = (row, word) => pronounce(unquote(row.source), {[word]: '\u0000'}).includes('\u0000');
+export const hasWord = (row, word) => pronounce(unbracket(unquote(row.source), ownBrackets(row.source)), {[word]: '\u0000'}).includes('\u0000');
 // What a row's text and the book's list say about one word. A line's own reading wins.
 export const wordsIn = (row, map) => Object.entries({...map, ...row.say}).filter(([w]) => hasWord(row, w));
 
@@ -90,9 +113,10 @@ export const wordsIn = (row, map) => Object.entries({...map, ...row.say}).filter
 const exactly = (ipa, own, all) => Object.fromEntries(Object.entries(ipa || {}).filter(([w]) => Object.hasOwn(all || {}, w) && !Object.hasOwn(own || {}, w)).map(([w, x]) => [w, `/${x}/`]));
 // `write` turns a tag into what the voice model understands. Without it the tags are left out.
 // `ipa` holds exact sounds for some of the words, for a voice that reads them.
-export const spokenText = (row, map, write, ipa) => {
-  const all = row.say ? {...map, ...row.say} : map;
-  let s = pronounce(row.text ?? unquote(row.source), write?.ipa ? {...all, ...exactly(ipa, row.say, all), ...exactly(row.ipa, null, all)} : all);
+// `before` gives what was sent before the author's own brackets were read aloud, to find recordings from then.
+export const spokenText = (row, map, write, ipa, before = false) => {
+  const all = row.say ? {...map, ...row.say} : map, words = row.text ?? unquote(row.source);
+  let s = pronounce(before ? words : unbracket(words, ownBrackets(row.source)), write?.ipa ? {...all, ...exactly(ipa, row.say, all), ...exactly(row.ipa, null, all)} : all);
   if (write?.ipa) s = s.replace(/\/([^/\s][^/]*)\/['’]s(?!\p{L})/gu, (_, x) => `/${x}${/[szʃʒ]$|[td]͡?[ʃʒ]$/u.test(x) ? 'ɪz' : /[ptkfθ]$/u.test(x) ? 's' : 'z'}/`);
   // Tags made up for a voice that takes any wording mean nothing to the others, which might read them aloud.
   if (row.free && write && !write.open) s = s.replace(TAG, t => row.free.includes(t) ? '' : t);
@@ -111,7 +135,7 @@ export const spokenText = (row, map, write, ipa) => {
 // Remembers which tags in a line are in free words, so they are left out when another voice reads it.
 export function noteFree(row, tags) {
   if (!tags.open) return;
-  const free = (row.text?.match(TAG) || []).filter(t => !tags.listed.has(t));
+  const own = ownBrackets(row.source), free = (row.text?.match(TAG) || []).filter(t => !tags.listed.has(t) && !own.has(t));
   if (free.length) row.free = [...new Set([...row.free || [], ...free])];
 }
 const freeIn = row => (row.text?.match(TAG) || []).filter(t => row.free?.includes(t)).map(t => t.slice(1, -1));
@@ -306,6 +330,18 @@ export function applyCast(book, reply, voiceIds, voiceName = id => id, model = '
   return notes;
 }
 
+// A short stretch to try before recording the whole chapter: neighbouring lines, about a minute at most, with the most voices. The earliest wins a tie.
+export function sampleRows(rows, chars = 900, most = 8) {
+  let best = rows.slice(0, 1), score = 0;
+  for (let i = 0; i < rows.length; i++) {
+    let n = 0, end = i;
+    while (end < rows.length && end - i < most && (n += rows[end].source.length) <= chars) end++;
+    const part = rows.slice(i, Math.max(end, i + 1)), got = new Set(part.map(r => r.role)).size + (part.length > 2 ? .5 : 0);
+    if (got > score) { best = part; score = got; }
+  }
+  return best;
+}
+
 // Small parts keep replies short enough for any model.
 export function batches(rows, size) {
   const s = speeches(rows), out = [];
@@ -411,7 +447,7 @@ export function placeTags(source, wanted, tags, kept = null) {
   for (const x of wanted) {
     const tag = '[' + String(x?.tag ?? x).toLowerCase().replace(/[[\]]/g, '').replace(tags.open ? /[^a-z]+/g : /$^/g, ' ').trim() + ']', before = String(x?.before ?? '').trim();
     if (!tags.has(tag)) { lost++; continue; }
-    const want = wordList(stripTags(before)).map(w => w.is);
+    const want = wordList(stripTags(before, source)).map(w => w.is);
     if (before === 'END') { spots.push([base.length, tag]); continue; }
     if (!want.length) { spots.push([0, tag]); continue; }
     // The first two words are enough when the model misquotes the rest.
@@ -421,17 +457,17 @@ export function placeTags(source, wanted, tags, kept = null) {
     if (i < 0) { lost++; continue; }
     next = i;
     let at = i ? words[i].at : 0;
-    while (at && /[“"‘'«($£€¥]/.test(base[at - 1])) at--;
+    while (at && /[“"‘'«($£€¥[]/.test(base[at - 1])) at--;
     spots.push([at, tag]);
   }
   let out = base;
-  const used = new Set([...kept || [], ...spots.filter(s => !kept?.some(k => k[0] === s[0]))].map(s => s.join()));
+  const used = new Set([...(kept || []).map(k => k.slice(0, 2)), ...spots.filter(s => !kept?.some(k => k[0] === s[0]))].map(s => s.join()));
   const list = [...used].map(s => [parseInt(s), s.slice(s.indexOf(',') + 1)]).sort((a, b) => a[0] - b[0]).reverse();
   for (const [at, tag] of list) out = out.slice(0, at) + tag + out.slice(at);
   return {text: out, lost};
 }
 // Some models send the tagged sentence instead. Only its tags are used, never its words.
-const tagsIn = text => [...text.matchAll(TAG)].map(m => ({tag: m[0], before: wordList(stripTags(text.slice(m.index))).slice(0, 4).map(w => w.is).join(' ') || 'END'}));
+const tagsIn = (text, source) => tagSpots(text, source).map(([, tag, at]) => ({tag, before: wordList(stripTags(text.slice(at), source)).slice(0, 4).map(w => w.is).join(' ') || 'END'}));
 
 export function applyDirection(batch, got, tags) {
   const missing = [];
@@ -443,7 +479,7 @@ export function applyDirection(batch, got, tags) {
     if (x.gap_ms != null && Number.isFinite(+x.gap_ms)) row.gap_ms = Math.round(Math.min(30000, Math.max(0, +x.gap_ms)));
     delete row.text;
     if (!tags.size) continue;
-    const placed = placeTags(row.source, Array.isArray(x.tags) ? x.tags : typeof x.text === 'string' ? tagsIn(x.text) : [], tags);
+    const placed = placeTags(row.source, Array.isArray(x.tags) ? x.tags : typeof x.text === 'string' ? tagsIn(x.text, row.source) : [], tags);
     lost += placed.lost;
     if (placed.text !== unquote(row.source)) row.text = placed.text;
     noteFree(row, tags);
@@ -585,12 +621,14 @@ ${chapter.source.slice(0, 40000)}
 
 // Optional second look at the tags alone. The words and directions stay as they are.
 export const RETAG = 30;
-const spokenBase = r => r.text != null ? stripTags(r.text) : unquote(r.source);
-function tagSpots(text) {
+const spokenBase = r => r.text != null ? stripTags(r.text, r.source) : unquote(r.source);
+// Each tag with its place in the words alone and its place in the text.
+function tagSpots(text, source) {
+  const own = ownBrackets(source);
   let cut = 0;
-  return [...text.matchAll(TAG)].map(m => { const at = m.index - cut; cut += m[0].length; return [at, m[0]]; });
+  return [...text.matchAll(TAG)].filter(m => !own.has(m[0])).map(m => { const at = m.index - cut; cut += m[0].length; return [at, m[0], m.index]; });
 }
-export const tagCount = r => r.text != null ? tagSpots(r.text).length : 0;
+export const tagCount = r => r.text != null ? tagSpots(r.text, r.source).length : 0;
 
 export function tagPrompt(book, rows, batch, tags, fresh) {
   const [before, after] = around(rows, batch, 6, 3), cast = new Set(batch.map(r => r.role));
@@ -624,7 +662,7 @@ export function applyTags(batch, got, tags, fresh) {
   for (const row of batch) {
     const x = got.get(row.id);
     if (!Array.isArray(x?.tags)) { missing.push(row); continue; }
-    const base = spokenBase(row), placed = placeTags(base, x.tags, tags, fresh || row.text == null ? [] : tagSpots(row.text));
+    const base = spokenBase(row), placed = placeTags(base, x.tags, tags, fresh || row.text == null ? [] : tagSpots(row.text, row.source));
     lost += placed.lost;
     if (placed.text !== unquote(row.source)) row.text = placed.text; else delete row.text;
     noteFree(row, tags);

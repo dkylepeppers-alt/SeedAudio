@@ -1,0 +1,674 @@
+[
+  {
+    "id": "bruce",
+    "name": "Adrian",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Calm and reserved"
+  },
+  {
+    "id": "alberto",
+    "name": "Alberto",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Quiet low register"
+  },
+  {
+    "id": "alex",
+    "name": "Alex",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Even and matter-of-fact"
+  },
+  {
+    "id": "csandycross",
+    "name": "Alfie",
+    "sex": "Male",
+    "accent": "British",
+    "kind": "Service",
+    "note": "Patient, precise service tone"
+  },
+  {
+    "id": "tina",
+    "name": "Alice",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Service",
+    "note": "Polite and responsive"
+  },
+  {
+    "id": "jamaukaudiobook",
+    "name": "Alistair",
+    "sex": "Male",
+    "accent": "British",
+    "kind": "Audiobook",
+    "note": "Steady lead for longer scenes"
+  },
+  {
+    "id": "allison",
+    "name": "Allison",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Energetic, college-age delivery"
+  },
+  {
+    "id": "andyukaudiobook",
+    "name": "Barnaby",
+    "sex": "Male",
+    "accent": "British",
+    "kind": "Audiobook",
+    "note": "Rich dramatic storytelling"
+  },
+  {
+    "id": "hades",
+    "name": "Beau",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Relaxed mature confidence"
+  },
+  {
+    "id": "bill_jones_corey",
+    "name": "Bill",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Measured and self-assured"
+  },
+  {
+    "id": "nadia",
+    "name": "Blair",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "General",
+    "note": "Relaxed young voice"
+  },
+  {
+    "id": "jidongchuanjiaoshi",
+    "name": "Blaze",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Intense, emphatic performance"
+  },
+  {
+    "id": "brittney",
+    "name": "Brittney",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "General",
+    "note": "Intelligent, mature warmth"
+  },
+  {
+    "id": "csben",
+    "name": "Callum",
+    "sex": "Male",
+    "accent": "British",
+    "kind": "Service",
+    "note": "Efficient and welcoming"
+  },
+  {
+    "id": "valentino_corey",
+    "name": "Clark",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Confident professional projection"
+  },
+  {
+    "id": "adnick",
+    "name": "Colin",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Full-bodied promotional read"
+  },
+  {
+    "id": "dacey",
+    "name": "Dacey",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "General",
+    "note": "Youthful, sunny, direct"
+  },
+  {
+    "id": "daniadenise",
+    "name": "Daphne",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Service",
+    "note": "Patient, soft phrasing"
+  },
+  {
+    "id": "david",
+    "name": "David",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Low with deliberate pauses"
+  },
+  {
+    "id": "audiobookjeremy",
+    "name": "Dean",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Immersive fiction lead"
+  },
+  {
+    "id": "ryanukaudiobook",
+    "name": "Declan",
+    "sex": "Male",
+    "accent": "British",
+    "kind": "Audiobook",
+    "note": "Academic reading, precise phrasing"
+  },
+  {
+    "id": "audiobook207",
+    "name": "Desmond",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Versatile character range"
+  },
+  {
+    "id": "doris",
+    "name": "Doris",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Service",
+    "note": "Courteous and gentle"
+  },
+  {
+    "id": "yangguangjieshuonan",
+    "name": "Dylan",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Wry, mature storyteller"
+  },
+  {
+    "id": "assistantrobertclinton",
+    "name": "Elliot",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Conversation",
+    "note": "Brisk replies"
+  },
+  {
+    "id": "stokieukaudiobook",
+    "name": "Elspeth",
+    "sex": "Female",
+    "accent": "British",
+    "kind": "Audiobook",
+    "note": "Animated storytelling"
+  },
+  {
+    "id": "adjeremy",
+    "name": "Gavin",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Quick commercial pace"
+  },
+  {
+    "id": "lisaamused",
+    "name": "Grace",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Conversation",
+    "note": "Natural, engaged conversation"
+  },
+  {
+    "id": "audiobooknickpitchup",
+    "name": "Grant",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Full-bodied lead with range"
+  },
+  {
+    "id": "michael",
+    "name": "Hank",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Resonant, easy cadence"
+  },
+  {
+    "id": "authoritative_britishukaudiobook",
+    "name": "Harriet",
+    "sex": "Female",
+    "accent": "British",
+    "kind": "Audiobook",
+    "note": "Soft, subtle dramatic reading"
+  },
+  {
+    "id": "hayley",
+    "name": "Hayley",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Education",
+    "note": "Animated with emotional range"
+  },
+  {
+    "id": "assistantcharlottepallas",
+    "name": "Imogen",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Conversation",
+    "note": "Quick thinking, gentle replies"
+  },
+  {
+    "id": "jama",
+    "name": "Jama",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "High drama, fast-moving fiction"
+  },
+  {
+    "id": "jamie",
+    "name": "Jamie",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Quick wit, brighter delivery"
+  },
+  {
+    "id": "jane",
+    "name": "Jane",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Teen energy, big reactions"
+  },
+  {
+    "id": "jenny",
+    "name": "Jenny",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "General",
+    "note": "Smiling, chatty tone"
+  },
+  {
+    "id": "jimmy",
+    "name": "Jimmy",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Youthful and upbeat"
+  },
+  {
+    "id": "joanne",
+    "name": "Joanne",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "General",
+    "note": "Young, crisp, light conversation"
+  },
+  {
+    "id": "cowboy_john_b",
+    "name": "John",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Bold Southern inflection"
+  },
+  {
+    "id": "josh",
+    "name": "Josh",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Young, casual enthusiasm"
+  },
+  {
+    "id": "josh_coery",
+    "name": "Josiah",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Education",
+    "note": "Low, formal presentation"
+  },
+  {
+    "id": "diyuwenrounan",
+    "name": "Julian",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Sincere, relaxed lead"
+  },
+  {
+    "id": "kate",
+    "name": "Kate",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Conversation",
+    "note": "Relaxed, conversational warmth"
+  },
+  {
+    "id": "xinwenjieshuonv",
+    "name": "Kayla",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Roleplay",
+    "note": "College-age exuberance"
+  },
+  {
+    "id": "kevin",
+    "name": "Kevin",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Education",
+    "note": "Warm projection with momentum"
+  },
+  {
+    "id": "knightley",
+    "name": "Knightley",
+    "sex": "Male",
+    "accent": "British",
+    "kind": "Audiobook",
+    "note": "Mature, low and confident"
+  },
+  {
+    "id": "m208",
+    "name": "Levi",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Studious and deliberate"
+  },
+  {
+    "id": "lisa",
+    "name": "Lisa",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Conversation",
+    "note": "Unhurried conversation"
+  },
+  {
+    "id": "marcus",
+    "name": "Marcus",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Mature, deep storytelling"
+  },
+  {
+    "id": "livesteve",
+    "name": "Mason",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Bright projection"
+  },
+  {
+    "id": "wenrouzhishijieshuonv",
+    "name": "Service · Gentle",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Service",
+    "note": "Gentle, informative delivery"
+  },
+  {
+    "id": "mel",
+    "name": "Mel",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Education",
+    "note": "Animated dialogue"
+  },
+  {
+    "id": "michael_kevin",
+    "name": "Michael Kevin",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Bright, persuasive narration"
+  },
+  {
+    "id": "emompho",
+    "name": "Mpho",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Conversation",
+    "note": "Soft, restrained and warm"
+  },
+  {
+    "id": "myra",
+    "name": "Myra",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Education",
+    "note": "Sweet, animated teen voice"
+  },
+  {
+    "id": "emosarah",
+    "name": "Naomi",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Conversation",
+    "note": "Reassuring in close conversation"
+  },
+  {
+    "id": "natasha",
+    "name": "Natasha",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "General",
+    "note": "Clear, lively conversation"
+  },
+  {
+    "id": "newsrobertclinton",
+    "name": "Nigel",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Composed news delivery"
+  },
+  {
+    "id": "wens",
+    "name": "Nora",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Light, polished commercial read"
+  },
+  {
+    "id": "mpho",
+    "name": "Owen",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Action lead with strong character shifts"
+  },
+  {
+    "id": "audiobooknick",
+    "name": "Peter",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Lively inflection and range"
+  },
+  {
+    "id": "edureagan",
+    "name": "Reagan",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Relaxed teaching rhythm"
+  },
+  {
+    "id": "audiobookakellostone",
+    "name": "Roman",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Deep dramatic narration"
+  },
+  {
+    "id": "ronald",
+    "name": "Ronald",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Formal, low register"
+  },
+  {
+    "id": "eduwayne",
+    "name": "Rupert",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Clear instructional pacing"
+  },
+  {
+    "id": "russell",
+    "name": "Russell",
+    "sex": "Male",
+    "accent": "British",
+    "kind": "General",
+    "note": "Bright and affectionate"
+  },
+  {
+    "id": "ryan",
+    "name": "Ryan",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Confident young baritone"
+  },
+  {
+    "id": "sarah",
+    "name": "Sarah",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Service",
+    "note": "Youthful, bright and soft"
+  },
+  {
+    "id": "livejadereese",
+    "name": "Selina",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Upbeat promotion"
+  },
+  {
+    "id": "shannon",
+    "name": "Shannon",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Service",
+    "note": "Attentive and friendly"
+  },
+  {
+    "id": "sharron",
+    "name": "Sharron",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "General",
+    "note": "Soft with a husky edge"
+  },
+  {
+    "id": "audiobookchristo",
+    "name": "Simon",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Rich, balanced expression"
+  },
+  {
+    "id": "skye",
+    "name": "Skye",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "General",
+    "note": "Reflective and earnest"
+  },
+  {
+    "id": "audiobookrobertm",
+    "name": "Spencer",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Smooth, measured narration"
+  },
+  {
+    "id": "stokie",
+    "name": "Stokie",
+    "sex": "Female",
+    "accent": "British",
+    "kind": "General",
+    "note": "Soft and reassuring"
+  },
+  {
+    "id": "myra_cmb",
+    "name": "Sunny",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Education",
+    "note": "Youthful and animated"
+  },
+  {
+    "id": "glen",
+    "name": "Theo",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Adaptable commercial delivery"
+  },
+  {
+    "id": "tim",
+    "name": "Tim",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Youthful, gentle sincerity"
+  },
+  {
+    "id": "benukaudiobook",
+    "name": "Tobias",
+    "sex": "Male",
+    "accent": "British",
+    "kind": "Audiobook",
+    "note": "Polished and engaging"
+  },
+  {
+    "id": "valentino",
+    "name": "Valentino",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "General",
+    "note": "Sunny enthusiasm"
+  },
+  {
+    "id": "audiobookwayne",
+    "name": "Wayne",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Academic storytelling"
+  },
+  {
+    "id": "hen",
+    "name": "Wesley",
+    "sex": "Male",
+    "accent": "American",
+    "kind": "Dubbing",
+    "note": "Rich promotional tone"
+  },
+  {
+    "id": "brittney_pimintel",
+    "name": "Zoe",
+    "sex": "Female",
+    "accent": "American",
+    "kind": "Audiobook",
+    "note": "Energetic teen sound"
+  }
+]

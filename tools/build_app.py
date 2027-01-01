@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build the phone app into a folder that any static host can serve."""
-import argparse, base64, hashlib, json, re, shutil
+import argparse, hashlib, json, shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,12 +10,6 @@ def build(out):
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(ROOT / "app", out)
-    shutil.copy(ROOT / "tools/voices.json", out)
-    shutil.copy(ROOT / "skills/seed-tts-script-writer/references/tags.md", out)
-    page = (ROOT / "Casting.html").read_text(encoding="utf-8")
-    (out / "voices").mkdir()
-    for v in json.loads(re.search(r"const voices=(.*?);\n", page)[1]):
-        (out / "voices" / f"{v['id']}.mp3").write_bytes(base64.b64decode(v["clip"].split(",", 1)[1], validate=True))
     stamp(out)
 
 

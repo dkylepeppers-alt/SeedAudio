@@ -1,5 +1,5 @@
 // Writer AIs and voice services. Requests go straight from this device to the provider.
-import {SEED, spokenText} from './core.js';
+import {SEED, ownBrackets, spokenText} from './core.js';
 
 const SPICY = 'https://api.spicyapi.ai', NANO = 'https://nano-gpt.com/api/v1', NANO_SEED = 'bytedance/seed-tts-3.0';
 export const WRITERS = {
@@ -297,9 +297,9 @@ export async function describe(v, key) {
   return {voices: p.voice_id?.enum || [], names: p.voice_id?.['x-ui']?.enum_labels || null, rate: null, flat: null, fields: {voice_id: !!p.voice_id, instructions: !!p.instructions, wav: !!p.output_format?.enum?.includes('wav')}};
 }
 
-export function takeRequest(v, book, row, write = tagWriter(v)) {
+export function takeRequest(v, book, row, write = tagWriter(v), before = false) {
   const role = book.roles.find(r => r.name === row.role), voice = role?.voice_id;
-  const text = spokenText(row, book.pronunciation, write, book.ipa);
+  const text = spokenText(row, book.pronunciation, write, book.ipa, before);
   const instructions = (row.instructions || role?.notes || 'Read naturally.').slice(0, 1000);
   if (v.type === 'nano') return {model: v.model, voice, input: text, instructions, ...(v.wav && {response_format: 'wav'})};
   if (v.type === 'openrouter') return {model: v.model, voice, input: text, ...(v.directs && {instructions}), response_format: v.format};
@@ -308,14 +308,20 @@ export function takeRequest(v, book, row, write = tagWriter(v)) {
   return {model: v.model, input: {text, ...(f.voice_id && {voice_id: voice}),
     ...(f.instructions && {instructions}), ...(f.wav && {output_format: 'wav'})}};
 }
-// Changing anything a voice hears gives the take a new key. Old audio stays available.
 // The key a take had before other models than Seed got their tags: the same words without them. Null when nothing changed.
 export function plainKey(v, book, row) {
   const write = tagWriter(v);
   if (!write || write.exact) return null;
-  const key = JSON.stringify([v.base, takeRequest(v, book, row, null), row.version]);
+  const key = JSON.stringify([v.base, takeRequest(v, book, row, null, true), row.version]);
   return key !== takeKey(v, book, row) ? key : null;
 }
+// The key a take had before brackets of the author's own were read aloud. Null when the line has none.
+export function bracketKey(v, book, row) {
+  if (!ownBrackets(row.source).size) return null;
+  const key = JSON.stringify([v.base, takeRequest(v, book, row, tagWriter(v), true), row.version]);
+  return key !== takeKey(v, book, row) ? key : null;
+}
+// Changing anything a voice hears gives the take a new key. Old audio stays available.
 export const takeKey = (v, book, row) => JSON.stringify([v.base, takeRequest(v, book, row), row.version]);
 
 // From the listed price per 1,000 characters or per line, for services that give no quote.
@@ -357,13 +363,26 @@ function wavOf(pcm, rate) {
 }
 export async function render(v, key, req, job, save, allowed) {
   if (v.type !== 'spicy') {
-    const r = await request(v.base + '/audio/speech', {key, body: req, timeout: 180000});
+    // Paid for already: only the download is left.
+    if (job.link) try { return await (await request(job.link, {})).arrayBuffer(); } catch (e) {
+      e.link = job.link;
+      // Only an answer that says so means it is gone. A slow, busy or broken connection is worth another try.
+      if (![400, 401, 403, 404, 410].includes(e.status)) throw e;
+      delete job.link; await save(job);
+      throw Error('The finished audio is no longer there to download. Tap record to make it again.');
+    }
+    // Noted before it goes out. An answer clears it, so a request that was cut off is never repeated without asking.
+    Object.assign(job, {sent: Date.now()}); await save(job);
+    let r;
+    try { r = await request(v.base + '/audio/speech', {key, body: req, timeout: 180000}); }
+    catch (e) { if (e instanceof HttpError && ![502, 504, 524].includes(e.status)) { delete job.sent; await save(job); } throw e; }
     const kind = r.headers.get('content-type') || '';
     if (/pcm/.test(kind) || req.response_format === 'pcm' && !/json/.test(kind)) return wavOf(await r.arrayBuffer(), Number(kind.match(/rate=(\d+)/)?.[1]) || (/heygen/i.test(v.model) ? 44100 : 24000));
     if (!/json/.test(kind)) return r.arrayBuffer();
     // Some models answer with a link instead of the audio itself.
     const x = await r.json(), url = x.audioUrl || x.url;
-    if (!url?.startsWith('https://')) throw Error(x.error?.message || 'No audio came back. Try another voice model.');
+    if (!url?.startsWith('https://')) { delete job.sent; await save(job); throw Error(x.error?.message || 'No audio came back. Try another voice model.'); }
+    Object.assign(job, {link: url}); await save(job);
     try { return await (await request(url, {})).arrayBuffer(); }
     catch (e) { e.link = url; throw e; }
   }

@@ -22,7 +22,7 @@ Use Python 3.10+, curl and FFmpeg with libmp3lame, ebur128 and alimiter. The cor
 pkg install python curl ffmpeg git
 termux-setup-storage
 git clone https://github.com/dkylepeppers-alt/SeedAudio.git ~/SeedAudio
-cd ~/SeedAudio
+cd ~/SeedAudio/terminal
 python studio.py doctor
 python tests/smoke.py
 ```
@@ -81,7 +81,7 @@ For Chapter 2, use init books/Book/02 with the new source. The existing book cas
 
 | Item | Use |
 | --- | --- |
-| README.md | Overview and phone app guide |
+| README.md | What this folder is, and what to keep in sync when changing it |
 | AGENTS.md | Operating instructions for a model with project access |
 | MODEL-HANDOFF.md | Self-contained directing guide, skill text, tag reference, sample plan and voice catalog for text-only models |
 | Casting.html | Offline casting, shortlist and backup tool |
@@ -92,4 +92,3 @@ For Chapter 2, use init books/Book/02 with the new source. The existing book cas
 | docs/PLAN.md | Field definitions and direction rules |
 | docs/RUNNER.md | Browser pilot, estimates, retries, repairs and technical checks |
 | tests/ | Offline tests and optional browser integration test |
-| CONTRIBUTING.md | Development setup and what to keep in sync when changing the kit |

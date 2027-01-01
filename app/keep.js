@@ -5,7 +5,7 @@ import {zip, unzip} from './zip.js';
 const DIR = 'Audiobook Studio backup';
 export const canFolder = () => typeof window.showDirectoryPicker === 'function';
 // mode: '', 'folder' or 'downloads'. takes: recordings already saved. files: finished chapters already saved, by chapter.
-const FRESH = {mode: '', handle: null, takes: [], files: {}, sounds: {}, books: '', index: 0, at: 0, part: 0, later: 0};
+const FRESH = {mode: '', handle: null, takes: [], files: {}, sounds: {}, books: '', mark: '', index: 0, at: 0, part: 0, later: 0};
 export const state = {...FRESH, paused: false, gone: false, busy: false, error: '', asked: false};
 let source, notice = () => {}, timer = 0, dirty = false, running = null, asking = null;
 
@@ -127,9 +127,11 @@ export async function pack(skip = new Set(), progress) {
 }
 const stamp = () => new Date().toLocaleDateString('en-CA');
 async function toDownloads() {
-  if (!source.books().count) return;
+  const {count, mark} = source.books();
+  if (!count) return;
   const got = await pack(new Set(state.takes));
-  if (got.fresh) { source.download(got.blob, `Audiobook backup ${stamp()} part ${++state.part}.zip`); state.takes = got.takes; }
+  // A script that changed is worth keeping too, also when nothing was recorded.
+  if (got.fresh || mark !== state.mark) { source.download(got.blob, `Audiobook backup ${stamp()} part ${++state.part}.zip`); state.takes = got.takes; state.mark = mark; }
   for (const f of await source.finished()) {
     if (state.files[f.id]?.sig === f.sig) continue;
     await new Promise(r => setTimeout(r, 1200));
@@ -179,11 +181,15 @@ document.addEventListener('click', e => {
   if (state.mode === 'folder' && state.paused && !state.asked && !e.target.closest('input,label,.keep')) resume().catch(() => {});
 }, true);
 
-export async function start(from, changed) {
-  source = from; notice = changed;
+// Before the first screen, so it never asks for what you already chose.
+export async function load() {
   Object.assign(state, await S.get('kv', 'keep'));
+  // Books open whatever the folder answers.
+  await check().catch(() => Object.assign(state, {paused: true, asked: false}));
+}
+export function start(from, changed) {
+  source = from; notice = changed;
   if (state.mode !== 'folder') return;
-  await check();
   if (!state.paused) soon();
   notice();
 }

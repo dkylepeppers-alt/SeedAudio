@@ -283,7 +283,7 @@ const demoSrc = id => new URL(`voices/${demo(id).clip}.mp3`, location.href).href
 function auditionLine(role, b = book) {
   const at = role.audition, picked = at && b.chapters.find(c => c.id === at.chapter)?.rows.find(r => r.id === at.id && r.role === role.name && !r.cut && !r.break);
   if (picked) return picked;
-  const length = r => C.stripTags(r.text ?? r.source).length, score = r => Math.abs(length(r) - 110) + 30 * C.tagCount(r), best = rows => rows.reduce((a, x) => a && score(a) <= score(x) ? a : x, null);
+  const length = r => C.plainWords(r).length, score = r => Math.abs(length(r) - 110) + 30 * C.tagCount(r), best = rows => rows.reduce((a, x) => a && score(a) <= score(x) ? a : x, null);
   const chapters = b.chapters.map(c => C.speeches(c.rows)), own = chapters.map(rows => rows.filter(r => r.role === role.name));
   return best(own.find(rows => rows.some(r => length(r) >= 40)) || own.flat()) || best(chapters.flat().filter(r => C.isSpeech(r) === (role.name !== 'Narrator')));
 }
@@ -339,15 +339,17 @@ async function hearing(id, button, tell = text => say(text, !!text && !/^Making/
         const key = await needKey(v.base), job = await S.get('jobs', k) || {}, save = j => S.put('jobs', k, j), id2 = v.base + ' ' + v.model, agreed = settings.heard?.[id2];
         const req = part ? part.req : P.takeRequest(v, {roles: [{name: 'x', voice_id: id}], pronunciation: {}}, {role: 'x', source: SAMPLE, text: SAMPLE, instructions: 'Read naturally.', version: 1});
         const most = v.type === 'spicy' ? await steady(() => P.quote(v, key, req, job, save)) : v.free ? 0 : v.rate || v.flat ? P.estimate(v, req) : null;
-        if (most !== 0 && !(most == null ? agreed !== undefined : agreed != null && most <= agreed * 1.5)) {
-          if (!await ask('Hear this voice?', part ? 'Hear the line' : 'Make a sample', `${most == null ? `${serviceName(v.base)} lists no price for ${part ? 'reading this line' : 'a short sample'}.` : `${part ? 'Reading this line' : 'A short sample'} costs ${most < .01 ? 'less than $0.01' : 'about ' + usd(most)}.`} You pay once${part?.counts ? `, and if ${role.name} gets this voice, the line is already recorded` : ' and it is kept on your phone'}. You are asked again only if a line costs clearly more.`)) return false;
+        const again = unsure([job], v);
+        if (!job.link && most !== 0 && (again || !(most == null ? agreed !== undefined : agreed != null && most <= agreed * 1.5))) {
+          if (!await ask('Hear this voice?', part ? 'Hear the line' : 'Make a preview', `${most == null ? `${serviceName(v.base)} lists no price for ${part ? 'reading this line' : 'a short preview'}.` : `${part ? 'Reading this line' : 'A short preview'} costs ${most < .01 ? 'less than $0.01' : 'about ' + usd(most)}.`} You pay once${part?.counts ? `, and if ${role.name} gets this voice, the line is already recorded` : ' and it is kept on your phone'}. You are asked again only if a line costs clearly more.`, [again])) return false;
           settings.heard = {...settings.heard, [id2]: most};
           await S.put('kv', 'settings', settings);
         }
-        tell(part ? `Making ${voiceName(id)}’s audition` : `Making a sample of ${voiceName(id)}`);
+        tell(part ? `Making ${voiceName(id)}’s audition` : `Making a preview of ${voiceName(id)}`);
         const buf = await P.render(v, key, req, job, save, most);
         await A.decode(buf.slice(0));
         await S.put(shelf, k, blob = new Blob([buf]));
+        if (part) await settle(k, job);
         // The receipt of a take stays with it, like that of any recording.
         if (part) have.add(k); else { await S.del('jobs', k); samples.add(k); }
         addCost(b, c, {voice: most == null ? null : Number(job.cost ?? most), ...part && {takes: 1}});
@@ -418,7 +420,7 @@ function chapterState(c) {
 async function trySample() {
   let b = books.find(b => b.sample);
   if (!b) {
-    say('Opening the sample');
+    say('Opening the demo');
     try {
       const [x, mp3] = await Promise.all([fetch('sample.json').then(r => r.json()), fetch('sample.mp3').then(r => { if (!r.ok) throw Error(); return r.blob(); })]), c = x.book.chapters[0];
       b = {...x.book, id: 'sample', sample: true, opened: Date.now()};
@@ -427,7 +429,7 @@ async function trySample() {
       books.push(b);
       await S.put('books', b.id, b);
       await swapVoices(P.FIRST.voice, settings.voice, [b]);
-    } catch { return say('The sample could not be loaded. Check your connection.', true); }
+    } catch { return say('The demo could not be loaded. Check your connection.', true); }
     say('');
   }
   await nav({view: 'book', book: b.id});
@@ -438,7 +440,7 @@ function libraryView() {
     h('div', {className: 'hero'}, art({id: 'welcome', cover: 0})),
     h('div', {className: 'welcome'}, h('h1', {}, 'Your story, performed by a full cast'),
       h('p', {className: 'soft'}, 'Paste a chapter or open a whole book. AI finds the characters, gives each one a voice and directs the performance. You press play.')),
-    h('div', {className: 'row'}, btn('Hear a sample', trySample, 'even'), btn('Restore backup', restoreMenu, 'even'))]};
+    h('div', {className: 'row'}, btn('Hear a demo', trySample, 'even'), btn('Restore backup', restoreMenu, 'even'))]};
   return {tabs: HOME, body: [h('div', {className: 'between'}, h('h1', {}, 'Your books'), btn('New book', () => nav({view: 'new'}), 'chip lead', 'plus')), keepCard(),
     h('div', {className: 'shelf'}, recent().map(b => h('button', {type: 'button', onclick: e => { e.currentTarget.querySelector('.cover').style.viewTransitionName = 'cover'; openBook(b); }},
       tinted(cover(b), b), h('small', {}, b.chapters.length ? `${count(b.chapters.length, 'chapter')} · ${chapterState(lastHeard(b) || b.chapters.at(-1))[0]}` : 'No chapters yet'))))]};
@@ -538,12 +540,15 @@ async function dropAudio(b, c) {
 }
 
 // ---------- keeping copies outside the browser ----------
+// Everything that matters for a copy. Opening a book is not a change, and neither is a service updating its voices or prices.
+const booksMark = () => hashOf([JSON.stringify(books.filter(b => !b.sample).map(b => ({...b, opened: 0}))), JSON.stringify(shelf), JSON.stringify(settings.stars || []),
+  ...['writer', 'voice', 'sound'].map(k => [settings[k].type, settings[k].base, settings[k].model].join(' '))]);
 const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || [], sounds: shelf, voice: {...settings.voice, seen: 0}, writer: settings.writer, sound: settings.sound});
 // A model from a backup is used only if it is one this app could have saved.
 const fits = (cfg, all) => typeof cfg?.model === 'string' && typeof cfg.base === 'string' && cfg.base.startsWith('https://') && Object.hasOwn(all, cfg.type) && (cfg.type === 'custom' || all[cfg.type][1] === cfg.base);
 const keeper = {
   sounds: () => everySound().map(({file, name}) => ({file, name})),
-  books: () => ({text: booksText(), count: books.filter(b => !b.sample).length + shelf.length}),
+  books: () => ({text: booksText(), mark: booksMark(), count: books.filter(b => !b.sample).length + shelf.length}),
   download: saveFile,
   // Finished chapters as they should appear in the folder, numbered in book order.
   async finished() {
@@ -560,7 +565,7 @@ const keeper = {
 const keepLine = () => {
   const k = K.state, where = k.mode === 'folder' ? `“${k.handle.name}”` : 'Downloads';
   return !k.mode ? 'Books, recordings and finished chapters, without you doing anything' : k.paused ? k.asked ? `Paused. Your phone needs your OK to use ${where}.` : 'Carries on with your next tap' : k.gone ? `The folder ${where} is gone. Choose it again.`
-    : k.error ? `Could not save: ${k.error}` : k.busy ? `Saving to ${where}` : k.at ? `Everything is in ${where}. Saved ${ago(k.at)}.` : `Saves to ${where} after each recording`;
+    : k.error ? `Could not save: ${k.error}` : k.busy ? `Saving to ${where}` : k.at && k.mode === 'downloads' && k.mark !== booksMark() ? 'Your latest changes are not in Downloads yet. They go there after the next job, or tap to save now.' : k.at ? `Everything is in ${where}. Saved ${ago(k.at)}.` : `Saves to ${where} after each job`;
 };
 // A card only when something needs you: nothing is saved yet, or saving has stopped.
 function keepCard() {
@@ -587,7 +592,7 @@ async function choosing() {
   if (!K.state.paused && !K.state.error && !K.state.gone) say(`Done. New work is saved to “${handle.name}” from now on.`);
   else say(keepLine(), true);
 }
-async function useDownloads() { await K.downloads(); draw(); say('From now on, new work goes to Downloads after each recording. If your browser asks, allow it to save several files.'); K.save(); }
+async function useDownloads() { await K.downloads(); draw(); say('From now on, new work goes to Downloads after each job. If your browser asks, allow it to save several files.'); K.save(); }
 function keepMenu() {
   const k = K.state;
   if (!k.mode) return K.canFolder() ? chooseFolder() : useDownloads();
@@ -815,7 +820,7 @@ const voiceIds = () => {
 function notesOf(b, c) {
   const rows = C.speeches(c.rows), at = new Map(rows.map((r, i) => [r.id, i + 1]));
   return [...rows.filter(r => r.error).map(r => ({text: `Line ${at.get(r.id)}: ${r.error}`, line: r.id})),
-    ...(c.notes || []).filter(n => n.role ? b.roles.some(r => r.name === n.role && !r.voice_id) : n.line ? rows.some(r => r.id === n.line && !b.roles.some(x => x.name === r.role)) : true)];
+    ...(c.notes || []).filter(n => n.role ? b.roles.some(r => r.name === n.role && !r.voice_id) : n.take ? rows.some(r => r.id === n.line && P.takeKey(settings.voice, b, r) === n.take) : n.line ? rows.some(r => r.id === n.line && !b.roles.some(x => x.name === r.role)) : true)];
 }
 // Respelled words and left-out tags are good to know, but nothing is wrong.
 const isNews = n => !!n.to && !n.bad;
@@ -1014,6 +1019,7 @@ const autoWords = async () => {
 };
 async function directNow(job, redo = '') {
   const c = job.chapter, notes = [];
+  delete c.chat;
   if (redo && !job.saved?.redone) { c.redone = scriptNow(c); c.redoneFor = c.voiceModel; clearDividers(job.book, c, true); if (job.saved) job.saved.redone = true; await S.put('books', job.book.id, job.book); await keepPlace(job); }
   if (!redo && !c.words) {
     // A problem here should not hold up the rest of the script.
@@ -1054,7 +1060,7 @@ const tagPass = (rows, fresh) => work('Second pass on the tags', async job => {
 }, {resume: {kind: 'tags', fresh, ids: rows.map(r => r.id)}});
 function tagSheet() {
   if (locked()) return;
-  const can = tagSet(), skipped = lines().flatMap(r => (r.text || '').match(/\[[a-z ]+\]/g) || []).filter(t => !can.has(t)).length;
+  const can = tagSet(), skipped = lines().flatMap(r => C.cutTags(r.text || '', r.source).filter((t, i) => i % 2 && !can.has(t))).length;
   const all = lines(), n = all.reduce((x, r) => x + C.tagCount(r), 0), done = all.filter(recorded).length;
   const include = h('input', {type: 'checkbox'}), always = h('input', {type: 'checkbox', checked: !!settings.retag, onchange: async () => { settings.retag = always.checked; await S.put('kv', 'settings', settings); }});
   const line = (input, title, small) => h('label', {className: 'item switch'}, input, h('span', {className: 'grow'}, title, h('small', {}, small)));
@@ -1119,55 +1125,89 @@ function figuresByHand() {
   if (more.length) chapter.notes = [...chapter.notes || [], ...more];
   return saveBook();
 }
-function pasteSheet(kind) {
-  if (locked()) return;
+// The AI steps by way of a chat app: the same steps in the same order, with you carrying the requests and replies.
+// `kind` is prepare, cast, direct or tags. `redo` starts a finished script over, and `going` carries on with one that was left half done.
+async function pasteSheet(kind, redo = '', going = false) {
+  // Casting and tags depend on the voice model, here as with a writer model.
+  if (locked() || ['prepare', 'cast'].includes(kind) && !await ready('voice')) return;
   if (kind !== 'tags') figuresByHand();
-  const cast = kind === 'cast', retagging = kind === 'tags', b = book, all = lines();
-  // Only what is still to do, or everything when the script is already finished.
-  const left = test => { const x = all.filter(test); return x.length || all.some(r => C.needsSpeaker(r) || C.needsDirection(r)) ? x : all; };
-  const who = left(C.needsSpeaker), how = left(r => !r.role || !r.instructions);
-  const parts = cast ? [null] : retagging ? C.batches(all.filter(r => !recorded(r)), C.RETAG).map(part => ({part})) : [...chapter.words ? [] : C.batches(all, C.WORDS).map(part => ({part, words: true})), ...C.batches(who, C.SPEAKERS).map(part => ({part, who: true})), ...C.batches(how, C.DIRECTIONS).map(part => ({part}))];
-  if (!parts.length) return say('Every line is already recorded.');
-  const d = sheet('');
-  function step(i) {
-    const {part, who, words} = parts[i] || {};
-    const kind = cast ? 'cast' : retagging ? 'tags' : words ? 'words' : 'direct';
-    const prompt = cast ? C.castPrompt(b, chapter.source, voiceChoices(), starredIds()) : retagging ? C.tagPrompt(b, chapter.rows, part, tagSet(), false) : words ? C.wordPrompt(b, part, P.readsIpa(settings.voice)) : who ? C.speakerPrompt(b, chapter.rows, part) : C.directPrompt(b, chapter.rows, part, tagSet());
+  const b = book, c = chapter, tagging = kind === 'tags', finding = kind === 'cast' || kind === 'prepare', texts = new Map(lines().map(r => [r, r.text])), left = going && c.chat;
+  if (left) redo = left.redo;
+  const before = redo && !c.chat && {script: scriptNow(c), model: c.voiceModel}, notes = [], silent = () => b.roles.filter(r => !r.voice_id).map(r => r.name);
+  const some = (ids, test) => lines().filter(r => ids ? ids.includes(r.id) : redo || test(r));
+  const byLine = (area, part, use) => {
+    const got = C.readLines(area);
+    if (!part.some(r => got.has(r.id))) throw Error('This reply is for different lines.');
+    if (before && !c.chat) Object.assign(c, {redone: before.script, redoneFor: before.model});
+    const x = keeping(b, part, () => use(got)), told = new Set(part.filter(r => !x.missing.includes(r)).map(r => r.id));
+    notes.push(...x.notes, ...lostTags(x.lost));
+    return told;
+  };
+  // What is still open of a script being redone, so closing the app in between loses nothing.
+  const open = {who: [], how: []}, track = (list, told) => { open[list] = open[list].filter(id => !told.has(id)); if (redo) c.chat = {redo, who: open.who, how: open.how}; };
+  const findStep = part => ({kind: 'cast', name: 'Find the characters', prompt: () => C.castPrompt(b, part, []), use: area => { const x = useCast(b, c, C.readCast(area)); notes.push(...x.notes); }});
+  const voiceStep = {kind: 'cast', name: 'Choose the voices', skip: () => !silent().length || !voiceChoices().length, prompt: () => C.voicesPrompt(b, linesAbout(b, c, silent()), silent(), voiceChoices(), starredIds()),
+    use: area => { const names = silent(); notes.push(...C.applyVoices(b, linesAbout(b, c, names), C.readCast(area), names, voiceIds(), voiceName, voiceModelKey())); }};
+  const rest = () => {
+    const needed = kind !== 'cast' || silent().length > 0 && voiceChoices().length > 0, who = needed && redo !== 'performance' ? some(left?.who, C.needsSpeaker) : [], how = kind === 'cast' ? [] : some(left?.how, r => !r.role || !r.instructions);
+    open.who = who.map(r => r.id); open.how = how.map(r => r.id);
+    return [...kind === 'cast' || redo || c.words ? [] : C.batches(lines(), C.WORDS).map((part, i, all) => ({kind: 'words', name: 'Check tricky words', prompt: () => C.wordPrompt(b, part, P.readsIpa(settings.voice)),
+      use: area => { notes.push(...wordNotes(C.applyWords(b, part, C.readWords(area), usedInRecording(b)).held)); if (i === all.length - 1) c.words = true; }})),
+    ...C.batches(who, C.SPEAKERS).map(part => ({kind: 'direct', name: 'Work out who says what', prompt: () => C.speakerPrompt(b, c.rows, part), use: area => track('who', byLine(area, part, got => C.applySpeakers(b, part, got)))})),
+    ...redo === 'performance' ? [] : [voiceStep],
+    ...C.batches(how, C.DIRECTIONS).map(part => ({kind: 'direct', name: 'Direct the performance', prompt: () => C.directPrompt(b, c.rows, part, tagSet()), use: area => track('how', byLine(area, part, got => C.applyDirection(part, got, tagSet())))}))];
+  };
+  const tagSteps = () => C.batches(lines().filter(r => !recorded(r)), C.RETAG).map(part => ({kind: 'tags', name: 'Add tags', prompt: () => C.tagPrompt(b, c.rows, part, tagSet(), false), use: area => {
+    byLine(area, part, got => C.applyTags(part, got, tagSet(), false));
+    const changed = lines().filter(r => r.text !== texts.get(r));
+    if (changed.length) c.retagged = changed.map(r => [r.id, texts.get(r) ?? null, r.text ?? null]);
+  }}));
+  const steps = tagging ? tagSteps() : finding ? C.sections(c.source).map(findStep) : rest();
+  let finds = finding ? steps.length : 0;
+  if (!steps.length) return say(tagging ? 'Every line is already recorded.' : 'There is nothing left to do here.');
+  const d = sheet('Use a chat app');
+  async function finish() {
+    const undone = redo ? new Set([...open.who, ...open.how]).size : lines().filter(r => !r.role || !r.instructions).length;
+    if (!undone && ['prepare', 'direct'].includes(kind) && (redo || !c.voiceModel) && settings.voice.model) writtenFor(c);
+    if (!undone) delete c.chat;
+    await saveBook(); d.shut();
+    await go(kind === 'cast' ? 'cast' : 'script');
+    const list = notesOf(b, c), todo = list.filter(n => !isNews(n)).length;
+    say((tagging ? 'Tags added. Undo it under Tags.' : kind === 'cast' ? 'Your cast is ready.' + silentIn(b) : undone ? `${count(undone, 'line')} still to direct.` : 'Script ready.' + silentIn(b)) + (todo ? ` ${count(todo, 'thing')} to check.` : ''), false, redo ? ['Undo', () => swapScript(b, c)] : list.length ? ['See', () => checkList()] : null);
+    K.finished();
+  }
+  async function step(i) {
+    while (steps[i]?.skip?.()) i++;
+    const now = steps[i];
+    if (!now) return finish();
+    const asked = now.prompt(), todo = steps.slice(i + 1).filter(x => !x.skip?.()).length;
     const area = h('textarea', {rows: 6, placeholder: 'Paste the whole reply here'}), msg = h('p', {className: 'bad', role: 'alert'});
     const copy = btn('Copy the request', async () => {
-      try { await navigator.clipboard.writeText(C.guided(prompt, guideOf(chapter, kind))); copy.textContent = 'Copied ✓'; }
-      catch { saveFile(new Blob([C.guided(prompt, guideOf(chapter, kind))], {type: 'text/plain'}), 'request.txt'); }
+      const text = C.guided(asked, guideOf(c, now.kind));
+      try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied ✓'; }
+      catch { saveFile(new Blob([text], {type: 'text/plain'}), 'request.txt'); }
     }, 'main');
-    d.fill(cast ? 'Use a chat app' : parts.length > 1 ? `Use a chat app · part ${i + 1} of ${parts.length}` : 'Use a chat app',
-      h('p', {className: 'soft'}, 'Works with ChatGPT, Gemini, Claude or any other. No key needed.'), guideField(kind),
+    d.fill('Use a chat app', h('p', {className: 'soft'}, `${i ? '' : 'Works with ChatGPT, Gemini, Claude or any other. No writer key needed. '}Step ${i + 1}${i < finds ? '' : ` of ${i + 1 + todo}`}: ${now.name.toLowerCase()}.${i ? ' What you have done so far is saved.' : ''}`), guideField(now.kind),
       h('h2', {}, '1. Send this to your chat app'), copy,
       h('h2', {}, '2. Paste its reply here'), area, pasteInto(area), msg,
-      btn(i + 1 < parts.length ? 'Use reply and continue' : 'Use reply', async () => {
+      btn(todo || i < finds && kind !== 'cast' ? 'Use reply and continue' : 'Use reply', async () => {
         try {
-          let done, notes = [];
-          if (cast) { ({text: done, notes} = useCast(b, chapter, C.readCast(area.value))); done += silentIn(b); }
-          else if (words) {
-            C.applyWords(b, part, C.readWords(area.value), usedInRecording(b));
-            if (!parts[i + 1]?.words) chapter.words = true;
-          } else {
-            const got = C.readLines(area.value);
-            if (!part.some(r => got.has(r.id))) throw Error('This reply is for different lines.');
-            const x = keeping(b, part, () => retagging ? C.applyTags(part, got, tagSet(), false) : who ? C.applySpeakers(b, part, got) : C.applyDirection(part, got, tagSet()));
-            const open = lines().filter(r => !r.role || !r.instructions).length;
-            done = open ? `${count(open, 'line')} still to direct.` : 'Script ready.';
-            notes = [...x.notes, ...lostTags(x.lost)];
-          }
-          if (notes.length) chapter.notes = [...chapter.notes || [], ...notes];
+          now.use(area.value);
+          if (notes.length) c.notes = [...c.notes || [], ...notes.splice(0)];
+          if (i === finds - 1) steps.push(...rest());
           await saveBook(); draw();
-          if (i + 1 < parts.length) return step(i + 1);
-          d.shut();
-          await go(cast ? 'cast' : 'script');
-          const list = notesOf(b, chapter), todo = list.filter(n => !isNews(n)).length;
-          say(done + (todo ? ` ${count(todo, 'thing')} to check.` : ''), false, list.length ? ['See', () => checkList()] : null);
+          await step(i + 1);
         } catch (e) { msg.textContent = e.message; }
       }, 'main'));
   }
   step(0);
+}
+// A finished script can be started over in part or whole, just as with a writer model.
+function pasteDirect() {
+  const all = lines(), again = redo => () => pasteSheet('direct', redo);
+  if (!chapter.chat && all.some(r => C.needsSpeaker(r) || C.needsDirection(r))) return pasteSheet('direct');
+  menu('Direct the script again', [chapter.chat && ['Carry on', `${count(new Set([...chapter.chat.who, ...chapter.chat.how]).size, 'line')} left from last time`, () => pasteSheet('direct', '', true)],
+    ['Only the performance', 'Keeps who says what. Replaces directions, pauses and tags.', again('performance')], ['Speakers and performance', 'Starts over, including lines you changed', again('both')]]);
 }
 
 // ---------- a chapter ----------
@@ -1182,7 +1222,7 @@ const chapterMenu = () => menu(chapter.name, [
     ['Only the performance', 'Keeps who says what. Replaces directions, pauses and tags.', () => brief('direct', 'Direct again', 'Replaces directions, pauses and tags. Who says what stays.' + redoNote(), () => autoDirect('performance'))],
     ['Speakers and performance', 'Starts over, including lines you changed', () => brief('direct', 'Start the script over', 'AI works out who says each line and how, including lines you changed.' + redoNote(), () => autoDirect('both'))],
     chapter.redone && ['Switch to the version before', 'The script as it was, with its recordings. You can switch back.', () => swapScript(book, chapter)]])],
-  isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', '', () => pasteSheet('cast')], ['Direct the script', '', () => pasteSheet('direct')], tagSet().size > 0 && ['Second pass on the tags', 'Adds tags, keeps the ones you have', () => pasteSheet('tags')]])],
+  isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', 'Keeps the cast you have', () => pasteSheet('cast')], ['Direct the script', '', pasteDirect], tagSet().size > 0 && ['Second pass on the tags', 'Adds tags, keeps the ones you have', () => pasteSheet('tags')]])],
   chapter.rows.some(r => r.cut) && ['Deleted lines', `${count(chapter.rows.filter(r => r.cut).length, 'line')} you can bring back`, deletedLines],
   ['Pronunciation', 'How names, initials and odd words are said', editWords],
   ['Rename chapter', '', async () => { const t = await askText('Chapter name', chapter.name); if (t) { chapter.name = t; await saveBook(); draw(); } }],
@@ -1201,7 +1241,7 @@ function setupView() {
     h('div', {className: 'steps'}, step('cast', 'Finds who speaks', 'Every character gets their own voice.'), step('script', 'Directs each line', 'Tone, pace and pauses. Your words never change.'), step('listen', 'Then it’s your call', 'Hear the voices and change anything before you record.')),
     guideField('prepare'),
     btn('Set it up another way', () => menu('Set it up another way', [
-      ['Use a chat app', 'ChatGPT, Claude, Gemini or any other. No key needed.', () => pasteSheet('cast')],
+      ['Use a chat app', 'ChatGPT, Claude, Gemini or any other. No writer key needed.', () => pasteSheet('prepare')],
       ['Do it by hand', 'Choose the roles, voices and directions yourself', async () => { figuresByHand(); chapter.cast = true; await saveBook(); go('cast'); }]]), 'quiet wide')]};
 }
 function chapterView() {
@@ -1353,7 +1393,7 @@ async function pickVoice(role) {
   const heard = id => { const x = audition(role, id); return x ? have.has(x.key) : samples.has(sampleKey(id)); };
   // The line everyone reads, and a way to choose another.
   const script = h('div', {}), theirs = () => book.chapters.flatMap(c => C.speeches(c.rows).filter(r => r.role === role.name).map(r => ({c, r})));
-  const words = r => C.stripTags(r.text ?? r.source), showLine = () => {
+  const words = r => C.plainWords(r), showLine = () => {
     const r = auditionLine(role), t = r && words(r), many = theirs().length > 1;
     const text = t && (t.length > 160 ? t.slice(0, 150).trimEnd() + '…' : t);
     script.replaceChildren(...!r ? [] : [many ? listRow(icon('lines'), text, 'Audition line, from your story. Tap to change it.', chooseLine, 'next', 'card')
@@ -1410,7 +1450,7 @@ async function pickVoice(role) {
 }
 
 // ---------- script ----------
-const show = text => { const can = tagSet(); return text.split(/(\[[a-z ]+\])/).map((x, i) => i % 2 ? h('span', {className: can.has(x) ? 'cue' : 'cue off'}, x.slice(1, -1)) : x); };
+const show = (text, source) => { const can = tagSet(); return C.cutTags(text, source).map((x, i) => i % 2 ? h('span', {className: can.has(x) ? 'cue' : 'cue off'}, x.slice(1, -1)) : x); };
 // What the script shows: everything, one speaker, or only lines that need something. Kept while you stay in the chapter.
 let sift = {chapter: '', by: ''};
 const TESTS = {problem: r => !!r.error || !r.role || !r.instructions, unrecorded: r => !recorded(r)};
@@ -1447,7 +1487,7 @@ function scriptView() {
       last = r.role;
       const line = h('button', {type: 'button', className: 'line', onclick: () => openLine(r)},
         !again && h('span', {className: 'who ' + (r.role ? personOf(r.role) : 'none')}, r.role || 'Who says this?', state && h('span', {className: 'state' + (r.error ? ' bad' : '')}, state)),
-        show(r.text != null && C.isSpeech(r) ? r.source[0] + r.text + r.source.at(-1) : r.text ?? r.source), r.fx && h('span', {className: 'cue sound'}, icon('note'), soundName(r.fx)));
+        show(r.text != null && C.isSpeech(r) ? r.source[0] + r.text + r.source.at(-1) : r.text ?? r.source, r.source), r.fx && h('span', {className: 'cue sound'}, icon('note'), soundName(r.fx)));
       return [scene, h('div', {className: 'said'}, line, ok && iconBtn('play', 'Play this line', e => hearLine(r, e.currentTarget), 'icon hear'))];
     }).flat())]};
 }
@@ -1463,7 +1503,7 @@ function deletedLines() {
   const gone = chapter.rows.filter(r => r.cut), d = sheet('Deleted lines');
   const back = rows => () => { d.shut(); cutLines(rows, false); };
   d.fill('Deleted lines', h('p', {className: 'soft'}, 'Tap a line to put it back where it was.'),
-    h('div', {className: 'group'}, gone.map(r => listRow(null, C.stripTags(r.text ?? r.source), r.role || 'No speaker yet', back([r]), 'plus'))),
+    h('div', {className: 'group'}, gone.map(r => listRow(null, C.plainWords(r), r.role || 'No speaker yet', back([r]), 'plus'))),
     gone.length > 1 && btn('Bring them all back', back(gone), 'wide'));
 }
 // A text box with a wand that improves what you wrote, or writes it for you when it is empty. `read` takes the new text from the reply.
@@ -1546,7 +1586,7 @@ async function openLine(r) {
   const [gapField, gap] = slider('Pause after', Math.min(r.gap_ms, 3000), 0, 3000, 10, v => (v / 1000).toFixed(2) + ' s');
   const [dbField, db] = slider('Volume', r.gain_db, -12, 6, 1, v => (v > 0 ? '+' : '') + v + ' dB');
   const save = async () => {
-    const t = words.value.trim(), before = JSON.stringify(r);
+    const typed = words.value.trim(), t = typed === (r.text ?? C.unquote(r.source)) ? typed : C.tidyTags(typed, r.source), before = JSON.stringify(r);
     if (who !== r.role) r.who = !!who;
     r.role = who || null;
     r.instructions = how.value.trim();
@@ -1611,6 +1651,12 @@ async function each(list, n, fn) {
   const queue = [...list];
   await Promise.all(Array.from({length: n}, async () => { while (queue.length) await fn(queue.shift()); }));
 }
+// Requests that left the phone with no answer. Only SpicyAPI can say what became of one.
+const unsure = (jobs, v) => {
+  const n = jobs.filter(j => j.sent && !j.link).length, name = serviceName(v.base);
+  return n > 0 && h('p', {className: 'bad'}, `${n > 1 || jobs.length > 1 ? `${count(n, 'line')} of these ${n > 1 ? 'were' : 'was'}` : 'This was'} sent before and the answer never arrived. ${name} may have charged for ${n > 1 ? 'them' : 'it'} then, and would charge again.`);
+};
+const settle = async (k, job) => { if (job.sent || job.link) await S.del('jobs', k); };
 // `after` runs on the same working screen, so recording flows straight into the finished chapter.
 const record = async (rows, after, sample) => await ready('voice') && work('Getting the price', async job => {
   const stopWith = text => { job.stopped = true; return text; };
@@ -1625,6 +1671,7 @@ const record = async (rows, after, sample) => await ready('voice') && work('Gett
   }
   if (!todo.length) return after ? await after(job) : 'These lines are already recorded.';
   const store = t => j => S.put('jobs', t.k, j);
+  const again = unsure(todo.map(t => t.job), v), due = todo.filter(t => !t.job.link);
   if (v.type === 'spicy') {
     let n = 0;
     await each(todo, 3, async t => {
@@ -1635,11 +1682,12 @@ const record = async (rows, after, sample) => await ready('voice') && work('Gett
     if (job.stopped) return stopWith('Stopped. Nothing was bought.');
     notify('Ready to record', 'The price is in. Tap to check it.');
     const total = todo.reduce((s, t) => s + t.max, 0);
-    if (total && !await ask(todo.length > 1 ? 'Ready to record?' : 'Record this line?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `The most ${serviceName(v.base)} will charge for ${count(todo.length, 'line')}. It keeps going while you do other things.`)])) return stopWith('Nothing was bought.');
+    if (total && !await ask(todo.length > 1 ? 'Ready to record?' : 'Record this line?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `The most ${serviceName(v.base)} will charge for ${count(todo.length, 'line')}. It keeps going while you do other things.`), again])) return stopWith('Nothing was bought.');
+  } else if (!due.length) { // Made and paid for, but the download was cut off.
   } else if (v.rate || v.flat) {
-    const total = todo.reduce((s, t) => s + P.estimate(v, t.req), 0);
-    if (!await ask('Ready to record?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `About what ${count(todo.length, 'line')} cost at ${serviceName(v.base)}’s listed price. It keeps going while you do other things.`)])) return stopWith('Nothing was bought.');
-  } else if (!await ask(`Record ${count(todo.length, 'line')}?`, 'Record', `${v.free ? `${chosenName('voice')} is free at ${serviceName(v.base)}.` : `${serviceName(v.base)} bills you at its own rates and gives no price here.`} It keeps going while you do other things.`)) return stopWith('Nothing was bought.');
+    const total = due.reduce((s, t) => s + P.estimate(v, t.req), 0);
+    if (!await ask('Ready to record?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `About what ${count(due.length, 'line')} cost at ${serviceName(v.base)}’s listed price. It keeps going while you do other things.`), again])) return stopWith('Nothing was bought.');
+  } else if (!await ask(`Record ${count(due.length, 'line')}?`, 'Record', `${v.free ? `${chosenName('voice')} is free at ${serviceName(v.base)}.` : `${serviceName(v.base)} bills you at its own rates and gives no price here.`} It keeps going while you do other things.`, [again])) return stopWith('Nothing was bought.');
   let done = 0, failed = 0, fatal = null;
   const cost = t => addCost(b, job.chapter, {voice: v.type === 'spicy' ? Number(t.job.cost ?? t.job.max) : v.free || v.rate || v.flat ? P.estimate(v, t.req) : null, takes: 1});
   stage('Recording', `${todo[0].r.role}: ${todo[0].r.source}`, 0, todo.length);
@@ -1647,10 +1695,11 @@ const record = async (rows, after, sample) => await ready('voice') && work('Gett
     if (job.stopped || fatal) return;
     try {
       const get = () => P.render(v, key, t.req, t.job, store(t), t.max);
-      // SpicyAPI picks a dropped line up again without a second charge. Others would bill it twice.
+      // SpicyAPI picks a dropped line up again without a second charge. Others might bill it twice, so you are asked first.
       const buf = await (v.type === 'spicy' ? steady(get) : get());
       await A.decode(buf.slice(0));
       await keep(t.r, t.k, buf);
+      await settle(t.k, t.job);
       cost(t);
       done++;
     } catch (e) {
@@ -1834,6 +1883,8 @@ async function soundMaking({s, key}, {text, name, effect, seconds, follow = .3},
       if (real > most && !await ask('This one costs more', `Make it for ${usd(real)}`, `${serviceName(s.base)} asks ${usd(real)} for “${name || text.trim().slice(0, 40)}”.`)) throw Error('Nothing was bought.');
       most = Math.max(most, real);
     }
+    const again = unsure([job], s);
+    if (again && !await ask('Make this sound again?', 'Make it again', '', [again])) throw Error('Nothing was bought.');
     const get = () => P.render(s, key, req, job, save, most);
     buf = await (s.type === 'spicy' ? steady(get, on) : get());
     await A.decode(buf.slice(0));
@@ -2052,7 +2103,7 @@ function sceneSheet(scene, i) {
 function addEffect() {
   if (locked()) return;
   const all = lines(), d = sheet('After which line?');
-  d.fill('After which line?', searchList(all, r => `${r.role || ''} ${r.source}`, r => listRow(null, C.stripTags(r.text ?? r.source), [r.role, r.fx && soundName(r.fx)].filter(Boolean).join(' · '), () => { d.shut(); effectSheet(r); }), 'Search the script'));
+  d.fill('After which line?', searchList(all, r => `${r.role || ''} ${r.source}`, r => listRow(null, C.plainWords(r), [r.role, r.fx && soundName(r.fx)].filter(Boolean).join(' · '), () => { d.shut(); effectSheet(r); }), 'Search the script'));
 }
 // Everything you hear besides the voices, in one place.
 function soundsView() {
@@ -2083,7 +2134,10 @@ function mixOf(rows, b = book, c = chapter) {
 // The sample book comes with finished audio but no single takes, so its mix goes with the script alone.
 const scriptOf = rows => hashOf(rows.map(r => [r.role, r.text ?? r.source, r.instructions, r.gap_ms, r.gain_db, r.version].join())) + ' ' + rows.length;
 const performed = c => !!c.script && c.script === scriptOf(C.speeches(c.rows));
-const sampleOf = () => lines().slice(0, 8);
+// A short stretch that says the most about the recording: about a minute, with as many different voices as it can hold.
+const sampleOf = () => C.sampleRows(lines());
+// The lines a mix was made of.
+const mixRows = mix => { const ids = new Set(mix.cues.map(x => x.id)); return lines().filter(r => ids.has(r.id)); };
 async function mixTakes({book: b, chapter: c}, rows, title, wantWav, at = (n, of) => stage(title, c.name, n, of)) {
   const v = settings.voice, takes = [], beds = bedsOf(c), whispers = tagSet().has('[whispering]');
   for (const [i, r] of c.rows.entries()) {
@@ -2162,7 +2216,7 @@ async function recordAndMix(rows) {
 function recordAction() {
   const all = lines(), n = all.filter(recorded).length, sample = sampleOf();
   if (n === all.length || performed(chapter)) return ['Listen', () => go('listen'), 'listen'];
-  return all.length <= 10 || sample.every(recorded) ? [n ? 'Record the rest' : 'Record the chapter', () => recordAndMix(all)] : ['Record a short sample', () => recordAndMix(sample)];
+  return all.length <= 10 || current()?.sample || sample.every(recorded) ? [n ? 'Record the rest' : 'Record the chapter', () => recordAndMix(all)] : ['Record a short sample', () => recordAndMix(sample)];
 }
 // Whether a stored mix is the whole chapter as its script is now.
 function whole(mix, b, c) {
@@ -2174,7 +2228,7 @@ const wholeMix = async (b, c) => { const mix = await S.get('audio', 'mix ' + c.i
 function current() {
   if (mixed?.id !== chapter.id) return null;
   if (whole(mixed, book, chapter)) return mixed;
-  return mixed.sample && !lines().every(recorded) && mixed.sig === mixOf(sampleOf()) ? mixed : null;
+  return mixed.sample && !lines().every(recorded) && mixed.sig === mixOf(mixRows(mixed)) ? mixed : null;
 }
 
 // ---------- the player. It keeps going on every screen ----------
@@ -2301,7 +2355,7 @@ function sleepSheet() {
   menu('Stop playing', [...[10, 15, 30, 45, 60].map(m => [`In ${m} minutes`, '', set({at: Date.now() + m * 60000})]), ['At the end of this chapter', '', set({end: true})], sleep && ['Keep playing', 'Turn the timer off', set(null)]]);
 }
 
-const spokenRow = row => C.stripTags(row.text != null && C.isSpeech(row) ? row.source[0] + row.text + row.source.at(-1) : row.text ?? row.source);
+const spokenRow = row => C.plainWords(row, true);
 const cueAt = (mix, t) => mix.cues.findLast(c => c.start <= t + .05) || mix.cues[0];
 function playerView(mix) {
   loadPlayer();
@@ -2343,7 +2397,7 @@ function playerView(mix) {
   pace.ariaLabel = 'Speed';
   setTimeout(onTick);
   const next = !mix.sample && book.chapters[book.chapters.indexOf(chapter) + 1];
-  return h('div', {className: 'player'}, cover(book), h('div', {className: 'head'}, h('h1', {}, chapter.name), mix.sample && h('p', {className: 'soft'}, `Sample, first ${mix.cues.length} lines`)),
+  return h('div', {className: 'player'}, cover(book), h('div', {className: 'head'}, h('h1', {}, chapter.name), mix.sample && h('p', {className: 'soft'}, `Short sample, ${mix.cues.length > 1 ? `lines ${lines().findIndex(r => r.id === mix.cues[0].id) + 1} to ${lines().findIndex(r => r.id === mix.cues.at(-1).id) + 1}` : `line ${lines().findIndex(r => r.id === mix.cues[0].id) + 1}`}`)),
     h('div', {className: 'scrub'}, wave, range), h('div', {className: 'times'}, now, rest, h('span', {}, time(mix.seconds))),
     h('div', {className: 'transport'}, pace, jump('back15', 'Back 15 seconds', -15), goBtn, jump('fwd15', 'Forward 15 seconds', 15), mix.sample ? h('span') : moon),
     lineBtn, !mix.sample && btn('Save or share', exportMenu, 'wide', 'share'),
@@ -2399,7 +2453,7 @@ const exportName = () => fileName(`${book.title} - ${chapter.name}${mixed.sample
 const shareable = file => navigator.canShare?.({files: [file]});
 const share = file => (picker = true) && navigator.share({files: [file], title: file.name.replace(/\.mp3$/, '')}).catch(e => { if (e.name !== 'AbortError') say('Your phone could not share this file. Save it instead.', true); });
 async function exportMenu() {
-  const name = exportName(), mix = mixed, file = new File([await chapterMp3(book, chapter, mix)], name + '.mp3', {type: 'audio/mpeg'}), rows = mix.sample ? sampleOf() : lines();
+  const name = exportName(), mix = mixed, file = new File([await chapterMp3(book, chapter, mix)], name + '.mp3', {type: 'audio/mpeg'}), rows = mix.sample ? mixRows(mix) : lines();
   menu('Save or share', [
     shareable(file) && ['Share', 'Send it to another app', () => share(file)],
     ['Save MP3', 'Best for listening. Has the title and cover inside.', () => saveFile(file, name + '.mp3')],
@@ -2530,7 +2584,7 @@ async function storageSheet() {
     old.length > 0 && listRow(icon('bin'), 'Clear earlier takes', `${count(old.length, 'recording')} no script uses now, ${mb(oldSize)}`, clear(old, count(old.length, 'earlier take'))),
     other.length > 0 && listRow(icon('bin'), 'Clear takes from other voice models', `${count(other.length, 'recording')}, ${mb(otherSize)}. Needed if you switch back to that model.`, clear(other, 'recordings from other voice models')),
     idle.length > 0 && listRow(icon('bin'), 'Clear unused sounds', `${count(idle.length, 'sound')} no chapter uses now, ${mb(idleSize)}`, clear(idle, count(idle.length, 'unused sound'), `${idle.slice(0, 6).map(k => soundName({file: k})).join(', ')}${idle.length > 6 ? ` and ${idle.length - 6} more` : ''}. Sounds you made would have to be bought again.`)),
-    samples.size > 0 && listRow(icon('bin'), 'Clear voice samples', `${count(samples.size, 'short clip')} of voices you tried, ${mb(demoSize)}`, async () => { d.shut(); if (!await ask('Delete the voice samples?', 'Delete', 'Hearing one of these voices again would make a new sample.')) return; for (const k of samples) await S.del('kv', k); samples = new Set(); say('Space cleared.'); }),
+    samples.size > 0 && listRow(icon('bin'), 'Clear voice previews', `${count(samples.size, 'short clip')} of voices you tried, ${mb(demoSize)}`, async () => { d.shut(); if (!await ask('Delete the voice previews?', 'Delete', 'Hearing one of these voices again would make a new preview.')) return; for (const k of samples) await S.del('kv', k); samples = new Set(); say('Space cleared.'); }),
     everySound().length > 0 && listRow(icon('note'), 'Your sounds', 'Listen first, or delete them one by one', () => { d.shut(); nav({view: 'sounds'}); })),
   !old.length && !other.length && !idle.length && !samples.size && h('p', {className: 'soft'}, 'There is nothing to clear. Every recording is in use.'));
 }
@@ -2593,17 +2647,50 @@ async function freshVoice() {
     await S.put('kv', 'settings', settings);
   } catch { /* The saved details still work. */ }
 }
+// Files a recording and its receipt under another key as well.
+async function refile(old, k) {
+  const job = await S.get('jobs', old);
+  await S.put('audio', k, await S.get('audio', old));
+  have.add(k);
+  if (job) await S.put('jobs', k, job);
+}
+const missingNote = (c, r, take) => c.notes = [...c.notes || [], {text: `Line ${C.speeches(c.rows).indexOf(r) + 1}: “${[...C.ownBrackets(r.source)][0].slice(1, -1)}” may be missing from the recording. Record it again to hear it`, line: r.id, take}];
+// Words in the author's own brackets were once taken for tags. Recordings from then stay with their lines, and the check list says which ones to hear again.
+async function adoptBrackets(v, again) {
+  const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + ' brackets';
+  if (done.includes(id) && !again) return;
+  for (const b of books) for (const c of b.chapters) {
+    let changed = false;
+    for (const r of C.speeches(c.rows)) {
+      if (!r.role || !C.ownBrackets(r.source).size) continue;
+      const old = P.bracketKey(v, b, r), k = P.takeKey(v, b, r);
+      if (old && have.has(old) && !have.has(k)) {
+        await refile(old, k);
+        missingNote(c, r, k);
+        changed = true;
+      }
+      for (const t of r.takes || []) {
+        const as = putBack({...r}, t), now = P.takeKey(v, b, as);
+        if (t.key === now || P.bracketKey(v, b, as) !== t.key || !have.has(t.key)) continue;
+        // Shown once this earlier take is the one in use.
+        if (!have.has(now)) { await refile(t.key, now); missingNote(c, r, now); }
+        t.key = now; changed = true;
+      }
+    }
+    if (changed) await S.put('books', b.id, b);
+  }
+  await S.put('kv', 'adopted', [...new Set([...done, id])]);
+}
 // Only Seed voices used to get tags. Lines recorded with another model before that stay recorded, once per model.
 async function adoptTakes(v, again) {
+  await adoptBrackets(v, again);
   const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + (/fish-audio\/s3/i.test(v.model) ? ' tags' : ''); // Fish S3 got its tags later than the rest.
   if (done.includes(id) && !again) return;
   for (const b of books) for (const c of b.chapters) for (const r of C.speeches(c.rows)) {
     const old = r.role && P.plainKey(v, b, r), k = old && P.takeKey(v, b, r);
     if (!old || !have.has(old) || have.has(k)) continue;
-    const job = await S.get('jobs', old);
-    await S.put('audio', k, await S.get('audio', old));
-    have.add(k);
-    if (job) await S.put('jobs', k, job);
+    await refile(old, k);
+    if (C.ownBrackets(r.source).size) { missingNote(c, r, k); await S.put('books', b.id, b); }
   }
   await S.put('kv', 'adopted', [...new Set([...done, id])]);
 }
@@ -2825,7 +2912,7 @@ $('tell').onclick = async () => { await Notification.requestPermission(); $('tel
 addEventListener('beforeunload', e => { if (working) e.preventDefault(); });
 
 try {
-  [demos, tags] = await Promise.all([fetch('voices.json').then(r => r.json()), fetch('tags.md').then(r => r.text()).then(C.parseTags)]);
+  [demos, tags] = await Promise.all([fetch('voices.json').then(r => r.json()), fetch('tags.md').then(r => r.text()).then(C.parseTags).then(C.knowTags)]);
   await S.vault.load();
   books = await S.all('books');
   have = new Set((await S.keysOf('audio')).filter(k => !k.startsWith('mix ')));
@@ -2841,6 +2928,7 @@ try {
   // A reload stays where you were. A fresh start opens your books.
   const to = history.state?.view ? history.state : {view: 'library', depth: 0};
   history.replaceState(to, '');
+  await K.load();
   await open(to);
   K.start(keeper, () => { if (['library', 'book'].includes(route.view) && !document.querySelector('dialog') && (K.state.paused || K.state.gone || K.state.error || document.querySelector('.keep'))) draw(); });
   const at = await U.start({calm, flush: K.flush, changed: offer});
