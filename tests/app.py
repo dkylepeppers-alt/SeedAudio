@@ -17,7 +17,7 @@ TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8").repl
 assert "* * *" in TEXT
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
-CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), import('./figures.js')]).then(([C, P, F]) => {
+CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), import('./figures.js')]).then(async ([C, P, F]) => {
   const lines = t => C.speeches(C.split(t)).map(r => (r.role ? 'N:' : '?:') + r.source).join('|');
   const same = (a, b) => { if (a !== b) throw Error(a + ' should be ' + b); };
   same(lines("‘Don’t go,’ said Ann. ‘It’s late.’"), "?:‘Don’t go,’|N:said Ann.|?:‘It’s late.’");
@@ -117,6 +117,13 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   same(troupe.roles.map(r => r.voice_id).join(), 'brian,,sarah,george');
   same([troupe.roles[2].picks.model, troupe.roles[2].picks.list.map(p => p.id + ':' + p.why).join('/'), told3.map(n => n.text).join()].join(' '), 'm george:Warm/sarah:Says "no" well Bo: sarah already plays Ann');
   same([P.voiceInfo('River', 'River (female)', 'elevenlabs/v4/text-to-speech').sex, P.voiceInfo('sarah', null, 'openai/tts-1').note + ''].join(), 'Female,undefined');
+  // NanoGPT takes any ElevenLabs voice ID for v4, so the voices that replace the retired ones are listed by name.
+  const real = window.fetch;
+  window.fetch = async () => new Response(JSON.stringify({data: ['elevenlabs/eleven-v4', 'Elevenlabs-V3'].map((id, i) => ({id, description: i ? 'Natural voices.' : 'Inline audio tags and custom voice IDs.', supported_parameters: {max_chars: 3000, voices: ['Brian']}}))}));
+  const lists = await Promise.all(['elevenlabs/eleven-v4', 'Elevenlabs-V3'].map(model => P.describe({type: 'nano', base: 'https://nano-gpt.com/api/v1', model}, 'k')));
+  window.fetch = real;
+  same(lists.map(x => x.voices.length).join(), '19,1');
+  same(Object.values(P.voiceInfo('8dEUmyPMdDdK91vboYih', null, 'elevenlabs/eleven-v4')).slice(1).join(), 'Sawyer,Male,American,Middle-aged,Midnight storyteller');
   // The writer knows which voice model will read the script, and writes only what that model can use.
   const able = v => { const t = P.performed(v, tags); t.name = 'Test Voice'; t.voice = () => 'Joanne, Female, American'; return t; }, brief = v => C.voiceBrief(able(v));
   for (const [v, want] of [[{type: 'spicy', model: C.SEED}, 'Never ask for the same thing in both'], [nano('gpt-4o-mini-tts'), 'performs no tags'], [nano('Minimax-Speech-2.8-HD'), 'as well as the allowed tags can'],

@@ -249,7 +249,24 @@ const ELEVEN_VOICES = {
   roger: ['Male', 'American', 'Middle-aged', 'Laid-back, casual and resonant'], sarah: ['Female', 'American', 'Young', 'Mature, reassuring and confident'],
   will: ['Male', 'American', 'Young', 'Relaxed, laid-back optimist'],
 };
+// The voices ElevenLabs offers in place of its old default ones, which it retired at the end of 2026. They go by ID.
+// Callum's is left out: the ID ElevenLabs published for it does not exist.
+const ELEVEN_NEW = {
+  '8dEUmyPMdDdK91vboYih': ['Sawyer', 'Male', 'American', 'Middle-aged', 'Midnight storyteller'], '6WwXjDDEMyNmFG95zycZ': ['Eldrin', 'Male', 'British', 'Middle-aged', 'Crisp baritone'],
+  gOupLcAkjEnguROwi4oS: ['Darian', 'Male', 'American', 'Middle-aged', 'Warm, grounded storyteller'], FrS6cKLB1wg4WYgPa9GW: ['Wyatt', 'Male', 'American', 'Middle-aged', 'Seasoned mentor'],
+  '10NkTYmU7tSz3Kkl3Lex': ['Kaelen', 'Male', 'American', 'Middle-aged', 'Amateur warrior'], fnYMz3F5gMEDGMWcH1ex: ['Finley', 'Male', 'British', 'Older', 'Articulate anchor'],
+  jSuBIjxMKhqIfb0wCK1F: ['Baxter', 'Male', 'Australian', 'Young', 'Dry and calm'], ktkP7Nsj67dw2zcplQYt: ['Lawrence', 'Male', 'American', 'Young', 'Bright and informative'],
+  '7QN34D2r3hCNwbOYIeK0': ['Warren', 'Male', 'American', 'Young', 'Effortless and cool'], l7kNoIfnJKPg7779LI2t: ['Eddie', 'Male', 'American', 'Young', 'Natural and helpful'],
+  AaOhDHYJ1XLZk74lXhdE: ['Caleb', 'Male', 'American', 'Young', 'Trusted guide'], '22N9cF8z0o7y23njdyaY': ['Florence', 'Female', 'British', 'Middle-aged', 'Atmospheric storyteller'],
+  OZ0L6eISlOejga3XjDFt: ['Talia', 'Female', 'American', 'Middle-aged', 'Warm, soft guide'], WQP7cQUF5aAS6Axh5yaa: ['Elara', 'Female', 'American', 'Middle-aged', 'Crisp, professional narrator'],
+  dvbL7qkNGZY1IqPGZAjM: ['Elowen', 'Female', 'American', 'Middle-aged', 'Upbeat, modern narrator'], BFd5oBc2DDna33pSi4Gf: ['Alicia', 'Female', 'British', 'Middle-aged', 'Polished global anchor'],
+  QtY3JBOUKEB5xzrRfOKc: ['Maisie', 'Female', 'American', 'Young', 'Friendly, casual neighbor'], g7LVvkPWALzPxOQbF6OE: ['Jade', 'Female', 'American', 'Young', 'Upbeat and natural'],
+};
+// Raised when voices are added here, so phones look at the list again at once instead of the next day.
+export const LISTED = 1;
 export function voiceInfo(id, label, model = '') {
+  const own = /eleven/i.test(model) && ELEVEN_NEW[id];
+  if (own) return {id, name: own[0], sex: own[1], accent: own[2], age: own[3], note: own[4]};
   const x = heardAs(id, label), known = /eleven/i.test(model) && ELEVEN_VOICES[id.toLowerCase()];
   return known ? {...x, sex: x.sex || known[0], accent: x.accent || known[1], age: known[2], note: known[3]} : x;
 }
@@ -272,7 +289,9 @@ export async function describe(v, key) {
     const m = (await nanoVoices(v, key)).find(x => x.id === v.model), p = m?.supported_parameters;
     if (!m) throw Error('NanoGPT has no voice model with that name.');
     const formats = [p.response_format?.values, p.output_formats].flat();
-    return {voices: p.voices, names: null, fields: null, rate: perThousand(m.pricing), flat: m.pricing?.per_generation || null, directs: 'instructions' in p || /\binstructions?\b|via prompt/i.test(m.description || '') || FOLLOWS.test(v.model), wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
+    // Only where NanoGPT says any ElevenLabs voice ID will do.
+    const more = /eleven/i.test(m.id) && /custom (elevenlabs )?voice id/i.test(m.description || '') ? Object.keys(ELEVEN_NEW).filter(id => !p.voices.includes(id)) : [];
+    return {voices: [...p.voices, ...more], names: null, fields: null, rate: perThousand(m.pricing), flat: m.pricing?.per_generation || null, directs: 'instructions' in p || /\binstructions?\b|via prompt/i.test(m.description || '') || FOLLOWS.test(v.model), wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
   }
   const x = await (await request(`${v.base}/models/${v.model}`, {key})).json(), p = x.data.inputSchema.properties;
   return {voices: p.voice_id?.enum || [], names: p.voice_id?.['x-ui']?.enum_labels || null, rate: null, flat: null, fields: {voice_id: !!p.voice_id, instructions: !!p.instructions, wav: !!p.output_format?.enum?.includes('wav')}};

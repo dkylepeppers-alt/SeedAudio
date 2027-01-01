@@ -2573,7 +2573,7 @@ async function useService(kind, {type, base, model, name}) {
   if (working) throw Error('Wait for the current job to finish before switching.');
   const cfg = {type, base, model, name}, key = type === 'custom' ? keyFor(base) : await needKey(base);
   if (kind === 'voice') {
-    Object.assign(cfg, await lookup(() => P.describe(cfg, key)), {seen: Date.now()});
+    Object.assign(cfg, await lookup(() => P.describe(cfg, key)), {seen: Date.now(), listed: P.LISTED});
     await swapVoices(settings.voice, cfg);
     await adoptTakes(cfg);
   }
@@ -2585,11 +2585,11 @@ async function useService(kind, {type, base, model, name}) {
 // Services add voices and change prices. What a model accepts stays as it was, because takes are kept under the exact request.
 async function freshVoice() {
   const v = settings.voice, key = !S.vault.locked && keyFor(v.base);
-  if (!key || !['spicy', 'nano', 'openrouter'].includes(v.type) || Date.now() - (v.seen || 0) < 864e5) return;
+  if (!key || !['spicy', 'nano', 'openrouter'].includes(v.type) || v.listed === P.LISTED && Date.now() - (v.seen || 0) < 864e5) return;
   try {
     const {voices, names, rate, flat, free, directs} = await P.describe(v, key);
     if (settings.voice !== v) return;
-    Object.assign(v, {voices, names, rate, flat, ...(free != null && {free}), ...(directs != null && {directs}), seen: Date.now()});
+    Object.assign(v, {voices, names, rate, flat, ...(free != null && {free}), ...(directs != null && {directs}), seen: Date.now(), listed: P.LISTED});
     await S.put('kv', 'settings', settings);
   } catch { /* The saved details still work. */ }
 }
