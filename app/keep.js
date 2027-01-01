@@ -181,11 +181,15 @@ document.addEventListener('click', e => {
   if (state.mode === 'folder' && state.paused && !state.asked && !e.target.closest('input,label,.keep')) resume().catch(() => {});
 }, true);
 
-export async function start(from, changed) {
-  source = from; notice = changed;
+// Before the first screen, so it never asks for what you already chose.
+export async function load() {
   Object.assign(state, await S.get('kv', 'keep'));
+  // Books open whatever the folder answers.
+  await check().catch(() => Object.assign(state, {paused: true, asked: false}));
+}
+export function start(from, changed) {
+  source = from; notice = changed;
   if (state.mode !== 'folder') return;
-  await check();
   if (!state.paused) soon();
   notice();
 }

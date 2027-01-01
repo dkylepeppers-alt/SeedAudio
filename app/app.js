@@ -2922,6 +2922,7 @@ try {
   // A reload stays where you were. A fresh start opens your books.
   const to = history.state?.view ? history.state : {view: 'library', depth: 0};
   history.replaceState(to, '');
+  await K.load();
   await open(to);
   K.start(keeper, () => { if (['library', 'book'].includes(route.view) && !document.querySelector('dialog') && (K.state.paused || K.state.gone || K.state.error || document.querySelector('.keep'))) draw(); });
   const at = await U.start({calm, flush: K.flush, changed: offer});

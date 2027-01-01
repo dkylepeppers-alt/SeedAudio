@@ -14,6 +14,7 @@ PHONE = """window.asks = 0; window.answer = 'granted'; let now = 'prompt';
   window.showDirectoryPicker = async () => { now = 'granted'; return (await navigator.storage.getDirectory()).getDirectoryHandle('Audiobooks', {create: true}); };
   FileSystemHandle.prototype.queryPermission = async () => now;
   FileSystemHandle.prototype.requestPermission = async () => { window.asks++; if (!navigator.userActivation.isActive) throw new DOMException('No tap', 'SecurityError'); return now = window.answer; };
+  new MutationObserver(() => { window.flashed ||= !!document.querySelector('.keep'); }).observe(document, {childList: true, subtree: true});
   let away = false; Object.defineProperty(document, 'hidden', {get: () => away});
   window.leave = x => { away = x; document.dispatchEvent(new Event('visibilitychange')); };"""
 SAVED = """async () => { try { const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('Audiobooks')).getDirectoryHandle('Audiobook Studio backup');
@@ -82,6 +83,7 @@ def main():
         message("Done. New work is saved to “Audiobooks” from now on.")
         add("Second")
         assert pg.locator(".keep").count() == 0 and pg.evaluate("asks") == 0
+        assert not pg.evaluate("window.flashed"), "The app asked for a folder before it knew that there is one"
         pg.locator(".shelf button").first.click()
         until(lambda: "Second" in pg.evaluate(SAVED), "Saving did not carry on after the refresh")
         assert pg.evaluate("asks") == 1
