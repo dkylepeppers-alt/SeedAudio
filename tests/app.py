@@ -17,7 +17,7 @@ TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8").repl
 assert "* * *" in TEXT
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 
-CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), import('./figures.js')]).then(([C, P, F]) => {
+CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), import('./figures.js')]).then(async ([C, P, F]) => {
   const lines = t => C.speeches(C.split(t)).map(r => (r.role ? 'N:' : '?:') + r.source).join('|');
   const same = (a, b) => { if (a !== b) throw Error(a + ' should be ' + b); };
   same(lines("‘Don’t go,’ said Ann. ‘It’s late.’"), "?:‘Don’t go,’|N:said Ann.|?:‘It’s late.’");
@@ -101,6 +101,29 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   same(C.spokenText(er, {}, P.tagWriter(nano('gemini-3.1-flash-tts-preview'))), 'Wait. Who is there? [sighs]');
   const ask = (t, rows = [er]) => C.directPrompt({roles: []}, rows, rows, t), told = P.performed({type: 'spicy', model: 'elevenlabs/v4/text-to-speech', fields: {instructions: true}}, tags);
   same([ask(free).includes('door slams'), ask(free).includes('It hears only the words and the tags'), ask(told).includes('It hears only the words'), ask(fish).includes('door slams'), ask(tags).includes('Allowed tags: whispering')].join(), 'true,true,false,false,true');
+  // A voice that makes sounds is asked for them in narration too. Other voices keep plain narration free of tags.
+  const again = t => C.tagPrompt({roles: []}, [er], [er], t, true);
+  same([free, told, fish, tags].map(t => [ask(t).includes('narration above all'), ask(t).includes('Plain narration needs none') || ask(t).includes('Most lines need none'), again(t).includes('What does the scene itself sound like')].join('/')).join(), 'true/false/true,true/false/true,false/true/false,false/true/false');
+  // Voices are chosen by who says most. Everyone gets the best voice nobody has yet, and up to three suggestions with a reason.
+  const play = [['Narrator', 'It was a long and quiet night at the light.'], ['Bo', '“Yes.”'], ['Ann', '“I have waited here for eleven years, and you say yes?”'], ['Bo', '“Yes.”'], ['Cy', '“Hm.”']].map(([role, source], i) => ({id: 't000' + (i + 1), role, source}));
+  same(C.castWeight(play).map(x => x.name).join(), 'Ann,Narrator,Bo,Cy');
+  same([...C.castWeight(play)[0].with][0].join(), 'Bo,2');
+  const troupe = {pronunciation: {}, roles: ['Cy', 'Bo', 'Ann', 'Narrator'].map(name => ({name, notes: '', voice_id: name === 'Narrator' ? 'george' : null}))}, ids = new Set(['george', 'sarah', 'brian', 'will']);
+  const vp = C.voicesPrompt(troupe, play, ['Cy', 'Bo', 'Ann'], [...ids].map(id => P.voiceInfo(id, null, 'elevenlabs/eleven-v4')), new Set(['will']));
+  for (const x of ['george | Male | Middle-aged | British | Warm, captivating storyteller', 'will | Male | Young | American | Relaxed, laid-back optimist | FAVORITE', '"has_voice":"george"', '"talks_with":["Bo"]']) if (!vp.includes(x)) throw Error('Missing ' + x + ' in ' + vp);
+  if (vp.indexOf('{"name":"Ann","notes"') > vp.indexOf('{"name":"Cy","notes"')) throw Error('The lead comes first');
+  const pick3 = '{"name":"Cy","voices":[{"id":"sarah","why":"Dry"},{"id":"Brian","why":"Deep"}]}\n{"name":"Ann","voices":[{"id":"george","why":"Warm"},{"id":"sarah","why":"Says "no" well"},{"id":"nobody","why":"x"}]}\n{"name":"Bo","voices":[{"id":"sarah","why":"a"}]}';
+  const told3 = C.applyVoices(troupe, play, C.readCast(pick3), ['Cy', 'Bo', 'Ann'], ids, x => x, 'm');
+  same(troupe.roles.map(r => r.voice_id).join(), 'brian,,sarah,george');
+  same([troupe.roles[2].picks.model, troupe.roles[2].picks.list.map(p => p.id + ':' + p.why).join('/'), told3.map(n => n.text).join()].join(' '), 'm george:Warm/sarah:Says "no" well Bo: sarah already plays Ann');
+  same([P.voiceInfo('River', 'River (female)', 'elevenlabs/v4/text-to-speech').sex, P.voiceInfo('sarah', null, 'openai/tts-1').note + ''].join(), 'Female,undefined');
+  // NanoGPT takes any ElevenLabs voice ID for v4, so the voices that replace the retired ones are listed by name.
+  const real = window.fetch;
+  window.fetch = async () => new Response(JSON.stringify({data: ['elevenlabs/eleven-v4', 'Elevenlabs-V3'].map((id, i) => ({id, description: i ? 'Natural voices.' : 'Inline audio tags and custom voice IDs.', supported_parameters: {max_chars: 3000, voices: ['Brian']}}))}));
+  const lists = await Promise.all(['elevenlabs/eleven-v4', 'Elevenlabs-V3'].map(model => P.describe({type: 'nano', base: 'https://nano-gpt.com/api/v1', model}, 'k')));
+  window.fetch = real;
+  same(lists.map(x => x.voices.length).join(), '19,1');
+  same(Object.values(P.voiceInfo('8dEUmyPMdDdK91vboYih', null, 'elevenlabs/eleven-v4')).slice(1).join(), 'Sawyer,Male,American,Middle-aged,Midnight storyteller');
   // The writer knows which voice model will read the script, and writes only what that model can use.
   const able = v => { const t = P.performed(v, tags); t.name = 'Test Voice'; t.voice = () => 'Joanne, Female, American'; return t; }, brief = v => C.voiceBrief(able(v));
   for (const [v, want] of [[{type: 'spicy', model: C.SEED}, 'Never ask for the same thing in both'], [nano('gpt-4o-mini-tts'), 'performs no tags'], [nano('Minimax-Speech-2.8-HD'), 'as well as the allowed tags can'],
@@ -155,7 +178,7 @@ class Fake:
 
     def __init__(self):
         self.calls, self.tasks, self.lose, self.slow, self.nano_takes, self.router_takes = [], {}, True, 0, [], []
-        self.chapter, self.asked, self.cast_prompt = False, [], ""
+        self.chapter, self.asked, self.cast_prompt, self.voices_prompt = False, [], "", ""
         self.hold, self.held, self.drop, self.fail = False, [], 0, True
         self.stall, self.retagged, self.lists, self.prompts = None, [], 0, []
 
@@ -220,6 +243,12 @@ class Fake:
             self.prompts.append(prompt)
             ids = [json.loads(x) for x in re.findall(r'^\{"id":"t\d+",.*"line".*$', prompt, re.M)]
             say = lambda text: route.fulfill(headers=HEADERS, json={"choices": [{"message": {"content": text}}]})
+            if "You are choosing voices" in prompt:
+                self.voices_prompt = prompt
+                want = json.loads("[" + prompt.split("Choose for: ")[1].split("\n")[0].rstrip(".") + "]")
+                ids = [x.split(" | ")[0] for x in prompt.split("Voices:\n")[1].split("\n\n")[0].split("\n")]
+                return say("\n".join(json.dumps({"name": n, "voices": [{"id": ids[(i + k) % len(ids)], "why": f"Suits {n}, reason {k + 1}"} for k in range(3)]})
+                                     for i, n in enumerate(want)))
             if self.chapter:
                 return self.long(ids, prompt, say)
             if "Describe how one character sounds" in prompt:
@@ -458,6 +487,25 @@ def main():
         # Guidance reaches every step, also after the app was closed.
         assert len(fake.prompts) == 4 and all(p.count("Keep it salty & cost $& nothing.") == 1 for p in fake.prompts)
         snap("cast")
+        # You choose which of a character's lines the voices read, and it is remembered.
+        pg.locator(".role", has=pg.get_by_role("heading", name="Narrator", exact=True)).locator(".voice").click()
+        pick = pg.locator("dialog .item.card")
+        was = pick.locator("b").text_content()
+        pick.click()
+        heading("Audition line")
+        snap("audition-lines")
+        pg.locator("dialog").last.locator(".long .item").filter(has_not_text=was).first.click()
+        pick.filter(has_not_text=was).wait_for()
+        snap("audition-chosen")
+        # AI suggests three voices with a reason each. They come first, and nothing changes until one is chosen.
+        tap("Suggest voices")
+        pg.get_by_text("Suits Narrator, reason 1").wait_for()
+        assert pg.locator(".why").count() == 3 and "Out beyond the pier" in fake.voices_prompt
+        tap("Suggested")
+        assert pg.locator(".pair").count() == 3
+        snap("suggested")
+        tap("Close")
+        assert pg.locator(".role .voice").first.inner_text() == "Dean"
         tap("Hear Joanne")
         pg.locator(".playing").wait_for()
         pg.get_by_role("button", name="Joanne", exact=True).click()
@@ -466,6 +514,12 @@ def main():
         pg.get_by_role("button", name=re.compile("^H ?Harriet")).click()
         tap("Star Harriet")
         snap("voices")
+        # A voice with a free preview can read the character's line too, once its price is agreed.
+        bought = len(fake.tasks)
+        tap("Hear Harriet read the line")
+        pg.get_by_text(re.compile("Reading this line costs")).wait_for()
+        assert len(fake.tasks) == bought
+        tap("Cancel")
         tap("Use Harriet")
         pg.get_by_role("button", name="Harriet", exact=True).click()
         tap("Star Joanne")
@@ -692,15 +746,26 @@ def main():
         tab("cast")
         assert pg.get_by_role("button", name="Choose a voice").count() == 3
         pg.get_by_role("button", name="Choose a voice").nth(1).click()
-        # A voice without a ready-made preview speaks one short line. It costs once, after you agree, and is kept.
+        # While another tab is at work, nothing can be bought here too.
+        pg.evaluate("() => { navigator.locks.request('studio-work', () => new Promise(r => { window.letGo = r; })); }")
+        bought = len(fake.tasks)
+        tap("Hear Bob")
+        pg.locator("dialog [role=status]", has_text="already working in another tab").wait_for()
+        pg.evaluate("window.letGo()")
+        assert len(fake.tasks) == bought
+        # A voice without a ready-made preview reads a line of the character's from the story. It costs once, after you agree, and is kept.
+        line = pg.locator("dialog .item", has_text="Audition line, from your story").locator("b").text_content()
+        snap("audition")
         before = len(fake.tasks)
         tap("Hear Anneliese")
-        pg.get_by_text(re.compile("A short sample costs")).wait_for()
+        pg.get_by_text(re.compile("Reading this line costs")).wait_for()
         assert len(fake.tasks) == before
         snap("hear")
-        tap("Make a sample")
+        tap("Hear the line")
         pg.locator("dialog .playing").wait_for()
         assert len(fake.tasks) == before + 1
+        said = list(fake.tasks.values())[-1]["input"]["text"]
+        assert re.sub(r"\W", "", re.sub(r"\[.*?\]", "", said)) == re.sub(r"\W", "", line), (said, line)
         pg.locator("dialog .playing").click()
         tap("Hear Anneliese")
         pg.locator("dialog .playing").wait_for()
@@ -709,10 +774,10 @@ def main():
         tap("Use Anneliese")
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
-        tap("Record this line")
-        tap("Record")
+        # The audition was a real take, so the line needs no recording and costs nothing more.
         tap("Play")
         tap("Close")
+        assert len(fake.tasks) == before + 1
         assert list(fake.tasks.values())[-1]["input"] == {"text": "Do you see the light?", "voice_id": "ann"}
 
         # Switching back restores the first cast and its finished chapter.
@@ -903,7 +968,7 @@ def main():
         heading("Signal")
         pg.get_by_role("button", name=re.compile("^Chapter 2")).click()
         pg.locator("#stage").wait_for(state="hidden", timeout=20000)
-        assert "joanne_en" in fake.cast_prompt and len(re.findall(r"\| FAVORITE$", fake.cast_prompt, re.M)) == 1
+        assert "Do not choose voices yet" in fake.cast_prompt and "joanne_en" in fake.voices_prompt and len(re.findall(r"\| FAVORITE$", fake.voices_prompt, re.M)) == 1
         rows = pg.evaluate("""async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
             const b = await new Promise(r => { const q = d.transaction('books').objectStore('books').getAll(); q.onsuccess = () => r(q.result); });
             return b[0].chapters[1].rows; }""")
@@ -1018,7 +1083,7 @@ def main():
         tab("cast")
         pg.get_by_role("button", name="Choose a voice").first.click()
         tap("Hear Mara")
-        tap("Make a sample")
+        tap("Hear the line")
         pg.locator("dialog .playing").wait_for()
         assert list(fake.router_takes[0]) == ["model", "voice", "input", "response_format"] and fake.router_takes[0]["response_format"] == "pcm"
         snap("open-voices")

@@ -187,7 +187,7 @@ async function work(title, fn, {steps = [title], resume = null} = {}) {
   document.addEventListener('visibilitychange', awake);
   try {
     await navigator.locks.request('studio-work', {ifAvailable: true}, async held => {
-      if (!held) throw Error('The app is already working in another tab.');
+      if (!held) throw Error(reading ? 'A voice is still being made. Try again in a moment.' : 'The app is already working in another tab.');
       await keepPlace(job);
       await awake();
       const got = await fn(job) || '';
@@ -278,39 +278,91 @@ const demoList = () => P.demosFor(settings.voice, demos);
 // Until a voice model is chosen, the sample book still knows the names of its cast.
 const demo = id => (settings.voice.model ? demoList() : P.demosFor(P.FIRST.voice, demos)).find(d => d.id === id);
 const demoSrc = id => new URL(`voices/${demo(id).clip}.mp3`, location.href).href;
-// Any other voice speaks one short line, once. The clip is kept on the phone and played from there after that.
+// The line a character auditions with: the one you chose, or one of theirs that is long enough to judge a voice by and short enough to be cheap.
+// It stays the same for every voice, so they can be compared. Someone with no lines yet borrows one from the story.
+function auditionLine(role, b = book) {
+  const at = role.audition, picked = at && b.chapters.find(c => c.id === at.chapter)?.rows.find(r => r.id === at.id && r.role === role.name && !r.cut && !r.break);
+  if (picked) return picked;
+  const length = r => C.stripTags(r.text ?? r.source).length, score = r => Math.abs(length(r) - 110) + 30 * C.tagCount(r), best = rows => rows.reduce((a, x) => a && score(a) <= score(x) ? a : x, null);
+  const chapters = b.chapters.map(c => C.speeches(c.rows)), own = chapters.map(rows => rows.filter(r => r.role === role.name));
+  return best(own.find(rows => rows.some(r => length(r) >= 40)) || own.flat()) || best(chapters.flat().filter(r => C.isSpeech(r) === (role.name !== 'Narrator')));
+}
+// An audition is a real take of that line. Give the character this voice, and the line is already recorded.
+function audition(role, id, b = book) {
+  const row = auditionLine(role, b);
+  if (!row) return null;
+  const own = row.role === role.name, as = {...b, roles: [{...role, voice_id: id}]}, x = own ? row : {...row, role: role.name, instructions: ''};
+  return {key: P.takeKey(settings.voice, as, x), req: P.takeRequest(settings.voice, as, x), counts: own && !!row.instructions};
+}
+// A face in the cast plays the character's own recording once there is one.
+async function hearRole(role, button) {
+  const mine = [chapter, ...book.chapters.filter(c => c !== chapter)].flatMap(c => C.speeches(c.rows)).filter(r => r.role === role.name && recordedIn(book, r)), line = auditionLine(role), r = mine.includes(line) ? line : mine[0];
+  return r ? hearLine(r, button) : hearVoice(role.voice_id, button, undefined, role);
+}
+// A voice with nothing to read speaks one short line, once. The clip is kept on the phone and played from there after that.
 const SAMPLE = 'The lamp went out just after midnight. Nobody spoke. Then, somewhere below, a door opened.';
 let samples = new Set();
 const sampleKey = id => `demo ${settings.voice.base} ${settings.voice.model} ${id}`;
 const hearVoice = (...x) => held(() => hearing(...x));
-async function hearing(id, button, tell = text => say(text, !!text && !/^Making/.test(text))) {
-  if (demo(id)) return hear(demoSrc(id), button);
-  const v = settings.voice, k = sampleKey(id), b = book, c = chapter;
-  let blob = await S.get('kv', k);
+// Auditions may run beside each other, but never beside a job, in this tab or another. The same one is bought once.
+let reading = 0;
+async function alone(k, fn) {
+  reading++;
+  try {
+    return await navigator.locks.request('studio-work', {ifAvailable: true, mode: 'shared'}, got => {
+      if (!got) throw Error(working ? 'You can hear new voices once the current job is finished.' : 'The app is already working in another tab.');
+      return navigator.locks.request('take ' + k, fn);
+    });
+  } finally { reading--; }
+}
+// A line that has its recording after all is no longer a problem.
+function settled(b) {
+  const rows = b.chapters.flatMap(c => C.speeches(c.rows)).filter(r => r.error && recordedIn(b, r));
+  for (const r of rows) { delete r.error; delete r.link; }
+  return rows.length > 0;
+}
+// Auditions are saved like any recording, once you are done choosing rather than after each one.
+let unsaved = false;
+const auditioned = () => { if (unsaved && !document.querySelector('dialog')) { unsaved = false; K.finished(); } };
+async function hearing(id, button, tell = text => say(text, !!text && !/^Making/.test(text)), role = null, story = !demo(id)) {
+  if (!story) return hear(demoSrc(id), button);
+  const v = settings.voice, b = book, c = chapter, part = role && audition(role, id), k = part ? part.key : sampleKey(id), shelf = part ? 'audio' : 'kv';
+  let blob = await S.get(shelf, k);
   if (!blob) {
+    // A running job may be recording this very line.
+    if (part && locked()) return;
     button.disabled = true;
     try {
-      const key = await needKey(v.base), job = await S.get('jobs', k) || {}, save = j => S.put('jobs', k, j), id2 = v.base + ' ' + v.model, agreed = settings.heard?.[id2];
-      const req = P.takeRequest(v, {roles: [{name: 'x', voice_id: id}], pronunciation: {}}, {role: 'x', source: SAMPLE, text: SAMPLE, instructions: 'Read naturally.', version: 1});
-      const most = v.type === 'spicy' ? await steady(() => P.quote(v, key, req, job, save)) : v.free ? 0 : v.rate || v.flat ? P.estimate(v, req) : null;
-      if (most !== 0 && !(most == null ? agreed !== undefined : agreed != null && most <= agreed * 1.5)) {
-        if (!await ask('Hear this voice?', 'Make a sample', `${most == null ? `${serviceName(v.base)} lists no price for a short sample.` : `A short sample costs ${most < .01 ? 'less than $0.01' : 'about ' + usd(most)}.`} It is kept on your phone, so you pay once per voice. You are asked only the first time for this model.`)) return;
-        settings.heard = {...settings.heard, [id2]: most};
-        await S.put('kv', 'settings', settings);
-      }
-      tell(`Making a sample of ${voiceName(id)}`);
-      const buf = await P.render(v, key, req, job, save, most);
-      await A.decode(buf.slice(0));
-      await S.put('kv', k, blob = new Blob([buf]));
-      await S.del('jobs', k);
-      samples.add(k);
-      addCost(b, c, {voice: most == null ? null : Number(job.cost ?? most)});
+      const bought = await alone(k, async () => {
+        // Another tab may have made it in the meantime.
+        if (blob = await S.get(shelf, k)) { if (part) have.add(k); else samples.add(k); return true; }
+        const key = await needKey(v.base), job = await S.get('jobs', k) || {}, save = j => S.put('jobs', k, j), id2 = v.base + ' ' + v.model, agreed = settings.heard?.[id2];
+        const req = part ? part.req : P.takeRequest(v, {roles: [{name: 'x', voice_id: id}], pronunciation: {}}, {role: 'x', source: SAMPLE, text: SAMPLE, instructions: 'Read naturally.', version: 1});
+        const most = v.type === 'spicy' ? await steady(() => P.quote(v, key, req, job, save)) : v.free ? 0 : v.rate || v.flat ? P.estimate(v, req) : null;
+        if (most !== 0 && !(most == null ? agreed !== undefined : agreed != null && most <= agreed * 1.5)) {
+          if (!await ask('Hear this voice?', part ? 'Hear the line' : 'Make a sample', `${most == null ? `${serviceName(v.base)} lists no price for ${part ? 'reading this line' : 'a short sample'}.` : `${part ? 'Reading this line' : 'A short sample'} costs ${most < .01 ? 'less than $0.01' : 'about ' + usd(most)}.`} You pay once${part?.counts ? `, and if ${role.name} gets this voice, the line is already recorded` : ' and it is kept on your phone'}. You are asked again only if a line costs clearly more.`)) return false;
+          settings.heard = {...settings.heard, [id2]: most};
+          await S.put('kv', 'settings', settings);
+        }
+        tell(part ? `Making ${voiceName(id)}’s audition` : `Making a sample of ${voiceName(id)}`);
+        const buf = await P.render(v, key, req, job, save, most);
+        await A.decode(buf.slice(0));
+        await S.put(shelf, k, blob = new Blob([buf]));
+        // The receipt of a take stays with it, like that of any recording.
+        if (part) have.add(k); else { await S.del('jobs', k); samples.add(k); }
+        addCost(b, c, {voice: most == null ? null : Number(job.cost ?? most), ...part && {takes: 1}});
+        if (part) unsaved = true;
+        return true;
+      });
+      if (!bought) return;
+      if (part && settled(b)) await S.put('books', b.id, b);
       tell('');
+      auditioned();
     } catch (e) { return tell(e.message); } finally { button.disabled = false; }
   }
   if (button.isConnected) hear(clip(blob), button);
 }
-const voiceInfo = id => demo(id) || P.voiceInfo(id, settings.voice.names?.[id]), voiceName = id => voiceInfo(id).name;
+const voiceInfo = id => demo(id) || P.voiceInfo(id, settings.voice.names?.[id], settings.voice.model), voiceName = id => voiceInfo(id).name;
 
 // ---------- moving between screens ----------
 async function open(next) {
@@ -786,13 +838,39 @@ const checkChip = () => { const list = notesOf(book, chapter), n = list.filter(x
 // Casting is per chapter. Choosing a narrator by hand does not count.
 const isCast = c => c.cast || C.speeches(c.rows).some(r => r.role && r.role !== 'Narrator');
 function useCast(b, c, reply) {
-  const before = new Set(b.roles.map(r => r.name)), notes = C.applyCast(b, reply, voiceIds(), voiceName);
+  const before = new Set(b.roles.map(r => r.name)), notes = C.applyCast(b, reply, voiceIds(), voiceName, voiceModelKey());
   if (!isCast(c)) C.reopen(c);
   c.cast = true;
-  const added = b.roles.filter(r => !before.has(r.name)).map(r => r.name), silent = b.roles.filter(r => !r.voice_id).length;
+  const added = b.roles.filter(r => !before.has(r.name)).map(r => r.name), none = b.roles.length;
   return {notes, text: (added.length ? `Found ${added.slice(0, 6).join(', ')}${added.length > 6 ? ` and ${added.length - 6} more` : ''}.`
-    : b.roles.length > 1 ? 'No new characters in this chapter.' : 'No speaking characters found, so the Narrator reads it all.')
-    + (silent ? ` ${silent} still need${silent > 1 ? '' : 's'} a voice.` : '')};
+    : none > 1 ? 'No new characters in this chapter.' : 'No speaking characters found, so the Narrator reads it all.')};
+}
+const silentIn = b => { const n = b.roles.filter(r => !r.voice_id).length; return n ? ` ${n} still need${n > 1 ? '' : 's'} a voice.` : ''; };
+// Suggestions belong to the voice model they were made for.
+const voiceModelKey = () => settings.voice.base + ' ' + settings.voice.model;
+const picksOf = role => role.picks?.model === voiceModelKey() ? role.picks.list : [];
+// Lines of this chapter, or of the whole book for someone who is not in it.
+const linesAbout = (b, c, names) => c && C.speeches(c.rows).some(r => names.includes(r.role)) ? c.rows : b.chapters.flatMap(x => x.rows);
+// Gives everyone without a voice one, with two more to choose from. Voices you have stay.
+async function voicesNow(job) {
+  const {book: b, chapter: c} = job, names = b.roles.filter(r => !r.voice_id).map(r => r.name);
+  if (!names.length || job.stopped) return [];
+  await freshVoice();
+  const voices = voiceChoices();
+  if (!voices.length) return [];
+  stage(VOICES, names.slice(0, 4).join(', ') + (names.length > 4 ? ` and ${names.length - 4} more` : ''));
+  const rows = linesAbout(b, c, names);
+  for (let tries = 1; ; tries++) {
+    try {
+      const notes = C.applyVoices(b, rows, C.readCast(await askWriter(C.guided(C.voicesPrompt(b, rows, names, voices, starredIds()), job.guide))), names, voiceIds(), voiceName, voiceModelKey());
+      await S.put('books', b.id, b);
+      return notes;
+    } catch (e) {
+      if (!e.unreadable) throw e;
+      // The script can be directed without voices, so this does not hold it up.
+      if (tries === 3) return names.map(n => ({text: `${n} still needs a voice`, role: n}));
+    }
+  }
 }
 // Lines like * * * or ----- become pauses. In a chapter from before the app knew them, one with a recording or a sound waits until the script is directed again.
 function clearDividers(b, c, all) {
@@ -827,7 +905,7 @@ async function castNow(job) {
     const known = {...b, roles: [...b.roles, ...all.roles.filter(r => !b.roles.some(x => x.name.toLowerCase() === String(r.name).toLowerCase())).map(r => ({name: r.name, notes: r.notes || '', voice_id: r.voice_id}))]};
     for (let tries = 1; ; tries++) {
       try {
-        const got = C.readCast(await askWriter(C.guided(C.castPrompt(known, part, voiceChoices(), starredIds()), job.guide)));
+        const got = C.readCast(await askWriter(C.guided(C.castPrompt(known, part, []), job.guide)));
         const names = new Set(all.roles.map(r => String(r.name).toLowerCase()));
         all.roles.push(...got.roles.filter(r => !names.has(String(r.name).toLowerCase())));
         all.pronunciation = {...got.pronunciation, ...all.pronunciation};
@@ -948,6 +1026,7 @@ async function directNow(job, redo = '') {
   if (job.stopped) return notes;
   notes.unshift(...figureNote(c));
   if (redo !== 'performance') notes.push(...await findSpeakers(job, redo === 'both'));
+  if (redo !== 'performance') notes.push(...await voicesNow(job));
   if (!job.stopped) notes.push(...await perform(job, !!redo));
   const left = C.speeches(c.rows).filter(r => !r.role || !r.instructions).length;
   if (!left && !job.stopped && (redo || !c.voiceModel)) writtenFor(c);
@@ -1000,15 +1079,18 @@ function tagSheet() {
       line(always, 'Always do a second pass', 'Adds it to Prepare with AI and Direct the script')));
 }
 // One tap from text to a cast and a directed script.
-const STEPS = ['Checking tricky words', 'Working out who says what', 'Directing the performance'], secondPass = () => settings.retag && tagSet().size > 0 && 'Second pass on the tags';
+const STEPS = ['Checking tricky words', 'Working out who says what', 'Directing the performance'], VOICES = 'Choosing the voices', secondPass = () => settings.retag && tagSet().size > 0 && 'Second pass on the tags';
 const prepare = async () => await ready('writer', 'voice') && work('Finding your characters', async job => {
   const found = await castNow(job);
   if (chapter === job.chapter) await go('cast');
   if (job.stopped) return 'Stopped. Your cast is saved.';
   const notes = await directNow(job);
-  return job.stopped ? 'Stopped. Finished parts are saved.' : {text: found.text, notes: [...found.notes, ...notes]};
-}, {steps: ['Finding your characters', ...STEPS, secondPass()], resume: {kind: 'prepare'}});
-const autoCast = () => work('Finding your characters', async job => { const x = await castNow(job); return {...x, notes: [...figureNote(job.chapter), ...x.notes]}; }, {resume: {kind: 'cast'}});
+  return job.stopped ? 'Stopped. Finished parts are saved.' : {text: found.text + silentIn(job.book), notes: [...found.notes, ...notes]};
+}, {steps: ['Finding your characters', ...STEPS.slice(0, 2), voiceChoices().length && VOICES, STEPS[2], secondPass()], resume: {kind: 'prepare'}});
+const autoCast = () => work('Finding your characters', async job => { const x = await castNow(job), open = job.book.roles.some(r => !r.voice_id) && voiceChoices().length;
+  // Voices are chosen from what people say, so that comes first.
+  const more = [...open && !job.stopped ? await findSpeakers(job) : [], ...await voicesNow(job)];
+  return {text: x.text + silentIn(job.book), notes: [...figureNote(job.chapter), ...x.notes, ...more]}; }, {steps: ['Finding your characters', ...voiceChoices().length && (!isCast(chapter) || book.roles.some(r => !r.voice_id)) ? [lines().some(C.needsSpeaker) && STEPS[1], VOICES] : []], resume: {kind: 'cast'}});
 const autoDirect = async redo => {
   // Without a voice model there is no knowing what it can perform.
   if (!await ready('voice')) return;
@@ -1016,7 +1098,7 @@ const autoDirect = async redo => {
   return work(uncast ? 'Finding your characters' : redo === 'performance' ? STEPS[2] : redo || chapter.words ? STEPS[1] : STEPS[0], async job => {
     const cast = uncast ? (await castNow(job)).notes : [], notes = await directNow(job, redo);
     return job.stopped ? 'Stopped. Finished parts are saved.' : {text: 'Script ready.', notes: [...cast, ...notes], act: redo && ['Undo', () => swapScript(job.book, job.chapter)]};
-  }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], STEPS[2], secondPass()], resume: {kind: 'direct', redo: redo || ''}});
+  }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], redo !== 'performance' && voiceChoices().length && (uncast || book.roles.some(r => !r.voice_id)) && VOICES, STEPS[2], secondPass()], resume: {kind: 'direct', redo: redo || ''}});
 };
 // What the chosen voice model can do with a script. Every request that directs or tags lines goes by this.
 const tagSet = () => Object.assign(P.performed(settings.voice, tags), {name: settings.voice.model && modelName(settings.voice.model), voice: id => { const x = voiceInfo(id); return [x.name, x.sex, x.accent].filter(Boolean).join(', '); }});
@@ -1063,7 +1145,7 @@ function pasteSheet(kind) {
       btn(i + 1 < parts.length ? 'Use reply and continue' : 'Use reply', async () => {
         try {
           let done, notes = [];
-          if (cast) ({text: done, notes} = useCast(b, chapter, C.readCast(area.value)));
+          if (cast) { ({text: done, notes} = useCast(b, chapter, C.readCast(area.value))); done += silentIn(b); }
           else if (words) {
             C.applyWords(b, part, C.readWords(area.value), usedInRecording(b));
             if (!parts[i + 1]?.words) chapter.words = true;
@@ -1132,11 +1214,11 @@ function castView() {
   const silent = book.roles.filter(r => !r.voice_id).length, said = new Map();
   for (const r of lines()) said.set(r.role, (said.get(r.role) || 0) + 1);
   return {action: silent && voiceChoices().length ? ['Choose missing voices with AI', briefCast, 'spark'] : ['See the script', () => go('script')], body: [
-    h('div', {className: 'head'}, h('h1', {}, 'Meet your cast'), h('p', {className: 'soft'}, silent ? `${silent} still need${silent > 1 ? '' : 's'} a voice.` : 'Tap a face to hear them. Tap a voice to change it.'), checkChip() && h('div', {className: 'tools'}, checkChip())),
+    h('div', {className: 'head'}, h('h1', {}, 'Meet your cast'), h('p', {className: 'soft'}, silent ? working?.book === book ? 'Voices are chosen once it is clear who says what.' : `${silent} still need${silent > 1 ? '' : 's'} a voice.` : 'Tap a face to hear them. Tap a voice to change it.'), checkChip() && h('div', {className: 'tools'}, checkChip())),
     h('div', {className: 'stack'}, book.roles.map(r => {
       const d = r.voice_id && (settings.voice.model || demo(r.voice_id)), who = personOf(r.name), n = said.get(r.name);
       return h('div', {className: 'role'},
-        d ? h('button', {type: 'button', className: 'face ' + who, ariaLabel: `Hear ${voiceName(r.voice_id)}`, onclick: e => hearVoice(r.voice_id, e.currentTarget)}, initials(r.name), badge()) : face(r.name),
+        d ? h('button', {type: 'button', className: 'face ' + who, ariaLabel: `Hear ${voiceName(r.voice_id)}`, onclick: e => hearRole(r, e.currentTarget)}, initials(r.name), badge()) : face(r.name),
         h('span', {}, h('h2', {}, r.name), h('small', {}, n ? count(n, 'line') : 'Not in this chapter')),
         iconBtn('more', `Edit ${r.name}`, () => editRole(r)),
         r.notes && h('p', {className: 'soft'}, r.notes),
@@ -1249,9 +1331,8 @@ async function pickVoice(role) {
   await Promise.race([freshVoice(), new Promise(r => setTimeout(r, 2000))]);
   const ids = settings.voice.voices || [];
   const known = demoList(), named = new Set(known.map(d => d.id)), items = [...known, ...ids.filter(id => !named.has(id)).map(voiceInfo)];
-  // The voice in use comes first, then starred ones.
-  const rank = v => v.id === role.voice_id ? 0 : starred(v.id) ? 1 : 2;
-  items.sort((a, b) => rank(a) - rank(b));
+  // The voice in use comes first, then what AI suggests, then starred ones.
+  const why = id => picksOf(role).find(p => p.id === id), rank = v => { const i = picksOf(role).findIndex(p => p.id === v.id); return v.id === role.voice_id ? 0 : i >= 0 ? 1 + i : starred(v.id) ? 4 : 5; };
   let pick = role.voice_id;
   const d = sheet('Voice for ' + role.name), yes = btn('', () => use(pick), 'main'), note = h('p', {className: 'soft', role: 'status'});
   const use = async id => {
@@ -1260,12 +1341,30 @@ async function pickVoice(role) {
     const b = book, was = role.voice_id, n = was === id ? 0 : b.chapters.flatMap(c => C.speeches(c.rows)).filter(r => r.role === role.name && recordedIn(b, r)).length;
     if (n && !await ask(`Change the voice of ${role.name}?`, 'Change the voice', `${count(n, 'recorded line')} would need recording again. If you go back to ${voiceName(was)}, the recordings you have come back too.`)) return;
     role.voice_id = id;
+    settled(b);
     voice.pause();
     await saveBook(); d.shut(); draw();
     if (n) say(`${role.name} has a new voice.`, false, ['Undo', async () => { if (locked(true)) return; role.voice_id = was; await S.put('books', b.id, b); draw(); }]);
   };
-  const label = () => { yes.disabled = !pick; yes.textContent = pick ? `Use ${voiceName(pick)}` : 'Choose a voice'; };
+  // Voices with a free preview can read the line too. The others always do.
+  const tell = text => { note.textContent = text; }, read = btn('', () => hearVoice(pick, read, tell, role, true), 'even');
+  const label = () => { yes.disabled = !pick; yes.textContent = pick ? `Use ${voiceName(pick)}` : 'Choose a voice'; read.hidden = !pick || !demo(pick) || !auditionLine(role); read.replaceChildren(icon('play'), `Hear ${pick ? voiceName(pick) : ''} read the line`); };
   label();
+  const heard = id => { const x = audition(role, id); return x ? have.has(x.key) : samples.has(sampleKey(id)); };
+  // The line everyone reads, and a way to choose another.
+  const script = h('div', {}), theirs = () => book.chapters.flatMap(c => C.speeches(c.rows).filter(r => r.role === role.name).map(r => ({c, r})));
+  const words = r => C.stripTags(r.text ?? r.source), showLine = () => {
+    const r = auditionLine(role), t = r && words(r), many = theirs().length > 1;
+    const text = t && (t.length > 160 ? t.slice(0, 150).trimEnd() + '…' : t);
+    script.replaceChildren(...!r ? [] : [many ? listRow(icon('lines'), text, 'Audition line, from your story. Tap to change it.', chooseLine, 'next', 'card')
+      : h('div', {className: 'item card'}, icon('lines'), h('span', {className: 'grow'}, h('b', {}, text), h('small', {}, 'Audition line, from your story')))]);
+  };
+  const chooseLine = () => {
+    const s = sheet('Audition line');
+    s.fill('Audition line', h('p', {className: 'soft'}, `Every voice you try for ${role.name} reads this line. A sentence or two with some feeling tells you most.`),
+      searchList(theirs(), x => words(x.r), ({c, r}) => listRow(null, words(r), book.chapters.length > 1 ? c.name : '', async () => { voice.pause(); role.audition = {chapter: c.id, id: r.id}; await saveBook(); s.shut(); showLine(); label(); }, r === auditionLine(role) ? 'check' : null), 'Search their lines'));
+  };
+  showLine();
   const own = btn('Type a voice ID', async () => { const id = await askText('Voice ID', role.voice_id || '', {autocapitalize: 'none'}); if (id) use(id); }, items.length ? 'quiet wide' : 'main');
   // Tapping a voice plays it and marks it, so you can listen your way down the list.
   const row = v => {
@@ -1273,22 +1372,41 @@ async function pickVoice(role) {
     const tone = v.sex === 'Female' ? 'p3' : v.sex === 'Male' ? 'p2' : 'p7';
     const star = iconBtn('star', `Star ${v.name}`, async () => { await toggleStar(v.id); star.setAttribute('aria-pressed', starred(v.id)); }, 'icon star');
     star.setAttribute('aria-pressed', starred(v.id));
-    const own = !v.note && h('button', {type: 'button', className: 'face ' + tone, ariaLabel: `Hear ${v.name}`, onclick: e => hearVoice(v.id, e.currentTarget, text => { note.textContent = text; })}, v.name[0].toUpperCase(), badge());
+    const own = !demo(v.id) && h('button', {type: 'button', className: 'face ' + tone, ariaLabel: `Hear ${v.name}`, onclick: e => hearVoice(v.id, e.currentTarget, tell, role)}, v.name[0].toUpperCase(), badge());
     return h('div', {className: 'pair'}, own, h('button', {type: 'button', className: 'item' + (v.id === pick ? ' on' : ''), onclick: e => {
       const el = e.currentTarget;
       d.querySelectorAll('.item.on').forEach(x => x.classList.remove('on'));
       el.classList.add('on');
       pick = v.id; label();
-      if (v.note) hear(demoSrc(v.id), el.querySelector('.face')); else if (samples.has(sampleKey(v.id))) hearVoice(v.id, own);
-    }}, v.note && h('span', {className: 'face ' + tone}, v.name[0].toUpperCase(), badge()),
-    h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent].filter(Boolean).join(' · ')), v.note && h('small', {}, v.note), other && h('small', {}, `Used by ${other.name}`))), star);
+      if (heard(v.id)) hearVoice(v.id, own || el.querySelector('.face'), tell, role, true); else if (demo(v.id)) hear(demoSrc(v.id), el.querySelector('.face'));
+    }}, demo(v.id) && h('span', {className: 'face ' + tone}, v.name[0].toUpperCase(), badge()),
+    h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent, v.age].filter(Boolean).join(' · ')), v.note && h('small', {}, v.note), why(v.id) && h('small', {className: 'why'}, icon('spark'), why(v.id).why || 'Suggested by AI'), other && h('small', {}, `Used by ${other.name}`))), star);
   };
   const accents = [...new Set(items.map(v => v.accent).filter(Boolean))];
-  d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft'}, role.notes),
-    items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.kind, v.note, starred(v.id) && 'Starred'].filter(Boolean).join(' '), row, 'Search voices', ['Starred', ...items.some(v => v.sex) ? ['Female', 'Male', ...accents] : []]),
-    own, items.length > 0 && h('div', {className: 'foot'}, note, yes));
+  // Asks for this one character. Nothing is changed until you choose.
+  const ask3 = btn('', () => held(async () => {
+    if (!await ready('writer')) return;
+    ask3.disabled = true; ask3.replaceChildren(icon('spark'), 'Reading their lines…'); tell('');
+    // The voice in use and earlier suggestions make room for new ones, while there are enough others.
+    const b = book, rows = linesAbout(b, chapter, [role.name]), fresh = voiceChoices().filter(v => v.id !== role.voice_id && !why(v.id)), as = {...role, voice_id: role.voice_id || '-', picks: null}, model = voiceModelKey(), ids = voiceIds();
+    try {
+      const reply = C.readCast(await askWriter(C.voicesPrompt(b, rows, [role.name], fresh.length > 5 ? fresh : voiceChoices(), starredIds()), null));
+      // Another voice model was chosen in the meantime, so these mean nothing now.
+      if (voiceModelKey() !== model) return;
+      C.applyVoices({...b, roles: b.roles.map(r => r === role ? as : r)}, rows, reply, [role.name], ids, voiceName, model);
+      if (as.picks) { role.picks = as.picks; await S.put('books', b.id, b); }
+      if (!d.open) return;
+      paint();
+      if (!as.picks) tell('No suggestion fits. Try again, or choose one yourself.');
+    } catch (e) { tell(e.message); } finally { ask3.disabled = false; ask3.replaceChildren(icon('spark'), picksOf(role).length ? 'Suggest others' : 'Suggest voices'); }
+  }), 'even wide');
+  ask3.replaceChildren(icon('spark'), picksOf(role).length ? 'Suggest others' : 'Suggest voices');
+  const paint = () => { items.sort((a, b) => rank(a) - rank(b)); d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft'}, role.notes), items.length > 0 && script, items.length > 3 && ask3,
+    items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.age, v.kind, v.note, starred(v.id) && 'Starred', why(v.id) && 'Suggested'].filter(Boolean).join(' '), row, 'Search voices', [...picksOf(role).length ? ['Suggested'] : [], 'Starred', ...items.some(v => v.sex) ? ['Female', 'Male', ...accents] : []]),
+    own, items.length > 0 && h('div', {className: 'foot'}, note, read, yes)); };
+  paint();
   const end = d.onclose;
-  d.onclose = () => { voice.pause(); end(); };
+  d.onclose = () => { voice.pause(); end(); setTimeout(auditioned); };
 }
 
 // ---------- script ----------
@@ -2455,7 +2573,7 @@ async function useService(kind, {type, base, model, name}) {
   if (working) throw Error('Wait for the current job to finish before switching.');
   const cfg = {type, base, model, name}, key = type === 'custom' ? keyFor(base) : await needKey(base);
   if (kind === 'voice') {
-    Object.assign(cfg, await lookup(() => P.describe(cfg, key)), {seen: Date.now()});
+    Object.assign(cfg, await lookup(() => P.describe(cfg, key)), {seen: Date.now(), listed: P.LISTED});
     await swapVoices(settings.voice, cfg);
     await adoptTakes(cfg);
   }
@@ -2467,11 +2585,11 @@ async function useService(kind, {type, base, model, name}) {
 // Services add voices and change prices. What a model accepts stays as it was, because takes are kept under the exact request.
 async function freshVoice() {
   const v = settings.voice, key = !S.vault.locked && keyFor(v.base);
-  if (!key || !['spicy', 'nano', 'openrouter'].includes(v.type) || Date.now() - (v.seen || 0) < 864e5) return;
+  if (!key || !['spicy', 'nano', 'openrouter'].includes(v.type) || v.listed === P.LISTED && Date.now() - (v.seen || 0) < 864e5) return;
   try {
     const {voices, names, rate, flat, free, directs} = await P.describe(v, key);
     if (settings.voice !== v) return;
-    Object.assign(v, {voices, names, rate, flat, ...(free != null && {free}), ...(directs != null && {directs}), seen: Date.now()});
+    Object.assign(v, {voices, names, rate, flat, ...(free != null && {free}), ...(directs != null && {directs}), seen: Date.now(), listed: P.LISTED});
     await S.put('kv', 'settings', settings);
   } catch { /* The saved details still work. */ }
 }
