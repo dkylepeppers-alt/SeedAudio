@@ -8,22 +8,114 @@ const db = () => opening ??= new Promise((ok, no) => {
 });
 // Automatic saving listens here for anything worth keeping.
 export const changes = new EventTarget();
-async function run(store, mode, fn, key) {
-  const tx = (await db()).transaction(store, mode);
-  const req = fn(tx.objectStore(store));
+// Other tabs hear what was saved here.
+const wire = 'BroadcastChannel' in globalThis ? new BroadcastChannel('audiobook-studio') : null;
+export const others = fn => { if (wire) wire.onmessage = e => fn(e.data); };
+function saved(list, gone) {
+  if (list.some(([s, k]) => s !== 'kv' && s !== 'jobs' || ['sounds', 'settings'].includes(k))) changes.dispatchEvent(new Event('change'));
+  for (const [store, key] of list) if (store !== 'jobs') wire?.postMessage({store, key, gone});
+}
+
+// ---------- two tabs, one book ----------
+// What every tab keeps in memory and writes as a whole. A tab that fell behind must not undo what another one saved,
+// so each save looks at what is there now and brings in whatever changed since this tab last saw it.
+const shared = (s, k) => s === 'books' || s === 'kv' && ['settings', 'sounds', 'spent', 'draft', 'places'].includes(k);
+const seen = new Map(), slot = (s, k) => s + ' ' + k;
+const plain = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+export function same(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  // A field that is undefined is the same as one that is missing.
+  return Array.isArray(a) ? a.length === b.length && a.every((x, i) => same(x, b[i])) : [...new Set([...Object.keys(a), ...Object.keys(b)])].every(k => same(a[k], b[k]));
+}
+// What tells the entries of a list apart, or null when they can only be taken together.
+function names(list) {
+  let breaks = 0;
+  const ids = list.map(x => typeof x === 'string' ? x : x?.id ?? x?.key ?? x?.file ?? x?.name ?? (x?.break != null ? 'break ' + breaks++ : null));
+  return ids.every(x => x != null) && new Set(ids).size === ids.length ? ids : null;
+}
+// Changes `mine` in place, as the screens hold on to its parts. Where both sides changed the same thing, the latest save counts. Costs add up.
+export function merge(was, mine, now, sum = false) {
+  if (plain(mine) && plain(now)) {
+    for (const k of new Set([...Object.keys(mine), ...Object.keys(now)])) {
+      const x = merge(was?.[k], mine[k], now[k], sum || k === 'spent');
+      if (x === undefined) delete mine[k]; else mine[k] = x;
+    }
+    return mine;
+  }
+  if (Array.isArray(mine) && Array.isArray(now)) {
+    const old = Array.isArray(was) ? was : [], [a, b, c] = [old, mine, now].map(names);
+    if (a && b && c) {
+      const at = (ids, list) => new Map(ids.map((id, i) => [id, list[i]])), had = at(a, old), here = at(b, mine), there = at(c, now);
+      // Gone on one side means gone. New on either side means kept.
+      const order = (same(a, b) ? [...c, ...b] : [...b, ...c]).filter(id => here.has(id) && there.has(id) || !had.has(id));
+      const all = [...new Set(order)].map(id => !here.has(id) ? there.get(id) : !there.has(id) ? here.get(id) : merge(had.get(id), here.get(id), there.get(id)));
+      mine.splice(0, mine.length, ...all);
+      return mine;
+    }
+  }
+  if (sum && typeof mine === 'number' && typeof now === 'number') return mine + now - (was || 0);
+  return same(mine, was) ? now : mine;
+}
+
+async function run(store, mode, fn) {
+  const tx = (await db()).transaction(store, mode), req = fn(tx.objectStore(store));
   return new Promise((ok, no) => {
-    tx.oncomplete = () => {
-      if (mode === 'readwrite' && (store !== 'kv' && store !== 'jobs' || ['sounds', 'settings'].includes(key))) changes.dispatchEvent(new Event('change'));
-      ok(req.result);
-    };
+    tx.oncomplete = () => ok(req.result);
     tx.onerror = tx.onabort = () => no(tx.error);
   });
 }
-export const get = (s, k) => run(s, 'readonly', o => o.get(k));
-export const all = s => run(s, 'readonly', o => o.getAll());
+export async function get(s, k) {
+  const x = await run(s, 'readonly', o => o.get(k));
+  if (shared(s, k) && x !== undefined) seen.set(slot(s, k), structuredClone(x));
+  return x;
+}
+export async function all(s) {
+  const list = await run(s, 'readonly', o => o.getAll());
+  if (s === 'books') for (const b of list) seen.set(slot(s, b.id), structuredClone(b));
+  return list;
+}
 export const keysOf = s => run(s, 'readonly', o => o.getAllKeys());
-export const put = (s, k, v) => run(s, 'readwrite', o => o.put(v, k), k);
-export const del = (s, k) => run(s, 'readwrite', o => o.delete(k));
+// Saves everything in `list`, as [store, key, value], or nothing at all. `over` replaces what is there, whatever it is.
+export async function putAll(list, over = false) {
+  const tx = (await db()).transaction([...new Set(list.map(x => x[0]))], 'readwrite'), done = [];
+  let wrong = null;
+  for (const [s, k, v] of list) {
+    const o = tx.objectStore(s), id = slot(s, k);
+    if (!shared(s, k)) { o.put(v, k); continue; }
+    const q = o.get(k);
+    q.onsuccess = () => {
+      try {
+        const now = q.result, was = seen.get(id);
+        if (!over && was !== undefined) {
+          if (now === undefined && s === 'books') throw Object.assign(Error(`“${v.title}” was deleted in another tab.`), {gone: k});
+          if (now !== undefined && !same(now, was)) { seen.set(id, structuredClone(now)); merge(was, v, now); }
+        }
+        const copy = structuredClone(v);
+        o.put(copy, k);
+        done.push([id, copy]);
+      } catch (e) { wrong = e; tx.abort(); }
+    };
+  }
+  return new Promise((ok, no) => {
+    tx.oncomplete = () => { for (const [id, x] of done) seen.set(id, x); saved(list); ok(); };
+    tx.onerror = tx.onabort = () => no(wrong || tx.error);
+  });
+}
+export const put = (s, k, v, over) => putAll([[s, k, v]], over);
+export async function del(s, k) {
+  await run(s, 'readwrite', o => o.delete(k));
+  seen.delete(slot(s, k));
+  saved([[s, k]], true);
+}
+// Brings in what another tab saved. Answers whether it is still there.
+export async function pull(s, k, mine) {
+  const now = await run(s, 'readonly', o => o.get(k)), id = slot(s, k);
+  if (now === undefined) { seen.delete(id); return false; }
+  const was = seen.get(id);
+  if (!same(now, was)) { seen.set(id, structuredClone(now)); merge(was, mine, now); }
+  return true;
+}
 
 const text = new TextEncoder();
 const rand = n => crypto.getRandomValues(new Uint8Array(n));

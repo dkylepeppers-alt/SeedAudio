@@ -135,12 +135,15 @@ async function request(url, {key, body, headers = {}, timeout = 60000}) {
   return r;
 }
 
-// `spent` hears how much was used, also when the reply turns out to be empty.
+// `spent` hears once for every answer how much was used, also when it is empty or cannot be read. Null means the service did not say.
 export async function chat(w, key, prompt, spent) {
   const r = await request(w.base + '/chat/completions', {key, timeout: 300000,
-    body: {model: w.model, messages: [{role: 'user', content: prompt}]}});
-  const x = await r.json(), text = x.choices?.[0]?.message?.content;
-  if (x.usage) spent?.(x.usage);
+    // NanoGPT tells what a request really cost only when asked.
+    body: {model: w.model, messages: [{role: 'user', content: prompt}], ...(w.type === 'nano' && {usage: {include: true}})}});
+  let x;
+  try { x = await r.json(); } catch (e) { await spent?.(null); throw e instanceof SyntaxError ? Object.assign(Error('The reply could not be read. Try again.'), {unreadable: true}) : e; }
+  const text = x.choices?.[0]?.message?.content;
+  await spent?.(x.usage || null);
   if (!text) throw Object.assign(Error('The model returned an empty reply. Try again, or use another model.'), {unreadable: true});
   return text;
 }
@@ -165,12 +168,15 @@ function writer(m, {name, by, sent, received, plan, times = 1, single, skills = 
     Kind: more.kind || [], 'Content rules': more.rules || [], 'Good at': SKILLS.filter(([, test]) => test(skills)).map(([x]) => x),
     'Reads at once': band(reads || null, [32e3, 128e3, 1e6], READS), Maker: [maker(by)].filter(Boolean)}};
 }
-// What one request cost in dollars, or null when the service lists no price. `rate` is the model's entry from the list above.
+// What one request cost in dollars, or null when nobody can say. `rate` is the model's entry from the list above.
+// A receipt counts for more than the list: a plan can run out. A receipt in Nano coins is not one in dollars.
 export function chatCost(usage, rate) {
+  const paid = usage?.currency === 'XNO' ? null : num(usage?.cost);
+  if (paid != null) return paid;
   if (rate?.plan) return 0;
-  const told = num(usage.cost ?? usage.estimated_cost?.usd ?? usage.estimated_cost?.total ?? usage.estimated_cost);
+  const told = num(usage?.estimated_cost?.usd ?? usage?.estimated_cost?.total ?? usage?.estimated_cost);
   if (told != null) return told;
-  if (rate?.received == null) return null;
+  if (rate?.received == null || num(usage?.prompt_tokens) == null && num(usage?.completion_tokens) == null) return null;
   // SpicyAPI lists only the price for text received. Text sent usually costs a fifth of that.
   return ((num(usage.prompt_tokens) || 0) * (rate.sent ?? rate.received / 5) + (num(usage.completion_tokens) || 0) * rate.received) / 1e6;
 }
@@ -247,7 +253,7 @@ export async function voiceModels(v, key) {
   if (v.type === 'openrouter') return (await data(v.base + '/models?output_modalities=speech', key)).map(m => {
     // Models billed by the character list that as the price of text sent. The others count tokens of audio.
     const p = m.pricing || {}, sent = num(p.prompt), made = num(p.completion), [by, name] = m.name?.includes(': ') ? m.name.split(/: (.*)/) : [m.id.split('/')[0], m.name];
-    return speaker(m.id, {name, by, unit: made > 1e-4 ? 'per_second' : made ? 'per_1k_tokens' : 'per_1k_characters', price: made > 1e-4 ? made : made ? made * 1000 : sent == null ? null : sent * 1000, free: !sent && !made, voices: m.supported_voices?.length || null, created: m.created, more: [usesTags({model: m.id}) && 'Performance tags'].filter(Boolean)});
+    return speaker(m.id, {name, by, unit: made > 1e-4 ? 'per_second' : made ? 'per_1k_tokens' : 'per_1k_characters', price: made > 1e-4 ? made : made ? made * 1000 : sent == null ? null : sent * 1000, free: sent === 0 && made === 0, voices: m.supported_voices?.length || null, created: m.created, more: [usesTags({model: m.id}) && 'Performance tags'].filter(Boolean)});
   });
   if (v.type === 'nano') return (await nanoVoices(v, key)).map(m => {
     const p = m.pricing || {}, perK = perThousand(p), [unit, price] = perK ? ['per_1k_characters', perK] : p.per_second ? ['per_second', p.per_second]  : p.completion ? ['per_1k_tokens', p.completion / 1000] : ['per_request', p.per_generation], c = m.capabilities || {};
@@ -286,7 +292,7 @@ const ELEVEN_NEW = {
   QtY3JBOUKEB5xzrRfOKc: ['Maisie', 'Female', 'American', 'Young', 'Friendly, casual neighbor'], g7LVvkPWALzPxOQbF6OE: ['Jade', 'Female', 'American', 'Young', 'Upbeat and natural'],
 };
 // Raised when voices are added here, so phones look at the list again at once instead of the next day.
-export const LISTED = 1;
+export const LISTED = 2;
 export function voiceInfo(id, label, model = '') {
   const own = /eleven/i.test(model) && ELEVEN_NEW[id];
   if (own) return {id, name: own[0], sex: own[1], accent: own[2], age: own[3], note: own[4]};
@@ -366,12 +372,19 @@ const amount = x => {
   return n;
 };
 
+// What became of a purchase decides what happens next, for lines, auditions and sounds alike: a live one is picked up, a finished one is
+// downloaded again, and one that ended without audio is priced anew. One that was never confirmed is kept as `lost`, so you are asked first.
+const OVER = ['failed', 'expired', 'cancelled', 'canceled'];
+const startOver = job => { for (const k of Object.keys(job)) delete job[k]; };
 // save(job) must finish writing before each paid step, so an interrupted take is resumed and not bought twice.
 export async function quote(v, key, req, job, save) {
+  if (OVER.includes(job.state)) startOver(job);
   if (job.taskId) return 0;
   if (job.pending) {
-    if (Date.now() - job.at > 23 * 3600e3) throw Error('An earlier submission was never confirmed. Check it in your SpicyAPI task log, then use Record again.');
-    return job.max;
+    if (Date.now() - job.at <= 23 * 3600e3) return job.max;
+    const lost = job.at;
+    startOver(job);
+    job.lost = lost;
   }
   if (job.until > Date.now() + 30000) return job.max;
   const q = await spicy(v, key, 'quote', req);
@@ -388,6 +401,7 @@ function wavOf(pcm, rate) {
   b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); word(36, 'data'); b.setUint32(40, n, true);
   return new Blob([b, pcm]).arrayBuffer();
 }
+const GONE = 'The finished audio is no longer there to download. Make it again to get a new one.', missing = e => [403, 404, 410].includes(e.status) || e.code === 404;
 export async function render(v, key, req, job, save, allowed) {
   if (v.type !== 'spicy') {
     // Paid for already: only the download is left.
@@ -396,7 +410,7 @@ export async function render(v, key, req, job, save, allowed) {
       // Only an answer that says so means it is gone. A slow, busy or broken connection is worth another try.
       if (![400, 401, 403, 404, 410].includes(e.status)) throw e;
       delete job.link; await save(job);
-      throw Error('The finished audio is no longer there to download. Tap record to make it again.');
+      throw Error(GONE);
     }
     // Noted before it goes out. An answer clears it, so a request that was cut off is never repeated without asking.
     Object.assign(job, {sent: Date.now()}); await save(job);
@@ -424,22 +438,28 @@ export async function render(v, key, req, job, save, allowed) {
     }
     if (!x.taskId) throw Error('No task ID came back. Try again to resume this same submission.');
     Object.assign(job, {taskId: x.taskId, pending: false});
+    delete job.lost;
     await save(job);
   }
   for (let i = 0; i < 150; i++) {
-    const x = await spicy(v, key, 'recordInfo?taskId=' + encodeURIComponent(job.taskId));
+    let x;
+    try { x = await spicy(v, key, 'recordInfo?taskId=' + encodeURIComponent(job.taskId)); }
+    catch (e) { if (!missing(e)) throw e; startOver(job); await save(job); throw Error('SpicyAPI no longer knows this one. Try again to get a new price.'); }
     Object.assign(job, {state: x.state, cost: x.cost, settled: x.settled});
     await save(job);
-    if (['failed', 'expired', 'cancelled', 'canceled'].includes(x.state)) throw Error(`SpicyAPI reports this take ${x.state}. Use Record again to buy a new one.`);
+    if (OVER.includes(x.state)) throw Error(`SpicyAPI says this one ${x.state === 'failed' ? 'failed' : x.state === 'expired' ? 'expired' : 'was cancelled'}. Try again to get a new price.`);
     if (x.state === 'succeeded') {
       const url = x.output?.assets?.[0]?.url;
       if (!url?.startsWith('https://')) throw Error('No audio link came back. Try again.');
       try { return await (await request(url, {})).arrayBuffer(); }
-      catch (e) { e.link = url; throw e; }
+      catch (e) {
+        if (missing(e)) { startOver(job); await save(job); throw Error(GONE); }
+        e.link = url; throw e;
+      }
     }
     await new Promise(r => setTimeout(r, Math.min(2000 + i * 500, 6000)));
   }
-  throw Error('Still waiting. Render again to keep checking. You will not be charged twice.');
+  throw Error('Still waiting for SpicyAPI. Try again to keep checking. You will not be charged twice.');
 }
 
 // ---------- sounds from a description ----------
