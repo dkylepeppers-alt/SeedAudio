@@ -739,6 +739,13 @@ def main():
         tab("cast")
         assert pg.get_by_role("button", name="Choose a voice").count() == 3
         pg.get_by_role("button", name="Choose a voice").nth(1).click()
+        # While another tab is at work, nothing can be bought here too.
+        pg.evaluate("() => { navigator.locks.request('studio-work', () => new Promise(r => { window.letGo = r; })); }")
+        bought = len(fake.tasks)
+        tap("Hear Bob")
+        pg.locator("dialog [role=status]", has_text="already working in another tab").wait_for()
+        pg.evaluate("window.letGo()")
+        assert len(fake.tasks) == bought
         # A voice without a ready-made preview reads a line of the character's from the story. It costs once, after you agree, and is kept.
         line = pg.locator("dialog .item", has_text="Audition line, from your story").locator("b").text_content()
         snap("audition")
