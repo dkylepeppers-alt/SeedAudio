@@ -147,13 +147,15 @@ function firstObject(s) {
   }
   return null;
 }
-const KEYS = 'id|word|say|why|name|role|notes|voice_id|instructions|gap_ms|tags|text';
+const KEYS = 'id|word|say|why|name|role|notes|voices|voice_id|instructions|gap_ms|tags|text';
 // Reads the fields one by one when quote marks or line breaks inside the text have broken the JSON.
 function looseObject(s) {
   const out = {};
   const value = new RegExp(`"(${KEYS})"\\s*:\\s*(?:"([\\s\\S]*?)"\\s*(?=,\\s*"(?:${KEYS})"\\s*:|,?\\s*\\})|(-?\\d+(?:\\.\\d+)?)(?=\\s*[,}]))`, 'g');
   for (const [, k, text, number] of s.matchAll(value)) out[k] ??= text != null ? text.replace(/\\n|\n/g, ' ').replace(/\\"/g, '"') : Number(number);
   const tags = [...s.matchAll(/"tag"\s*:\s*"([^"]*)"\s*,\s*"before"\s*:\s*"(.*?)"\s*\}/g)].map(m => ({tag: m[1], before: m[2]}));
+  const voices = [...s.matchAll(/\{\s*"id"\s*:\s*"([^"]*)"\s*(?:,\s*"why"\s*:\s*"(.*?)"\s*)?\}/g)].map(m => ({id: m[1], why: m[2] || ''}));
+  if (voices.length) out.voices = voices;
   if (tags.length || /"tags"\s*:\s*\[\s*\]/.test(s)) out.tags = tags;
   return out;
 }
@@ -198,6 +200,8 @@ export function sections(source, size = 40000) {
   return out.filter(x => x.trim());
 }
 
+const voiceLines = (voices, stars) => voices.map(v => (typeof v === 'string' ? v : [v.id, v.sex, v.age, v.accent, v.kind, v.note].filter(Boolean).join(' | ')) + (stars.has(v.id ?? v) ? ' | FAVORITE' : '')).join('\n');
+const PICKS = stars => `three voices from the list, best first, each with a "why" of at most twelve plain words that says what in the voice suits the character. Match gender and age first, then accent and character.${stars.size ? ' The user likes the voices marked FAVORITE. Use them first wherever they suit the character.' : ''}`;
 export function castPrompt(book, source, voices, stars = new Set()) {
   const known = book.roles.map(r => `- ${r.name}${r.voice_id ? ` (voice ${r.voice_id}, keep)` : ''}: ${r.notes}`).join('\n');
   return `You are casting a full-cast audiobook. List every character who speaks aloud in this chapter, plus "Narrator". Combine aliases into one role. Leave out characters who are only mentioned.
@@ -206,10 +210,10 @@ Keep these existing roles and spell their names exactly the same:
 ${known || '- none'}
 
 For each role write notes: age, register, accent, pace and attitude in one or two sentences.
-${voices.length ? `Pick a different voice_id for each role from this list, matching gender, age and accent.${stars.size ? ' The user likes the voices marked FAVORITE. Use them first wherever they suit the character.' : ''}\n${voices.map(v => (typeof v === 'string' ? v : [v.id, v.sex, v.accent, v.kind, v.note].filter(Boolean).join(' | ')) + (stars.has(v.id ?? v) ? ' | FAVORITE' : '')).join('\n')}` : 'Set voice_id to null.'}
+${voices.length ? `For each role also give ${PICKS(stars)} Give every role a different first choice. Characters who talk to each other should be easy to tell apart.\n${voiceLines(voices, stars)}` : 'Do not choose voices yet.'}
 
 Reply with only this JSON:
-{"roles":[{"name":"Narrator","notes":"...","voice_id":"..."}]}
+{"roles":[{"name":"Narrator","notes":"..."${voices.length ? ',"voices":[{"id":"...","why":"..."}]' : ''}}]}
 
 ${DATA}
 <manuscript>
@@ -217,22 +221,84 @@ ${source}
 </manuscript>`;
 }
 
+// How much each role says in these lines, and whom they talk with. The most important come first.
+export function castWeight(rows) {
+  const all = speeches(rows).filter(r => r.role), out = new Map(), at = n => out.get(n) || out.set(n, {name: n, lines: 0, words: 0, with: new Map(), said: []}).get(n);
+  let last = null, gap = 0;
+  for (const r of all) {
+    const x = at(r.role);
+    x.lines++; x.words += r.source.split(/\s+/).length; x.said.push(r.source);
+    if (r.role === 'Narrator') { gap++; continue; }
+    if (last && last !== r.role && gap < 4) for (const [a, b] of [[last, r.role], [r.role, last]]) at(a).with.set(b, (at(a).with.get(b) || 0) + 1);
+    last = r.role; gap = 0;
+  }
+  return [...out.values()].sort((a, b) => b.words - a.words);
+}
+// Chooses voices once it is known who says what, so the leads come first and people who talk together sound different.
+export function voicesPrompt(book, rows, names, voices, stars = new Set()) {
+  const weight = new Map(castWeight(rows).map(x => [x.name, x])), sorted = [...book.roles].sort((a, b) => (weight.get(b.name)?.words || 0) - (weight.get(a.name)?.words || 0));
+  const sample = said => [...said].sort((a, b) => Math.abs(a.length - 120) - Math.abs(b.length - 120)).slice(0, 3).map(s => s.length > 240 ? s.slice(0, 240) + '…' : s);
+  const list = sorted.map(r => {
+    const x = weight.get(r.name), partners = x && [...x.with].sort((a, b) => b[1] - a[1]).slice(0, 3).map(p => p[0]);
+    return JSON.stringify({name: r.name, notes: r.notes, lines: x?.lines || 0, ...partners?.length && {talks_with: partners}, ...!names.includes(r.name) && r.voice_id ? {has_voice: r.voice_id} : {}, ...names.includes(r.name) && x ? {says: sample(x.said)} : {}});
+  });
+  return `You are choosing voices for a full-cast audiobook. Choose for: ${names.map(n => JSON.stringify(n)).join(', ')}.
+
+For each of them give ${PICKS(stars)}
+
+- The characters are listed by how much they say. The ones who say most get the voices that suit them best.
+- The Narrator is heard longest. Choose a voice that stays pleasant for hours and fits the mood of the story.
+- Characters who talk with each other should be easy to tell apart, by age, pitch, texture or accent.
+- Give every character a different first choice, and never one that is someone else's has_voice.
+- When a voice says little about itself, judge by its name.
+
+Voices:
+${voiceLines(voices, stars)}
+
+Reply with one JSON object per line and nothing else, spelling the names exactly the same:
+{"name":${JSON.stringify(names[0])},"voices":[{"id":"...","why":"..."},{"id":"...","why":"..."},{"id":"...","why":"..."}]}
+
+${DATA}
+<characters>
+${list.join('\n')}
+</characters>`;
+}
+// Keeps the suggestions with the role, and gives a role without a voice the first one nobody else has. Returns why not, if none fits.
+function suggest(book, role, x, voiceIds, voiceName, model) {
+  const known = new Map([...(voiceIds || [])].map(id => [id.toLowerCase(), id])), given = [...Array.isArray(x.voices) ? x.voices : [], x.voice_id].map(v => typeof v === 'string' ? {id: v} : v).filter(v => v?.id);
+  const picks = [];
+  for (const v of given) {
+    const said = String(v.id).trim(), id = voiceIds ? known.get(said.toLowerCase()) : said;
+    if (id && !picks.some(p => p.id === id)) picks.push({id, why: stripTags(String(v.why || '')).trim().slice(0, 120)});
+  }
+  if (picks.some(p => p.why)) role.picks = {model, list: picks.slice(0, 3)};
+  if (role.voice_id || !given.length) return '';
+  const free = picks.find(p => !book.roles.some(r => r.voice_id === p.id));
+  if (free) { role.voice_id = free.id; return ''; }
+  return picks.length ? `${role.name}: ${voiceName(picks[0].id)} already plays ${book.roles.find(r => r.voice_id === picks[0].id).name}` : `${role.name}: AI chose a voice that does not exist`;
+}
+export function applyVoices(book, rows, reply, names, voiceIds, voiceName = id => id, model = '') {
+  const order = castWeight(rows).map(x => x.name), at = n => { const i = order.indexOf(n); return i < 0 ? order.length : i; }, notes = [];
+  for (const name of [...names].sort((a, b) => at(a) - at(b))) {
+    const role = book.roles.find(r => r.name === name), x = reply.roles.find(y => String(y.name).trim().toLowerCase() === name.toLowerCase());
+    const text = role && x && suggest(book, role, x, voiceIds, voiceName, model);
+    if (text) notes.push({text, role: name});
+  }
+  return notes;
+}
+
 // Notes are {text} plus where to go: `role`, `line` or `to`.
-export function applyCast(book, reply, voiceIds, voiceName = id => id) {
+export function applyCast(book, reply, voiceIds, voiceName = id => id, model = '') {
   const notes = [];
   const find = n => book.roles.find(r => r.name.toLowerCase() === n.toLowerCase());
-  const known = new Map([...(voiceIds || [])].map(id => [id.toLowerCase(), id]));
   for (const x of reply.roles) {
     const name = String(x.name || '').trim();
     if (!name) continue;
     let role = find(name);
     if (!role) book.roles.push(role = {name, notes: '', voice_id: null});
     role.notes ||= String(x.notes || '');
-    if (role.voice_id || !x.voice_id) continue;
-    const given = String(x.voice_id).trim(), id = voiceIds ? known.get(given.toLowerCase()) : given;
-    if (!id) notes.push({text: `${name}: AI chose a voice that does not exist`, role: name});
-    else if (book.roles.some(r => r.voice_id === id)) notes.push({text: `${name}: ${voiceName(id)} already plays ${book.roles.find(r => r.voice_id === id).name}`, role: name});
-    else role.voice_id = id;
+    const text = suggest(book, role, x, voiceIds, voiceName, model);
+    if (text) notes.push({text, role: name});
   }
   if (!find('Narrator')) book.roles.unshift({name: 'Narrator', notes: '', voice_id: null});
   for (const [k, v] of Object.entries(reply.pronunciation || {}))

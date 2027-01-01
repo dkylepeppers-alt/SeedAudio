@@ -235,7 +235,25 @@ export async function voiceModels(v, key) {
   return x.data.items.filter(usable).map(m => speaker(m.model, {name: m.familyDisplayName, by: m.provider, ...m.startingPrice, more: [usesTags(m) && 'Performance tags', m.badges?.includes('reference_input') && 'Voice cloning'].filter(Boolean)}));
 }
 // Services label voices as "Emily (female, English)" or "Ara · female · multilingual". Without a label the ID is all there is.
-export function voiceInfo(id, label) {
+// ElevenLabs' voices, as its own voice list describes them: sex, accent, age, sound. Services pass on little more than the name.
+const ELEVEN_VOICES = {
+  adam: ['Male', 'American', 'Middle-aged', 'Bright tenor, brash and dominant'], alice: ['Female', 'British', 'Middle-aged', 'Clear, friendly and engaging'],
+  bella: ['Female', 'American', 'Middle-aged', 'Warm, bright and polished'], bill: ['Male', 'American', 'Older', 'Wise, friendly and comforting'],
+  brian: ['Male', 'American', 'Middle-aged', 'Deep, resonant and comforting'], callum: ['Male', 'American', 'Middle-aged', 'Husky and gravelly, with an unsettling edge'],
+  charlie: ['Male', 'Australian', 'Young', 'Deep, confident and energetic'], chris: ['Male', 'American', 'Middle-aged', 'Charming, natural and down-to-earth'],
+  daniel: ['Male', 'British', 'Middle-aged', 'Strong, steady and formal'], eric: ['Male', 'American', 'Middle-aged', 'Smooth, trustworthy tenor'],
+  george: ['Male', 'British', 'Middle-aged', 'Warm, captivating storyteller'], harry: ['Male', 'American', 'Young', 'Rough, fierce warrior'],
+  jessica: ['Female', 'American', 'Young', 'Playful, bright and warm'], laura: ['Female', 'American', 'Young', 'Sunny, sassy and quirky'],
+  liam: ['Male', 'American', 'Young', 'Energetic, warm and confident'], lily: ['Female', 'British', 'Middle-aged', 'Velvety, warm and confident'],
+  matilda: ['Female', 'American', 'Middle-aged', 'Pleasing alto, upbeat and professional'], river: ['Neutral', 'American', 'Middle-aged', 'Relaxed, calm and neutral'],
+  roger: ['Male', 'American', 'Middle-aged', 'Laid-back, casual and resonant'], sarah: ['Female', 'American', 'Young', 'Mature, reassuring and confident'],
+  will: ['Male', 'American', 'Young', 'Relaxed, laid-back optimist'],
+};
+export function voiceInfo(id, label, model = '') {
+  const x = heardAs(id, label), known = /eleven/i.test(model) && ELEVEN_VOICES[id.toLowerCase()];
+  return known ? {...x, sex: x.sex || known[0], accent: x.accent || known[1], age: known[2], note: known[3]} : x;
+}
+function heardAs(id, label) {
   const [name, ...rest] = (label || id.replace(/_+/g, ' ')).split(/\s*[·(),]\s*/).filter(Boolean), sex = rest.find(x => /^(fe)?male$/i.test(x));
   return {id, name: name ? name[0].toUpperCase() + name.slice(1) : id, sex: sex && sex[0].toUpperCase() + sex.slice(1).toLowerCase(), accent: rest.find(x => x !== sex && !/^(multilingual|default)$/i.test(x))};
 }
