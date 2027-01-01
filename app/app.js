@@ -231,7 +231,7 @@ const patient = fn => () => fn().catch(e => { throw Object.assign(e, {busy: e.st
 const lookup = fn => steady(patient(fn), null, 3);
 // The interrupted job being picked up again, for the next call to work().
 let picking = null;
-const settleUp = async id => { const x = await S.get('kv', 'unfinished'); if (x && x.id === id) await S.del('kv', 'unfinished'); };
+const settleUp = owner => S.delIf('kv', 'unfinished', x => x.owner === owner);
 const keepPlace = job => job.saved && S.put('kv', 'unfinished', job.saved);
 // Optional wishes for the AI, remembered with the chapter. What you wrote for the whole preparation carries over to each of its steps.
 const guideOf = (c, kind) => (c.guide?.[kind] ?? (kind === 'sounds' ? '' : c.guide?.prepare) ?? '').trim();
@@ -281,7 +281,7 @@ async function work(title, fn, {steps = [title], resume = null} = {}) {
   const job = working = {stopped: false, small: false, steps: steps.filter(Boolean), book, chapter};
   // Enough to carry on if the phone closes the app: what was running, and which lines are done.
   job.guide = from ? from.guide || '' : resume?.kind in HINTS ? guideOf(chapter, resume.kind) : '';
-  job.saved = resume && {id: crypto.randomUUID(), done: {}, ...from, ...resume, guide: job.guide, book: book.id, chapter: chapter.id};
+  job.saved = resume && {done: {}, ...from, ...resume, owner: crypto.randomUUID(), guide: job.guide, book: book.id, chapter: chapter.id};
   let lock, end = ['', false], fine = false, mine = false;
   const awake = async () => { if (!document.hidden && (!lock || lock.released)) lock = await navigator.wakeLock?.request('screen').catch(() => null); };
   voice.pause(); player.pause(); say('');
@@ -310,7 +310,7 @@ async function work(title, fn, {steps = [title], resume = null} = {}) {
   clearInterval(tick);
   document.removeEventListener('visibilitychange', awake);
   // Only whoever wrote the note takes it away. It may belong to a job in another tab.
-  if (mine && resume) await settleUp(job.saved.id);
+  if (mine && resume) await settleUp(job.saved.owner);
   stopHum();
   lock?.release().catch(() => {});
   if (navigator.mediaSession) navigator.mediaSession.metadata = null;
@@ -1431,13 +1431,16 @@ function emptyView() {
 }
 function textSheet() {
   if (locked()) return;
-  const b = book, c = chapter, area = h('textarea', {className: 'words', rows: 9, placeholder: 'Paste or write your chapter here', value: speaks(c.source) ? c.source : ''}), msg = h('p', {className: 'bad', role: 'alert'});
-  const d = sheet('Text of the chapter', field('Text', area), pasteInto(area), msg, btn('Save', async () => {
+  const b = book, c = chapter, area = h('textarea', {className: 'words', rows: 9, placeholder: 'Paste or write your chapter here', value: speaks(c.source) ? c.source : ''}), typed = keepTyping(['text', b.id, c.id].join(' '), c.name, area), msg = h('p', {className: 'bad', role: 'alert'});
+  const d = sheet('Text of the chapter', typed.card, field('Text', area), pasteInto(area), msg, btn('Save', async () => {
     if (!speaks(area.value)) { msg.textContent = SILENT; return; }
-    const fresh = newChapter(c.name, area.value);
+    // Lines you deleted stay under Deleted lines, with their recordings. The new ones are numbered after them.
+    const fresh = newChapter(c.name, area.value), gone = c.rows.filter(r => r.cut && r.id);
+    let n = Math.max(0, ...gone.map(r => +r.id.slice(1) || 0));
+    for (const r of fresh.rows) if (r.id) r.id = 't' + String(++n).padStart(4, '0');
     for (const k of ['cast', 'words', 'figures', 'figuresTold', 'notes', 'redone', 'retagged', 'chat', 'scenes', 'ideas', 'voiceModel']) delete c[k];
-    Object.assign(c, {source: fresh.source, rows: fresh.rows});
-    await S.put('books', b.id, b); d.shut(); go('cast');
+    Object.assign(c, {source: fresh.source, rows: [...gone, ...fresh.rows]});
+    await S.put('books', b.id, b); typed.done(); d.shut(); go('cast');
   }, 'main'));
 }
 function chapterView() {
@@ -1796,6 +1799,7 @@ async function openLine(r) {
   const typed = keepTyping(['line', b.id, c.id, r.id].join(' '), `Line ${at + 1}`, words, how);
   // Only what you changed here is written, as the line may have changed in another tab.
   const first = {who, words: words.value, how: how.value, gap: gap.value, db: db.value};
+  let owed = false;
   const save = async () => {
     const now = {who, words: words.value, how: how.value, gap: gap.value, db: db.value}, before = JSON.stringify([r, hold]);
     if (now.who !== first.who) { r.who = !!who; r.role = who || null; }
@@ -1807,9 +1811,11 @@ async function openLine(r) {
     }
     if (now.gap !== first.gap) hold.gap_ms = +gap.value;
     if (now.db !== first.db) r.gain_db = +db.value;
-    Object.assign(first, now);
     keepTake();
-    if (JSON.stringify([r, hold]) !== before) { delete r.error; await S.put('books', b.id, b); draw(); }
+    // Until it is really saved, the next try saves it again.
+    if (JSON.stringify([r, hold]) !== before) owed = true;
+    if (owed) { delete r.error; await S.put('books', b.id, b); owed = false; draw(); }
+    Object.assign(first, now);
     typed.done();
   };
   const url = blob && URL.createObjectURL(blob), was = blob && {key, version: r.version, role: r.role, text: r.text ?? null, instructions: r.instructions, say: r.say ? {...r.say} : null, ...r.ipa && {ipa: {...r.ipa}}};
@@ -3222,7 +3228,7 @@ try {
   holds--;
   if (!cut && at === null) typedBefore();
   // The note stays until the job has run again, or you say no to it.
-  if (c && !await again) await settleUp(cut.id);
+  if (c && !await again) await settleUp(cut.owner);
   else if (c) {
     book = b;
     await openChapter(c, true);

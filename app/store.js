@@ -34,8 +34,11 @@ function names(list) {
   const ids = list.map(x => typeof x === 'string' ? x : x?.id ?? x?.key ?? x?.file ?? x?.name ?? (x?.break != null ? 'break ' + breaks++ : null));
   return ids.every(x => x != null) && new Set(ids).size === ids.length ? ids : null;
 }
+const sameModel = (a, b) => ['type', 'base', 'model'].every(k => a[k] === b[k]);
 // Changes `mine` in place, as the screens hold on to its parts. Where both sides changed the same thing, the latest save counts. Costs add up.
 export function merge(was, mine, now, sum = false) {
+  // A chosen model and its service belong together, so they are never mixed.
+  if (plain(mine) && plain(now) && 'base' in mine && 'base' in now && !sameModel(mine, now)) return plain(was) && sameModel(mine, was) ? now : mine;
   if (plain(mine) && plain(now)) {
     for (const k of new Set([...Object.keys(mine), ...Object.keys(now)])) {
       const x = merge(was?.[k], mine[k], now[k], sum || k === 'spent');
@@ -67,7 +70,8 @@ async function run(store, mode, fn) {
 }
 export async function get(s, k) {
   const x = await run(s, 'readonly', o => o.get(k));
-  if (shared(s, k) && x !== undefined) seen.set(slot(s, k), structuredClone(x));
+  // Nothing there counts as seen too: another tab may save the first one.
+  if (shared(s, k)) seen.set(slot(s, k), structuredClone(x));
   return x;
 }
 export async function all(s) {
@@ -87,8 +91,8 @@ export async function putAll(list, over = false) {
     q.onsuccess = () => {
       try {
         const now = q.result, was = seen.get(id);
-        if (!over && was !== undefined) {
-          if (now === undefined && s === 'books') throw Object.assign(Error(`“${v.title}” was deleted in another tab.`), {gone: k});
+        if (!over && seen.has(id)) {
+          if (now === undefined && was !== undefined && s === 'books') throw Object.assign(Error(`“${v.title}” was deleted in another tab.`), {gone: k});
           if (now !== undefined && !same(now, was)) { seen.set(id, structuredClone(now)); merge(was, v, now); }
         }
         const copy = structuredClone(v);
@@ -108,10 +112,20 @@ export async function del(s, k) {
   seen.delete(slot(s, k));
   saved([[s, k]], true);
 }
+// Takes it away only if it is still the one meant, in one step, so another tab cannot put a new one there in between.
+export async function delIf(s, k, test) {
+  const o = (await db()).transaction(s, 'readwrite').objectStore(s), q = o.get(k);
+  return new Promise((ok, no) => {
+    q.onsuccess = () => { if (q.result !== undefined && test(q.result)) o.delete(k); };
+    o.transaction.oncomplete = () => ok();
+    o.transaction.onerror = o.transaction.onabort = () => no(o.transaction.error);
+  });
+}
 // Brings in what another tab saved. Answers whether it is still there.
 export async function pull(s, k, mine) {
   const now = await run(s, 'readonly', o => o.get(k)), id = slot(s, k);
-  if (now === undefined) { seen.delete(id); return false; }
+  // What was seen stays known, so a late save cannot bring back what another tab deleted.
+  if (now === undefined) return false;
   const was = seen.get(id);
   if (!same(now, was)) { seen.set(id, structuredClone(now)); merge(was, mine, now); }
   return true;

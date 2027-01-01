@@ -146,10 +146,19 @@ def two_tabs_keep_both_changes():
         const mine = structuredClone(was), now = structuredClone(was); mine.a = 2; mine.rows[0].x = 2; mine.rows.splice(1, 1); mine.spent.voice = 3; now.b = 2; now.rows[2].x = 5; now.rows.push({id: 4, x: 1}); now.spent.voice = 1.5;
         return S.merge(was, mine, now); }""")
     assert got == {"id": "b", "a": 2, "b": 2, "spent": {"voice": 3.5}, "rows": [{"id": 1, "x": 2}, {"id": 3, "x": 5}, {"id": 4, "x": 1}]}, got
-    # A book deleted in one tab does not come back from the other.
+    got = q.evaluate("""async () => { const S = await import('./store.js'), m = x => ({type: x, base: x, model: x}), was = {voice: m('a'), writer: m('a')}, mine = structuredClone(was);
+        mine.voice = {...m('a'), model: 'c'}; return S.merge(was, mine, {voice: m('b'), writer: m('b')}); }""")
+    assert got == {"voice": {"type": "a", "base": "a", "model": "c"}, "writer": {"type": "b", "base": "b", "model": "b"}}, got
+    # Both tabs save their first sound, and both stay.
+    p.evaluate("""async () => { const [x, y] = await Promise.all(['x', 'y'].map(n => import('./store.js?' + n))), one = await x.get('kv', 'sounds') || [], two = await y.get('kv', 'sounds') || [];
+        one.push({key: 'one'}); two.push({key: 'two'}); await x.put('kv', 'sounds', one); await y.put('kv', 'sounds', two); }""")
+    assert sorted(x["key"] for x in a.db("return await get('kv', 'sounds')")) == ["one", "two"]
+    # A book deleted in one tab does not come back from the other, not even by a save that comes late.
+    q.evaluate("async () => { window.late = (await (await import('./store.js')).all('books'))[0]; }")
     p.bring_to_front()
     p.evaluate("async () => (await import('./store.js')).del('books', 'b')")
     until(q, lambda: q.locator(".shelf button").count() == 0, "The other tab still shows the book")
+    assert "deleted in another tab" in q.evaluate("async () => { try { await (await import('./store.js')).put('books', 'b', window.late); return ''; } catch (e) { return e.message; } }")
     assert a.books() == []
 
 
@@ -199,6 +208,7 @@ def casting_cannot_change_recorded_words():
     got = a.p.evaluate("""async () => { const C = await import('./core.js'), b = {roles: [{name: 'Narrator', voice_id: 'v'}], pronunciation: {}}, r = C.readCast('{"roles":[{"name":"Narrator"}],"pronunciation":{"fifty":"fifteen","quay":"KEY"}}');
         const notes = C.applyCast(b, r, null, undefined, '', w => w === 'fifty'); return [b.pronunciation, notes.some(n => n.text.includes('fifty'))]; }""")
     assert got == [{"quay": "key"}, True], got
+    assert a.p.evaluate("async () => { const C = await import('./core.js'), r = {id: 't0001', source: 'I paid fifteen.', text: 'I paid fifty.'}; return [C.hasWord(r, 'fifty'), C.hasWord(r, 'fifteen')]; }") == [True, False]
 
 
 @check
@@ -300,6 +310,9 @@ def restoring_part_of_a_backup_says_what_is_missing():
         p.locator("dialog input[type=file]").last.set_input_files(str(two))
         message(p, "Backup restored, with 2 recordings.")
         assert sorted(a.db("return await keys('audio')")) == ["key a", "key b"]
+        # A folder keeps counting however many files are added to it.
+        assert p.evaluate("""async () => { const K = await import('./keep.js'), part = (...n) => ({read: async f => f === 'recordings.json' ? new Blob([JSON.stringify(Object.fromEntries(n.map(x => [x, 'k' + x])))]) : null, take: async x => n.includes(x) ? new Blob(['x']) : null});
+            const two = K.both(part('1'), {...part('2'), files: [1]}); return [!two.files, await K.survey(K.both(two, {...part('3'), files: [1]}), new Set())]; }""") == [True, {"all": 3, "missing": 0}]
         # Without the other part you are told what stays away, and adding it later completes the book.
         b = App()
         p = b.p
@@ -413,6 +426,9 @@ def a_failed_purchase_can_be_tried_again():
         window.fetch = async u => { calls.push(u.split('/').pop().split('?')[0]); return new Response(JSON.stringify({code: 200, data: {quoteId: 'q', currency: 'USD', estimatedCost: '0.1', maxCharge: '0.1', expiresAt: '2099-01-01T00:00:00Z'}})); };
         const price = await P.quote(v, 'k', {}, job, async () => {}), old = {pending: true, at: Date.now() - 24 * 3600e3, max: .1}, late = await P.quote(v, 'k', {}, old, async () => {}); window.fetch = real; return [price, calls, job.taskId ?? null, late, !!old.lost]; }""")
     assert got == [.1, ["quote", "quote"], None, .1, True], got
+    # Being refused for a moment does not forget what was paid for.
+    assert p.evaluate("""async () => { const P = await import('./providers.js'), real = fetch, job = {taskId: 'z', max: .1}; window.fetch = async () => new Response('{}', {status: 403});
+        try { await P.render({type: 'spicy', base: 'https://x.test'}, 'k', {}, job, async () => {}, 1); } catch {} window.fetch = real; return job.taskId; }""") == "z"
     # Every route to a paid take gets past a request that failed, and no message names a button that is not there.
     a.db("const P = await import('./providers.js'), b = (await get('books'))[0], s = await get('kv', 'settings'); await put('jobs', P.takeKey(s.voice, b, b.chapters[0].rows[0]), {taskId: 'gone', state: 'failed', max: .002});")
     a.reload()
@@ -438,6 +454,8 @@ def a_second_tab_leaves_unfinished_work_alone():
     tap(q, "Prepare with AI")
     message(q, "already working in another tab")
     assert a.db("return !!(await get('kv', 'unfinished'))"), "The note about the first tab's work is gone"
+    got = q.evaluate("async () => { const S = await import('./store.js'), now = (await S.get('kv', 'unfinished')).owner; await S.delIf('kv', 'unfinished', x => x.owner === 'someone else'); return [!!now, !!await S.get('kv', 'unfinished')]; }")
+    assert got == [True, True], got
     # Opening the app asks first. Closing it again without an answer asks again next time.
     a.ctx.close()
     b = App([simple()])
@@ -483,6 +501,16 @@ def a_chapter_needs_words():
     p.get_by_label("Text", exact=True).fill("The rain came.")
     tap(p, "Save")
     until(p, lambda: [r.get("source") for r in a.books()[0]["chapters"][0]["rows"]] == ["The rain came."])
+    # New text in place of deleted lines leaves those within reach, and typing it survives the app closing.
+    a.db("const b = (await get('books'))[0]; b.chapters[0].rows[0].cut = true; await put('books', 'b', b);")
+    a.reload()
+    tap(p, "Write new text")
+    p.get_by_label("Text", exact=True).fill("The sun came.")
+    a.reload()
+    tap(p, "Write new text")
+    tap(p, "Bring it back")
+    tap(p, "Save")
+    until(p, lambda: [(r["id"], r["source"], bool(r.get("cut"))) for r in a.books()[0]["chapters"][0]["rows"]] == [("t0001", "The rain came.", True), ("t0002", "The sun came.", False)], "The deleted line is gone")
     tap(p, "Back")
     tap(p, "Back")
     tap(p, "New book")
@@ -543,6 +571,17 @@ def typing_survives_closing_the_app():
     tap(p, "Bring it back")
     tap(p, "Close")
     until(p, lambda: a.books()[0]["chapters"][1]["rows"][0]["instructions"] == "Very quietly.")
+    # A save that fails is tried again, and nothing is forgotten until it worked.
+    p.locator(".line").first.click()
+    p.get_by_label("How to say it").fill("Loudly.")
+    p.evaluate("""() => { const o = IDBObjectStore.prototype.put; window.fix = () => { IDBObjectStore.prototype.put = o; };
+        IDBObjectStore.prototype.put = function (v, k) { if (this.name === 'books') throw new DOMException('full', 'QuotaExceededError'); return o.call(this, v, k); }; }""")
+    tap(p, "Record this line")
+    p.wait_for_timeout(300)
+    assert not a.fake.nano_takes and a.books()[0]["chapters"][1]["rows"][0]["instructions"] == "Very quietly."
+    p.evaluate("fix()")
+    tap(p, "Close")
+    until(p, lambda: a.books()[0]["chapters"][1]["rows"][0]["instructions"] == "Loudly.")
     a.reload()
     p.wait_for_timeout(300)
     assert not p.locator("#message", has_text="not saved").is_visible()

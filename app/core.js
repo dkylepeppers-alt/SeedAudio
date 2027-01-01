@@ -105,7 +105,8 @@ function pronounce(text, map) {
   return text.split(/(\[[a-z ]+\])/).map((p, i) => i % 2 ? p : p.replace(re, m => map[m])).join('');
 }
 
-export const hasWord = (row, word) => pronounce(unbracket(unquote(row.source), ownBrackets(row.source)), {[word]: '\u0000'}).includes('\u0000');
+// Looks at the words as they are spoken now, also where you changed them.
+export const hasWord = (row, word) => pronounce(unbracket(spokenBase(row), ownBrackets(row.source)), {[word]: '\u0000'}).includes('\u0000');
 // What a row's text and the book's list say about one word. A line's own reading wins.
 export const wordsIn = (row, map) => Object.entries({...map, ...row.say}).filter(([w]) => hasWord(row, w));
 
@@ -722,7 +723,7 @@ Reply with one JSON object per line and nothing else, or with NONE:
 
 ${DATA}
 <lines>
-${batch.map(r => JSON.stringify({id: r.id, line: r.source})).join('\n')}
+${batch.map(r => JSON.stringify({id: r.id, line: asRead(r)})).join('\n')}
 </lines>`;
 }
 export function readWords(reply) {

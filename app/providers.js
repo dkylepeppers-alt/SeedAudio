@@ -444,7 +444,8 @@ export async function render(v, key, req, job, save, allowed) {
   for (let i = 0; i < 150; i++) {
     let x;
     try { x = await spicy(v, key, 'recordInfo?taskId=' + encodeURIComponent(job.taskId)); }
-    catch (e) { if (!missing(e)) throw e; startOver(job); await save(job); throw Error('SpicyAPI no longer knows this one. Try again to get a new price.'); }
+    // Being refused does not mean it is gone, so what was paid for is kept.
+    catch (e) { if (e.status === 403 || !missing(e)) throw e; startOver(job); await save(job); throw Error('SpicyAPI no longer knows this one. Try again to get a new price.'); }
     Object.assign(job, {state: x.state, cost: x.cost, settled: x.settled});
     await save(job);
     if (OVER.includes(x.state)) throw Error(`SpicyAPI says this one ${x.state === 'failed' ? 'failed' : x.state === 'expired' ? 'expired' : 'was cancelled'}. Try again to get a new price.`);

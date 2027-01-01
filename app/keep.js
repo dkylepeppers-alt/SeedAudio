@@ -287,7 +287,7 @@ export async function openFiles(files) {
   return {files: [...files], read: async n => n === 'books.json' ? lists.at(-1) || null : json(Object.assign({}, ...maps)), take: async n => (await takes.get(n)?.()) || null};
 }
 // A backup together with files chosen later, for recordings the first one lacks.
-export const both = (a, b) => ({files: b.files, read: async n => {
+export const both = (a, b) => ({read: async n => {
   const [x, y] = [await a.read(n), await b.read(n)];
   return n === 'recordings.json' && x && y ? json({...JSON.parse(await y.text()), ...JSON.parse(await x.text())}) : x || y;
 }, take: async n => await a.take(n).catch(() => null) || b.take(n)});
