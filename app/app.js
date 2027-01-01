@@ -2658,33 +2658,54 @@ async function refile(old, k) {
 const missingNote = (c, r, take) => c.notes = [...c.notes || [], {text: `Line ${C.speeches(c.rows).indexOf(r) + 1}: “${[...C.ownBrackets(r.source)][0].slice(1, -1)}” may be missing from the recording. Record it again to hear it`, line: r.id, take}];
 // Recordings from before a change in what is sent stay with their lines. Where that left out words in the author's own brackets, the check list says which ones to hear again.
 async function adoptOlder(v, again) {
-  const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + ' brackets' + (P.rewritten(v) ? ' and tags' : '');
+  const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + ' older';
   if (done.includes(id) && !again) return;
-  const jobs = new Set(await S.keysOf('jobs'));
-  for (const b of books) for (const c of b.chapters) {
-    let changed = false;
-    for (const r of C.speeches(c.rows)) {
-      if (!r.role) continue;
-      const now = P.takeKey(v, b, r), older = have.has(now) ? [] : P.olderKeys(v, b, r), old = older.find(x => have.has(x.key));
-      // Bought but not here yet: it is still fetched, or asked about, and never bought again in silence.
-      const open = !old && !jobs.has(now) && older.find(x => jobs.has(x.key)), job = open && await S.get('jobs', open.key);
-      if (job?.taskId || job?.link || job?.sent) {
-        await S.put('jobs', now, job);
-        if (open.omitted) { missingNote(c, r, now); changed = true; }
+  const jobs = new Set(await S.keysOf('jobs')), heard = new Set();
+  // Auditions and earlier castings were paid for too, so every voice that was ever used with this model counts.
+  for (const k of new Set([...have, ...jobs])) {
+    if (!k.startsWith('["')) continue;
+    const [base, req] = JSON.parse(k);
+    if (base === v.base && req?.model === v.model) heard.add(req.voice ?? req.input?.voice_id);
+  }
+  // Files what `row` has under an older key, and says whether that leaves out words.
+  const carry = async (b, row) => {
+    const now = P.takeKey(v, b, row), older = have.has(now) ? [] : P.olderKeys(v, b, row), old = older.find(x => have.has(x.key));
+    if (old) { await refile(old.key, now); return old.omitted && now; }
+    // Bought but not here yet: it is still fetched, or asked about, and never bought again in silence.
+    const open = !jobs.has(now) && older.find(x => jobs.has(x.key)), job = open && await S.get('jobs', open.key);
+    if (!job?.taskId && !job?.link && !job?.sent && !job?.pending) return;
+    // A submission that was never confirmed is only recognised when it is sent again exactly as it was.
+    await S.put('jobs', now, {...job, ...job.pending && {req: JSON.parse(open.key)[1]}});
+    jobs.add(now);
+    return open.omitted && now;
+  };
+  for (const b of books) {
+    const cast = (name, voice) => ({...b, roles: b.roles.map(x => x.name === name ? {...x, voice_id: voice} : x)});
+    for (const c of b.chapters) {
+      let changed = false;
+      for (const r of C.speeches(c.rows)) {
+        if (!r.role) continue;
+        const forms = [r, ...(r.takes || []).map(t => putBack({...r}, t))].filter(x => P.olderKeys(v, b, x).length);
+        if (!forms.length) continue;
+        for (const voice of new Set([b.roles.find(x => x.name === r.role)?.voice_id, ...heard])) {
+          const as = cast(r.role, voice), lost = forms.includes(r) && await carry(as, r);
+          if (lost) { missingNote(c, r, lost); changed = true; }
+          for (const t of r.takes || []) {
+            const x = putBack({...r}, t), by = cast(x.role, voice), k = P.takeKey(v, by, x), was = t.key !== k && have.has(t.key) && P.olderKeys(v, by, x).find(o => o.key === t.key);
+            if (!was) continue;
+            // Shown once this earlier take is the one in use.
+            if (!have.has(k)) { await refile(t.key, k); if (was.omitted) missingNote(c, r, k); }
+            t.key = k; changed = true;
+          }
+        }
       }
-      if (old) {
-        await refile(old.key, now);
-        if (old.omitted) { missingNote(c, r, now); changed = true; }
-      }
-      for (const t of r.takes || []) {
-        const as = putBack({...r}, t), k = P.takeKey(v, b, as), was = t.key !== k && have.has(t.key) && P.olderKeys(v, b, as).find(x => x.key === t.key);
-        if (!was) continue;
-        // Shown once this earlier take is the one in use.
-        if (!have.has(k)) { await refile(t.key, k); if (was.omitted) missingNote(c, r, k); }
-        t.key = k; changed = true;
-      }
+      if (changed) await S.put('books', b.id, b);
     }
-    if (changed) await S.put('books', b.id, b);
+    // Someone with no lines yet auditions with a borrowed one.
+    for (const role of b.roles) {
+      const line = auditionLine(role, b);
+      if (line && line.role !== role.name) for (const voice of heard) await carry(cast(role.name, voice), {...line, role: role.name, instructions: ''});
+    }
   }
   await S.put('kv', 'adopted', [...new Set([...done, id])]);
 }

@@ -417,9 +417,9 @@ export async function render(v, key, req, job, save, allowed) {
     if (await quote(v, key, req, job, save) > allowed) throw Error('The price went up. Get a new price first.');
     if (!job.pending) { Object.assign(job, {pending: true, at: Date.now()}); await save(job); }
     let x;
-    try { x = await spicy(v, key, 'createTask', {...req, quoteId: job.quoteId, expectedCost: job.price}, job.idem); }
+    try { x = await spicy(v, key, 'createTask', {...job.req || req, quoteId: job.quoteId, expectedCost: job.price}, job.idem); }
     catch (e) {
-      if (e.code === 40901) { Object.assign(job, {pending: false, until: 0}); await save(job); }
+      if (e.code === 40901) { Object.assign(job, {pending: false, until: 0}); delete job.req; await save(job); }
       throw e;
     }
     if (!x.taskId) throw Error('No task ID came back. Try again to resume this same submission.');

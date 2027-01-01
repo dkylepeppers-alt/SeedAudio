@@ -35,13 +35,17 @@ WORDS = r"""Promise.all([import('./core.js'), import('./providers.js')]).then(([
   const b = {roles: [{name: 'Ann', voice_id: 'v'}], pronunciation: {}}, v = {type: 'nano', base: 'https://nano-gpt.com/api/v1', model: 'gpt-4o-mini-tts'};
   same(P.takeKey(v, b, row('Plain.', '[quiet]Plain.')), JSON.stringify([v.base, {model: v.model, voice: 'v', input: 'Plain.', instructions: 'Calm.'}, 1]));
   same([P.olderKeys(v, b, row('Plain.')), P.olderKeys(v, b, row('It read [keep out].')).map(x => [JSON.parse(x.key)[1].input, x.omitted])], [[], [['It read .', true]]]);
+  // A submission that was never confirmed goes out again exactly as it was, so the service knows it.
+  const real = window.fetch, sent = [];
+  window.fetch = async (url, o) => { sent.push([o.headers['Idempotency-Key'], JSON.parse(o.body).input.text]); return new Response(JSON.stringify({code: 500, msg: 'later'})); };
+  const resend = P.render({type: 'spicy', base: 'https://x.test', model: 'm'}, 'k', {model: 'm', input: {text: 'new'}}, {pending: true, at: Date.now(), max: 1, idem: 'first', req: {model: 'm', input: {text: 'old'}}}, async () => {}, 1).catch(() => {});
   // The short sample is short, and has the most voices it can.
   const long = (role, n) => ({role, source: 'word '.repeat(n).trim()}), rows = [long('Narrator', 170), long('Narrator', 170), long('Narrator', 20), long('Ann', 10), long('Bo', 10), long('Narrator', 170)];
   same(C.sampleRows(rows).map(x => rows.indexOf(x)), [2, 3, 4]);
   const many = [...'AABBCCDD', ...'ABCDEFGH'].map(x => long(x, 5));
   same(C.sampleRows(many).map(x => x.role).join(''), 'ABCDEFGH');
   same(C.sampleRows([long('Narrator', 170), long('Narrator', 170)]).length, 1);
-  return 'ok';
+  return resend.then(() => { window.fetch = real; same(sent, [['first', 'old']]); return 'ok'; });
 })"""
 
 
@@ -314,10 +318,17 @@ def main():
             const old = r => { const k = P.olderKeys(s.voice, b, r).map(x => x.key); if (k.length !== 1 || !k[0].includes('[whispering]')) throw Error(k.join()); return k[0]; };
             const any = (await get('audio'))[0]; for (const k of await keys('audio')) await new Promise(ok => { const t = d.transaction('audio', 'readwrite'); t.objectStore('audio').delete(k); t.oncomplete = ok; });
             await put('audio', old(rows[0]), any); await put('jobs', old(rows[1]), {sent: 1});
+            // An audition by a voice nobody has, and a submission by another that was cut off before its answer.
+            const by = voice => ({...b, roles: b.roles.map(x => ({...x, voice_id: voice}))}), past = voice => P.olderKeys(s.voice, by(voice), rows[0])[0].key;
+            await put('audio', past('tried'), any); await put('jobs', past('cut'), {pending: true, idem: 'first', at: 1});
             await put('books', 'b', b); await put('kv', 'settings', s);""")
         pg.reload()
         pg.get_by_role("button", name="Play this line").first.wait_for()
         assert pg.get_by_role("button", name="Play this line").count() == 1
+        assert db("""const [b] = await get('books'), P = await import('./providers.js'), C = await import('./core.js'), s = await get('kv', 'settings'), r = C.speeches(b.chapters[0].rows)[0];
+            C.knowTags(C.parseTags(await (await fetch('tags-seed.md')).text()));
+            const key = voice => P.takeKey(s.voice, {...b, roles: b.roles.map(x => ({...x, voice_id: voice}))}, r), job = await get('jobs', key('cut'));
+            return [(await keys('audio')).includes(key('tried')), job?.pending, job?.idem, /whispering/.test(job?.req?.input)];""") == [True, True, "first", True]
         pg.locator(".line", has_text="Stay back").click()
         tap("Record this line")
         seen("the answer never arrived")
