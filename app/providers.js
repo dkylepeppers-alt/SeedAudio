@@ -38,44 +38,67 @@ export function demosFor(v, demos) {
 }
 // Which models perform tags, and how each one writes them. The script keeps one set of names, so switching models keeps the acting.
 // Some models read a tag they do not know aloud, so `only` lists everything such a model performs. '…' stands for the words a tag wraps.
-// `open` models take directions in anyone's words, as their makers document. `effects` ones also make sounds of the scene, such as a gunshot.
+// `open` models take directions in anyone's words, as their makers document. `guide` names the file that says how: tags-elevenlabs.md and so on.
+// `effects` ones also make sounds of the scene, such as a gunshot.
+// The third part, where there is one, is how the app wrote tags for these models before. Recordings from then are found by it, so it has to stay.
+const same = (...names) => Object.fromEntries(names.map(x => [x, `[${x}]`]));
 const laughs = x => ({laughs: x, laughing: x, 'laughing hysterically': x});
 // Eleven v4 also reads exact sounds, written in IPA between slashes.
-const ELEVEN = {open: true, effects: true, names: {whispering: '[whispers]', shouting: '[shouts]'}};
+const ELEVEN = {open: true, guide: 'elevenlabs', effects: true, names: {whispering: '[whispers]', shouting: '[shouts]'}};
+const INWORLD = {...laughs('[laugh]'), sighs: '[sigh]', coughs: '[cough]', yawns: '[yawn]', inhales: '[breathe]', 'inhales deeply': '[breathe]', 'clears throat': '[clear throat]', whispering: '[whisper]'};
+const GROK = {only: {...laughs('[laugh]'), chuckles: '[chuckle]', giggles: '[giggle]', cries: '[cry]', sobs: '[cry]', sighs: '[sigh]', inhales: '[inhale]', 'inhales deeply': '[inhale]', exhales: '[exhale]', 'exhales sharply': '[exhale]', pants: '[breath]', 'clicks tongue': '[tongue-click]', 'smacks lips': '[lip-smack]', whispering: '<whisper>…</whisper>'}};
+// Services name the same model differently, so every name is listed here.
 const DIALECTS = [
   [/seed-(speech|tts)-3/i, {exact: true}],
   [/eleven(labs)?[-/](eleven[-_])?v4/i, {...ELEVEN, ipa: true}],
   [/eleven(labs)?[-/](eleven[-_])?v3/i, ELEVEN],
-  [/fish-audio\/(s[23]|drama)/i, {open: true}],
-  [/heygen\/(heygen-)?voice|gemini-(2\.5|3\.1).*tts/i, {}],
-  [/inworld\/realtime-tts-2(?!-flash)/i, {names: {...laughs('[laugh]'), sighs: '[sigh]', coughs: '[cough]', yawns: '[yawn]', inhales: '[breathe]', 'inhales deeply': '[breathe]', 'clears throat': '[clear throat]', whispering: '[whisper]'}}],
+  [/fish-audio\/(s[23]|drama)/i, {open: true, guide: 'fish-audio'}],
+  [/gemini-(2\.5|3\.1).*tts/i, {}],
+  // HeyGen's own list. Its names fit the shared ones more or less closely, and what has no match is left out.
+  [/heygen\/(heygen-)?voice/i, {only: {...same('angry', 'disgusted', 'excited', 'frustrated', 'happy', 'nervous', 'panicked', 'sad', 'sarcastic', 'surprised', 'bored', 'confident', 'curious', 'embarrassed', 'guilty', 'reassuring', 'serious', 'thoughtful', 'worried',
+    'laughs', 'chuckles', 'giggles', 'clears throat', 'coughs', 'exhales', 'inhales', 'gasps', 'groans', 'grunts', 'pants', 'scoffs', 'screams', 'sighs', 'sneezes', 'sniffs', 'sobs', 'whimpers', 'yawns'),
+    whispering: '[whispers]', shouting: '[shouts]', muttering: '[mutters]', stammering: '[stammers]', trembling: '[trembling voice]', crying: '[on the verge of tears]', fearful: '[scared]', tired: '[exhausted]', commanding: '[authoritative]', distressed: '[anxious]',
+    hopeless: '[heartbroken]', disappointed: '[melancholic]', puzzled: '[confused]', sympathetic: '[tender]', indifferent: '[dismissive]', laughing: '[laughing while speaking]', 'laughing hysterically': '[belly laugh]', soft: '[softly]', quiet: '[quietly]', 'very quiet': '[barely audible]', loud: '[loudly]', 'very loud': '[booming]',
+    slow: '[slowly]', 'very slow': '[slowly]', fast: '[quickly]', 'very fast': '[rushed]', hurried: '[rushed]', 'high pitch': '[high voice]', 'very high pitch': '[squeaky voice]', 'low pitch': '[low voice]', 'very low pitch': '[deep voice]', panting: '[breathless]',
+    cries: '[sobs]', wails: '[sobs]', wheezing: '[wheezes]', 'exhales sharply': '[huffs]', 'inhales deeply': '[sharp intake of breath]', swallows: '[gulps]', 'clicks tongue': '[tsks]'}}, {}],
+  [/qwen-audio-(3\.[01]|4)-tts(?!-next)/i, {only: {...same('sad', 'angry', 'excited', 'sarcastic', 'curious', 'bored', 'tired', 'serious', 'panicked', 'trembling', 'crying', 'shouting', 'giggles', 'clears throat'),
+    ...laughs('[laughing]'), chuckles: '[laughing]', whispering: '[whispers]', surprised: '[amazed]', sympathetic: '[empathetic]', 'very slow': '[very slowly]', 'very fast': '[very fast]', gasps: '[gasp]', sighs: '[sighing]', coughs: '[cough]'}}, null],
+  [/inworld\/realtime-tts-2(?!-flash)/i, {open: true, guide: 'inworld', names: INWORLD}, {names: INWORLD}],
+  [/inworld\/inworld-tts-2(?!-flash)/i, {open: true, guide: 'inworld', names: INWORLD}, null],
+  [/inworld\/(realtime|inworld)-tts-2-flash/i, {only: {...INWORLD, whispering: '', chuckles: '[chuckle]', giggles: '[giggle]', gasps: '[gasp]', pants: '[pant]', groans: '[groan]', grunts: '[grunt]', scoffs: '[scoff]', cries: '[cry]', sobs: '[sob]', wails: '[wail]', whimpers: '[whimper]', sniffs: '[sniff]', sneezes: '[sneeze]', swallows: '[swallow]', 'clicks tongue': '[tongue click]', 'smacks lips': '[lip smack]'}}, null],
   [/gemini-3\.8.*tts/i, {only: {...laughs('<laugh>'), giggles: '<giggle>', chuckles: '<chuckle>', sighs: '<sigh>', coughs: '<cough>', gasps: '<gasp>', groans: '<groan>', grunts: '<grunt>', sobs: '<sob>', cries: '<cry>', crying: '<cry>', whimpers: '<whimper>', screams: '<scream>', sneezes: '<sneeze>', yawns: '<yawn>', 'clears throat': '<throat-clearing>', 'clicks tongue': '<tsk>', inhales: '<breath>', 'inhales deeply': '<heavy breath>', exhales: '<exhales>', 'exhales sharply': '<exhales>', pants: '<pant>', panting: '<pant>', whispering: '<whispers>'}}],
-  [/grok-tts|xai-tts/i, {only: {...laughs('[laugh]'), chuckles: '[chuckle]', giggles: '[giggle]', cries: '[cry]', sobs: '[cry]', sighs: '[sigh]', inhales: '[inhale]', 'inhales deeply': '[inhale]', exhales: '[exhale]', 'exhales sharply': '[exhale]', pants: '[breath]', 'clicks tongue': '[tongue-click]', 'smacks lips': '[lip-smack]', whispering: '<whisper>…</whisper>'}}],
+  [/grok-tts|xai-tts/i, GROK],
+  [/grok-voice-tts/i, GROK, null],
+  [/orpheus/i, {only: {...laughs('<laugh>'), chuckles: '<chuckle>', giggles: '<chuckle>', sighs: '<sigh>', coughs: '<cough>', sniffs: '<sniffle>', groans: '<groan>', yawns: '<yawn>', gasps: '<gasp>'}}, null],
+  [/chatterbox-turbo/i, {only: {...laughs('[laugh]'), chuckles: '[chuckle]', giggles: '[chuckle]', sighs: '[sigh]', coughs: '[cough]', sniffs: '[sniff]', groans: '[groan]', gasps: '[gasp]', 'clears throat': '[clear throat]'}}, null],
   [/minimax[-/]speech-2\.8/i, {only: {...laughs('(laughs)'), chuckles: '(chuckle)', giggles: '(chuckle)', coughs: '(coughs)', 'clears throat': '(clear-throat)', groans: '(groans)', pants: '(pant)', panting: '(pant)', inhales: '(inhale)', 'inhales deeply': '(inhale)', exhales: '(exhale)', 'exhales sharply': '(exhale)', gasps: '(gasps)', sniffs: '(sniffs)', sighs: '(sighs)', 'smacks lips': '(lip-smacking)', sneezes: '(sneezes)'}}],
   [/voxtral-mini-tts-3/i, {only: {...laughs('[laugh]'), 'laughing hysterically': '[laugh hard]', chuckles: '[chuckle]', sighs: '[sigh]', gasps: '[gasp]', sniffs: '[sniff]', coughs: '[cough]', yawns: '[yawn]', 'clears throat': '[throat clearing]', inhales: '[breath]', 'inhales deeply': '[breath]', exhales: '[breath]',
     ...Object.fromEntries(['angry', 'bored', 'confident', 'curious', 'disappointed', 'disgusted', 'excited', 'frustrated', 'happy', 'sad', 'sarcastic', 'surprised', 'tired'].map(x => [x, `[emotion=${x}]`])),
     nervous: '[emotion=anxious]', worried: '[emotion=anxious]', puzzled: '[emotion=confused]', thoughtful: '[emotion=reflective]', commanding: '[emotion=assertive]',
     slow: '[pace=slow]', 'very slow': '[pace=very-slow]', fast: '[pace=fast]', hurried: '[pace=fast]', 'very fast': '[pace=very-fast]'}}],
 ];
-const dialect = v => DIALECTS.find(([test]) => test.test(v.model))?.[1];
+const entry = v => DIALECTS.find(([test]) => test.test(v.model)), dialect = v => entry(v)?.[1];
+export const GUIDES = ['elevenlabs', 'fish-audio', 'inworld'];
 export const usesTags = v => !!dialect(v);
-// How this model writes "[sighs]", or '' when it cannot perform it.
-export function tagWriter(v) {
-  const d = dialect(v);
+function writerOf(d) {
   if (!d) return null;
   const write = tag => { const name = tag.slice(1, -1); return d.only ? d.only[name] || '' : d.names?.[name] || tag; };
   return Object.assign(write, {exact: !!d.exact, open: !!d.open, ipa: !!d.ipa});
 }
+// How this model writes "[sighs]", or '' when it cannot perform it.
+export const tagWriter = v => writerOf(dialect(v));
+// Whether the app once wrote tags for this model in another way.
+export const rewritten = v => entry(v)?.length > 2;
 export const readsIpa = v => !!dialect(v)?.ipa;
 // Whether the model gets the direction beside the words. Without it, only the words and tags carry the performance.
 // NanoGPT names it in a model's settings or description, which is read when the model is chosen and once a day after that.
 const FOLLOWS = /seed-(speech|tts)|gemini.*tts|gpt-4o.*tts|qwen3-tts-(fast|value)|qwen-audio-3\.1-tts-plus/i;
 export const directed = v => v.fields ? !!v.fields.instructions : v.type === 'openrouter' ? !!v.directs : v.type !== 'nano' || (v.directs ?? FOLLOWS.test(v.model));
 // The tags out of `tags` that this model performs.
-export function performed(v, tags) {
+export function performed(v, tags, guides = {}) {
   const write = tagWriter(v), d = dialect(v), can = new Set(write ? [...tags].filter(write) : []);
   if (!d?.open) return Object.assign(can, {told: directed(v)});
-  return Object.assign(can, {open: true, effects: !!d.effects, told: directed(v), listed: new Set(can), has: hearable});
+  return Object.assign(can, {open: true, effects: !!d.effects, told: directed(v), listed: new Set(can), guide: guides[d.guide], has: hearable});
 }
 // A tag in free words: short, and something you can hear.
 const UNHEARD = /\b(music|song|soundtrack|standing|sitting|walking|grinning|smiling|frowning|nodding|pacing|looking|staring|pointing)\b/;
@@ -315,11 +338,15 @@ export function plainKey(v, book, row) {
   const key = JSON.stringify([v.base, takeRequest(v, book, row, null, true), row.version]);
   return key !== takeKey(v, book, row) ? key : null;
 }
-// The key a take had before brackets of the author's own were read aloud. Null when the line has none.
-export function bracketKey(v, book, row) {
-  if (!ownBrackets(row.source).size) return null;
-  const key = JSON.stringify([v.base, takeRequest(v, book, row, tagWriter(v), true), row.version]);
-  return key !== takeKey(v, book, row) ? key : null;
+// Every key a take can have from earlier versions: before the author's own brackets were read aloud, and before this model got the tags it has now.
+// `omitted` says that words in brackets were left out of the recording.
+export function olderKeys(v, book, row) {
+  const own = ownBrackets(row.source).size > 0, writers = [tagWriter(v), ...rewritten(v) ? [writerOf(entry(v)[2])] : []], now = takeKey(v, book, row), found = new Map();
+  for (const write of writers) for (const before of own ? [false, true] : [false]) {
+    const key = JSON.stringify([v.base, takeRequest(v, book, row, write, before), row.version]);
+    if (key !== now && !found.has(key)) found.set(key, {key, omitted: before});
+  }
+  return [...found.values()];
 }
 // Changing anything a voice hears gives the take a new key. Old audio stays available.
 export const takeKey = (v, book, row) => JSON.stringify([v.base, takeRequest(v, book, row), row.version]);

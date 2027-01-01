@@ -8,7 +8,7 @@ This repository is a phone app, Audiobook Studio, in `app/`. Everything else sup
 
 ## What must never break
 
-- **Recordings are filed under the exact request that made them.** `takeKey` in `providers.js` is the service, the whole request and the take number. Anything that changes what `takeRequest` or `spokenText` return for a line that exists, even a space, makes a paid recording look unrecorded. If that is unavoidable, work out the key from before and carry the recordings over, as `plainKey`, `bracketKey` and `adoptTakes` do.
+- **Recordings are filed under the exact request that made them.** `takeKey` in `providers.js` is the service, the whole request and the take number. Anything that changes what `takeRequest` or `spokenText` return for a line that exists, even a space, makes a paid recording look unrecorded. If that is unavoidable, work out the key from before and carry the recordings over, as `plainKey`, `olderKeys`, `adoptOlder` and `adoptTakes` do.
 - **Nobody pays twice without being told.** SpicyAPI can say what became of a request, so it is picked up again. The other services cannot, so a request is noted as `sent` before it goes out, and the app asks before sending it again. A finished download link is kept until the audio is stored.
 - **The author's words reach the voice.** AI replies only point at places in a line and never supply its words. Brackets in the manuscript are words, unless they hold a cue voices know. Use `plainWords`, `cutTags` and `tagCount` for lines, and give `stripTags` the manuscript line.
 - **Messages are true.** Never say something is saved, finished or free unless the code has checked it.
@@ -25,7 +25,9 @@ This repository is a phone app, Audiobook Studio, in `app/`. Everything else sup
 | `audio.js`, `beds.js`, `export.js` | Mixing, built-in sounds, finished files |
 | `import.js`, `figures.js` | Opening books, prices and phone numbers in words |
 | `store.js`, `ui.js`, `update.js`, `sw.js` | Storage and keys, building blocks, updates, offline use |
-| `voices.json`, `voices/`, `tags.md` | Seed voice previews and the tags voices know |
+| `voices.json`, `voices/` | Seed voice previews |
+| `tags-seed.md` | The tags Seed voices perform. Their names are also the shared names in every script |
+| `tags-elevenlabs.md`, `tags-fish-audio.md`, `tags-inworld.md` | What the AI is told about tags for that maker's voices, sent word for word, with examples |
 
 ## If you change one, check the others
 
@@ -38,7 +40,7 @@ Most oversights here were a change made in one place and missed in its twin.
 | One service | All of them, for writing, voices and sounds: `describe`, `voiceModels`, `writerModels`, `soundModels`, `takeRequest` |
 | Recording a line | Also auditions (`hearing`) and made sounds (`soundMaking`): all three pay |
 | Anything that rewrites lines | Run it through `keeping`, so earlier takes stay within reach, and keep `redone` so you can go back |
-| Tags or voice models | `DIALECTS` in `providers.js`, and how tags show in the script, the line editor, Tags and the player |
+| Tags or voice models | `DIALECTS` in `providers.js`, the maker's `tags-` file, and how tags show in the script, the line editor, Tags and the player. Go by the maker's own documentation, never by another maker's list, and look for the model under every name the services give it |
 | Something stored with a book | Backup and restore in `keep.js`, deleting, and Storage |
 | Saving to a folder | Saving to Downloads, and the sentences in `keepLine` |
 | Words on a button | The tests, the README, and the same thing said elsewhere |

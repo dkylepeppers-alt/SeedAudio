@@ -17,6 +17,7 @@ const count = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? o
 const wordsIn = s => s.trim().split(/\s+/).filter(Boolean).length;
 const length = s => { const m = Math.round(wordsIn(s) / 150); return m < 1 ? 'under a minute' : `about ${m} min`; };
 
+const guides = {};
 let settings, tags, demos, books = [], book = null, chapter = null, mixed = null, have = new Set(), working = null;
 let route = {view: 'library', depth: 0};
 
@@ -1107,7 +1108,7 @@ const autoDirect = async redo => {
   }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], redo !== 'performance' && voiceChoices().length && (uncast || book.roles.some(r => !r.voice_id)) && VOICES, STEPS[2], secondPass()], resume: {kind: 'direct', redo: redo || ''}});
 };
 // What the chosen voice model can do with a script. Every request that directs or tags lines goes by this.
-const tagSet = () => Object.assign(P.performed(settings.voice, tags), {name: settings.voice.model && modelName(settings.voice.model), voice: id => { const x = voiceInfo(id); return [x.name, x.sex, x.accent].filter(Boolean).join(', '); }});
+const tagSet = () => Object.assign(P.performed(settings.voice, tags, guides), {name: settings.voice.model && modelName(settings.voice.model), voice: id => { const x = voiceInfo(id); return [x.name, x.sex, x.accent].filter(Boolean).join(', '); }});
 const abilities = () => { const t = tagSet(); return JSON.stringify([!!t.told, !!t.open, !!t.effects, [...t].sort()]); };
 // A script is written for one voice model. This is set once a chapter is directed, and compared when another model is chosen.
 const writtenFor = c => { c.voiceModel = {name: tagSet().name, can: abilities()}; };
@@ -2655,26 +2656,32 @@ async function refile(old, k) {
   if (job) await S.put('jobs', k, job);
 }
 const missingNote = (c, r, take) => c.notes = [...c.notes || [], {text: `Line ${C.speeches(c.rows).indexOf(r) + 1}: “${[...C.ownBrackets(r.source)][0].slice(1, -1)}” may be missing from the recording. Record it again to hear it`, line: r.id, take}];
-// Words in the author's own brackets were once taken for tags. Recordings from then stay with their lines, and the check list says which ones to hear again.
-async function adoptBrackets(v, again) {
-  const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + ' brackets';
+// Recordings from before a change in what is sent stay with their lines. Where that left out words in the author's own brackets, the check list says which ones to hear again.
+async function adoptOlder(v, again) {
+  const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + ' brackets' + (P.rewritten(v) ? ' and tags' : '');
   if (done.includes(id) && !again) return;
+  const jobs = new Set(await S.keysOf('jobs'));
   for (const b of books) for (const c of b.chapters) {
     let changed = false;
     for (const r of C.speeches(c.rows)) {
-      if (!r.role || !C.ownBrackets(r.source).size) continue;
-      const old = P.bracketKey(v, b, r), k = P.takeKey(v, b, r);
-      if (old && have.has(old) && !have.has(k)) {
-        await refile(old, k);
-        missingNote(c, r, k);
-        changed = true;
+      if (!r.role) continue;
+      const now = P.takeKey(v, b, r), older = have.has(now) ? [] : P.olderKeys(v, b, r), old = older.find(x => have.has(x.key));
+      // Bought but not here yet: it is still fetched, or asked about, and never bought again in silence.
+      const open = !old && !jobs.has(now) && older.find(x => jobs.has(x.key)), job = open && await S.get('jobs', open.key);
+      if (job?.taskId || job?.link || job?.sent) {
+        await S.put('jobs', now, job);
+        if (open.omitted) { missingNote(c, r, now); changed = true; }
+      }
+      if (old) {
+        await refile(old.key, now);
+        if (old.omitted) { missingNote(c, r, now); changed = true; }
       }
       for (const t of r.takes || []) {
-        const as = putBack({...r}, t), now = P.takeKey(v, b, as);
-        if (t.key === now || P.bracketKey(v, b, as) !== t.key || !have.has(t.key)) continue;
+        const as = putBack({...r}, t), k = P.takeKey(v, b, as), was = t.key !== k && have.has(t.key) && P.olderKeys(v, b, as).find(x => x.key === t.key);
+        if (!was) continue;
         // Shown once this earlier take is the one in use.
-        if (!have.has(now)) { await refile(t.key, now); missingNote(c, r, now); }
-        t.key = now; changed = true;
+        if (!have.has(k)) { await refile(t.key, k); if (was.omitted) missingNote(c, r, k); }
+        t.key = k; changed = true;
       }
     }
     if (changed) await S.put('books', b.id, b);
@@ -2683,7 +2690,7 @@ async function adoptBrackets(v, again) {
 }
 // Only Seed voices used to get tags. Lines recorded with another model before that stay recorded, once per model.
 async function adoptTakes(v, again) {
-  await adoptBrackets(v, again);
+  await adoptOlder(v, again);
   const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + (/fish-audio\/s3/i.test(v.model) ? ' tags' : ''); // Fish S3 got its tags later than the rest.
   if (done.includes(id) && !again) return;
   for (const b of books) for (const c of b.chapters) for (const r of C.speeches(c.rows)) {
@@ -2912,7 +2919,8 @@ $('tell').onclick = async () => { await Notification.requestPermission(); $('tel
 addEventListener('beforeunload', e => { if (working) e.preventDefault(); });
 
 try {
-  [demos, tags] = await Promise.all([fetch('voices.json').then(r => r.json()), fetch('tags.md').then(r => r.text()).then(C.parseTags).then(C.knowTags)]);
+  [demos, tags] = await Promise.all([fetch('voices.json').then(r => r.json()), fetch('tags-seed.md').then(r => r.text()).then(C.parseTags).then(C.knowTags)]);
+  for (const [k, md] of await Promise.all(P.GUIDES.map(async k => [k, await (await fetch(`tags-${k}.md`)).text()]))) guides[k] = C.readGuide(md);
   await S.vault.load();
   books = await S.all('books');
   have = new Set((await S.keysOf('audio')).filter(k => !k.startsWith('mix ')));

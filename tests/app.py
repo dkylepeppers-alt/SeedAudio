@@ -90,7 +90,8 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   same([...P.performed({model: 'minimax/speech-2.8-hd/text-to-speech'}, tags)].join(), '[sighs]');
   same([...P.performed({model: 'tts-1'}, tags)].length + '', '0');
   // ElevenLabs and Fish Audio take tags in anyone's words, and ElevenLabs also makes sounds. Other voices never hear those tags.
-  const nano = model => ({type: 'nano', model}), free = P.performed(nano('elevenlabs/eleven-v4'), tags), fish = P.performed(nano('fish-audio/s3-pro'), tags);
+  const guides = Object.fromEntries(await Promise.all(P.GUIDES.map(async k => [k, C.readGuide(await (await fetch(`tags-${k}.md`)).text())]))), shared = C.parseTags(await (await fetch('tags-seed.md')).text());
+  const nano = model => ({type: 'nano', model}), free = P.performed(nano('elevenlabs/eleven-v4'), tags, guides), fish = P.performed(nano('fish-audio/s3-pro'), tags, guides);
   same([free.open, free.effects, free.told, fish.open, fish.effects, P.performed({model: C.SEED}, tags).open].join(), 'true,true,false,true,false,');
   const er = {id: 't0001', role: 'Ann', source: '“Wait. Who is there?”', version: 1};
   C.applyDirection([er], C.readLines('{"id":"t1","instructions":"Afraid.","tags":[{"tag":"Low, gravelly voice","before":"Wait"},{"tag":"door slams","before":"Who is"},{"tag":"tense music","before":"there"},{"tag":"sighs","before":"END"}]}'), free);
@@ -99,8 +100,26 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   same(C.spokenText(er, {}, P.tagWriter(nano('elevenlabs/eleven-v4'))), '[low gravelly voice] Wait. [door slams] Who is there? [sighs]');
   same(C.spokenText(er, {}, P.tagWriter({model: C.SEED})), 'Wait. Who is there?[sighs]');
   same(C.spokenText(er, {}, P.tagWriter(nano('gemini-3.1-flash-tts-preview'))), 'Wait. Who is there? [sighs]');
-  const ask = (t, rows = [er]) => C.directPrompt({roles: []}, rows, rows, t), told = P.performed({type: 'spicy', model: 'elevenlabs/v4/text-to-speech', fields: {instructions: true}}, tags);
+  const ask = (t, rows = [er]) => C.directPrompt({roles: []}, rows, rows, t), told = P.performed({type: 'spicy', model: 'elevenlabs/v4/text-to-speech', fields: {instructions: true}}, tags, guides);
   same([ask(free).includes('door slams'), ask(free).includes('It hears only the words and the tags'), ask(told).includes('It hears only the words'), ask(fish).includes('door slams'), ask(tags).includes('Allowed tags: whispering')].join(), 'true,true,false,false,true');
+  // Each maker's own file says how its voices take tags, and lists tags from that maker and not from Seed.
+  const steer = P.performed(nano('inworld/realtime-tts-2'), tags, guides);
+  for (const k of P.GUIDES) {
+    if (guides[k].advice.length < 300 || guides[k].known.length < 20 || /people who work|^#/m.test(guides[k].advice)) throw Error('The guidance for ' + k + ' cannot be read');
+    for (const t of guides[k].known) if (!P.hearable(t)) throw Error(k + ' lists ' + t + ', which the app would leave out');
+  }
+  same([ask(free), ask(free), ask(steer), ask(fish), ask(fish)].map((t, i) => t.includes(['gunshot, applause', 'in pain', 'lasts until the next one', 'in a hurry tone', 'gunshot'][i])).join(), 'true,false,true,true,false');
+  for (const x of ['elevenlabs/v4/text-to-speech', 'elevenlabs/eleven-v4-turbo', 'Elevenlabs-V3', 'elevenlabs/eleven-v3-conversational']) same(P.performed(nano(x), tags, guides).guide, guides.elevenlabs);
+  // The same model goes by other names at other services. Whatever it is called, it takes its tags, and only its maker's.
+  const hears = {'x-ai/grok-voice-tts-1.0': '[sigh]', 'xai-tts': '[sigh]', 'inworld/inworld-tts-2': '[sigh]', 'inworld/inworld-tts-2-flash': '[sigh]', 'heygen/voice-1/text-to-speech': '[sighs]', 'heygen/heygen-voice-1-turbo:free': '[sighs]', 'qwen-audio-3.1-tts-plus': '[sighing]', 'alibaba/qwen-audio-3.0-tts-flash/text-to-speech': '[sighing]', 'qwen/qwen-audio-3.1-tts-next': '', 'canopylabs/orpheus-3b-0.1-ft': '<sigh>', 'resembleai/chatterbox-turbo': '[sigh]', 'resembleai/chatterbox-multilingual': ''};
+  for (const [model, sigh] of Object.entries(hears)) same(model + P.tagWriter({model})?.('[sighs]'), model + (sigh || undefined));
+  same([...P.performed({model: 'heygen/heygen-voice'}, shared)].filter(t => ['[in pain]', '[weak]', '[whispering]'].includes(t)).join(), '[whispering]');
+  // Recordings from before such a change are found by what was sent then. Models that did not change have nothing older.
+  const bk = {roles: [{name: 'Ann', voice_id: 'v'}], pronunciation: {}}, had = model => P.olderKeys({...nano(model), base: 'b'}, bk, cues).map(x => JSON.parse(x.key)[1].input).join('|');
+  same(had('heygen/heygen-voice'), '[whispering] Go now. [sighs] [sad] [tired] Please, [wheezing] Ann.');
+  same(had('qwen-audio-3.1-tts-plus'), 'Go  now. Please, Ann.');
+  same(had('elevenlabs/eleven-v4') + had('fish-audio/s3-pro') + had('xai-tts') + had(C.SEED), '');
+  same(had('inworld/realtime-tts-2'), '');
   // A voice that makes sounds is asked for them in narration too. Other voices keep plain narration free of tags.
   const again = t => C.tagPrompt({roles: []}, [er], [er], t, true);
   same([free, told, fish, tags].map(t => [ask(t).includes('narration above all'), ask(t).includes('Plain narration needs none') || ask(t).includes('Most lines need none'), again(t).includes('What does the scene itself sound like')].join('/')).join(), 'true/false/true,true/false/true,false/true/false,false/true/false');

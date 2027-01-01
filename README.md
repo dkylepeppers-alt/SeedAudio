@@ -20,7 +20,7 @@ If a recording is interrupted, record again. Finished lines are kept. With Spicy
 
 - **While it works** you can browse the app or switch to another. It reconnects after a dropped connection, asks again for parts of a reply that are missing, and offers to continue if the phone closes it. AI writing starts without a price. The book menu shows what it cost.
 - **Dividers and figures:** “* * *” and “-----” become pauses, and “$1,000” is read as “one thousand dollars”. Every reading can be changed under **Tools > Pronunciation**.
-- **Made for your voices:** directions and tags are written for the voice model you chose. ElevenLabs and Fish Audio take tags in plain language, ElevenLabs can make a sound as it speaks, such as “[door slams]”, and Eleven v4 reads exact sounds in IPA.
+- **Made for your voices:** directions and tags are written for the voice model you chose. Each voice gets tags from its own maker’s list. ElevenLabs, Fish Audio and Inworld take tags in plain language, ElevenLabs can make a sound as it speaks, such as “[door slams]”, and Eleven v4 reads exact sounds in IPA.
 - **Words in brackets** in your manuscript, such as a sign that says “[keep out]”, are read aloud. Only cues that voices know, such as “[sighs]”, are performed.
 - **More tags:** **Tools > Tags** on the Script tab runs an optional second pass that only adds tags.
 - **The wand** beside a box improves what you wrote, or writes it for you.

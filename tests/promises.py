@@ -34,7 +34,7 @@ WORDS = r"""Promise.all([import('./core.js'), import('./providers.js')]).then(([
   // Lines without such brackets ask for exactly what they always did, so what was paid for stays theirs.
   const b = {roles: [{name: 'Ann', voice_id: 'v'}], pronunciation: {}}, v = {type: 'nano', base: 'https://nano-gpt.com/api/v1', model: 'gpt-4o-mini-tts'};
   same(P.takeKey(v, b, row('Plain.', '[quiet]Plain.')), JSON.stringify([v.base, {model: v.model, voice: 'v', input: 'Plain.', instructions: 'Calm.'}, 1]));
-  same([P.bracketKey(v, b, row('Plain.')), JSON.parse(P.bracketKey(v, b, row('It read [keep out].')))[1].input], [null, 'It read .']);
+  same([P.olderKeys(v, b, row('Plain.')), P.olderKeys(v, b, row('It read [keep out].')).map(x => [JSON.parse(x.key)[1].input, x.omitted])], [[], [['It read .', true]]]);
   // The short sample is short, and has the most voices it can.
   const long = (role, n) => ({role, source: 'word '.repeat(n).trim()}), rows = [long('Narrator', 170), long('Narrator', 170), long('Narrator', 20), long('Ann', 10), long('Bo', 10), long('Narrator', 170)];
   same(C.sampleRows(rows).map(x => rows.indexOf(x)), [2, 3, 4]);
@@ -282,8 +282,8 @@ def main():
 
         # A recording from before brackets were read aloud stays with its line, and the app says which one to hear again.
         db("""const [b] = await get('books'), C = await import('./core.js'), P = await import('./providers.js'), s = await get('kv', 'settings'), r = b.chapters[0].rows[0];
-            C.knowTags(C.parseTags(await (await fetch('tags.md')).text()));
-            const t = d.transaction(['audio', 'kv'], 'readwrite'), now = P.takeKey(s.voice, b, r), old = P.bracketKey(s.voice, b, r), q = t.objectStore('audio').get(now);
+            C.knowTags(C.parseTags(await (await fetch('tags-seed.md')).text()));
+            const t = d.transaction(['audio', 'kv'], 'readwrite'), now = P.takeKey(s.voice, b, r), old = P.olderKeys(s.voice, b, r)[0].key, q = t.objectStore('audio').get(now);
             q.onsuccess = () => { t.objectStore('audio').put(q.result, old); t.objectStore('audio').delete(now); t.objectStore('kv').delete('adopted'); };
             await new Promise(ok => { t.oncomplete = ok; });""")
         pg.reload()
@@ -296,7 +296,7 @@ def main():
         # The same goes for one from before its voice model got tags.
         keep = db("return [await get('books'), await get('kv', 'settings')];")
         db("""const [b] = await get('books'), C = await import('./core.js'), P = await import('./providers.js'), s = await get('kv', 'settings'), c = b.chapters[0];
-            C.knowTags(C.parseTags(await (await fetch('tags.md')).text()));
+            C.knowTags(C.parseTags(await (await fetch('tags-seed.md')).text()));
             s.voice.model = 'Elevenlabs-V3'; c.notes = []; c.rows[0].text = '[sighs]' + c.rows[0].source;
             const old = P.plainKey(s.voice, b, c.rows[0]), any = (await get('audio'))[0];
             if (!old) throw Error('This line has no older key');
@@ -305,6 +305,24 @@ def main():
         tap("1 to check")
         seen("“keep out” may be missing from the recording")
         tap("Close")
+        # A voice model that got its own tags later keeps what was recorded and bought before.
+        db("""const [b] = await get('books'), C = await import('./core.js'), P = await import('./providers.js'), s = await get('kv', 'settings'), rows = C.speeches(b.chapters[0].rows);
+            C.knowTags(C.parseTags(await (await fetch('tags-seed.md')).text()));
+            s.voice.model = 'heygen/heygen-voice'; b.chapters[0].notes = [];
+            for (const r of rows) { r.text = '[whispering]' + C.unquote(r.source).replace(/[[\]]/g, ''); delete r.takes; }
+            rows[0].source = rows[0].source.replace(/[[\]]/g, '');
+            const old = r => { const k = P.olderKeys(s.voice, b, r).map(x => x.key); if (k.length !== 1 || !k[0].includes('[whispering]')) throw Error(k.join()); return k[0]; };
+            const any = (await get('audio'))[0]; for (const k of await keys('audio')) await new Promise(ok => { const t = d.transaction('audio', 'readwrite'); t.objectStore('audio').delete(k); t.oncomplete = ok; });
+            await put('audio', old(rows[0]), any); await put('jobs', old(rows[1]), {sent: 1});
+            await put('books', 'b', b); await put('kv', 'settings', s);""")
+        pg.reload()
+        pg.get_by_role("button", name="Play this line").first.wait_for()
+        assert pg.get_by_role("button", name="Play this line").count() == 1
+        pg.locator(".line", has_text="Stay back").click()
+        tap("Record this line")
+        seen("the answer never arrived")
+        tap("Cancel")
+        pg.keyboard.press("Escape")
         # Without a voice model, a chat app would cast and tag for nobody, so the app asks for one first.
         db("const s = await get('kv', 'settings'), P = await import('./providers.js'); s.voice = P.NONE.voice; await put('kv', 'settings', s);")
         pg.reload()

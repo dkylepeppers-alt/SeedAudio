@@ -1,5 +1,7 @@
 # Seed TTS 3.0 audio controls
 
+The app reads the four lists of tags below. They are what Seed voices perform, and the names a script uses for tags that several voices share. `providers.js` says how each other voice writes them. ElevenLabs, Fish Audio and Inworld have guidance of their own, in the `tags-` files beside this one.
+
 Choose the profile from the destination. Core and full are local names used by the checker. They are never sent to the service.
 
 | Destination | Profile | Submission |
