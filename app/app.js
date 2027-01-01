@@ -17,6 +17,7 @@ const count = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? o
 const wordsIn = s => s.trim().split(/\s+/).filter(Boolean).length;
 const length = s => { const m = Math.round(wordsIn(s) / 150); return m < 1 ? 'under a minute' : `about ${m} min`; };
 
+const guides = {};
 let settings, tags, demos, books = [], book = null, chapter = null, mixed = null, have = new Set(), working = null;
 let route = {view: 'library', depth: 0};
 
@@ -1107,7 +1108,7 @@ const autoDirect = async redo => {
   }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], redo !== 'performance' && voiceChoices().length && (uncast || book.roles.some(r => !r.voice_id)) && VOICES, STEPS[2], secondPass()], resume: {kind: 'direct', redo: redo || ''}});
 };
 // What the chosen voice model can do with a script. Every request that directs or tags lines goes by this.
-const tagSet = () => Object.assign(P.performed(settings.voice, tags), {name: settings.voice.model && modelName(settings.voice.model), voice: id => { const x = voiceInfo(id); return [x.name, x.sex, x.accent].filter(Boolean).join(', '); }});
+const tagSet = () => Object.assign(P.performed(settings.voice, tags, guides), {name: settings.voice.model && modelName(settings.voice.model), voice: id => { const x = voiceInfo(id); return [x.name, x.sex, x.accent].filter(Boolean).join(', '); }});
 const abilities = () => { const t = tagSet(); return JSON.stringify([!!t.told, !!t.open, !!t.effects, [...t].sort()]); };
 // A script is written for one voice model. This is set once a chapter is directed, and compared when another model is chosen.
 const writtenFor = c => { c.voiceModel = {name: tagSet().name, can: abilities()}; };
@@ -2655,35 +2656,62 @@ async function refile(old, k) {
   if (job) await S.put('jobs', k, job);
 }
 const missingNote = (c, r, take) => c.notes = [...c.notes || [], {text: `Line ${C.speeches(c.rows).indexOf(r) + 1}: “${[...C.ownBrackets(r.source)][0].slice(1, -1)}” may be missing from the recording. Record it again to hear it`, line: r.id, take}];
-// Words in the author's own brackets were once taken for tags. Recordings from then stay with their lines, and the check list says which ones to hear again.
-async function adoptBrackets(v, again) {
-  const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + ' brackets';
+// Recordings from before a change in what is sent stay with their lines. Where that left out words in the author's own brackets, the check list says which ones to hear again.
+async function adoptOlder(v, again) {
+  const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + ' older';
   if (done.includes(id) && !again) return;
-  for (const b of books) for (const c of b.chapters) {
-    let changed = false;
-    for (const r of C.speeches(c.rows)) {
-      if (!r.role || !C.ownBrackets(r.source).size) continue;
-      const old = P.bracketKey(v, b, r), k = P.takeKey(v, b, r);
-      if (old && have.has(old) && !have.has(k)) {
-        await refile(old, k);
-        missingNote(c, r, k);
-        changed = true;
+  const jobs = new Set(await S.keysOf('jobs')), heard = new Set();
+  // Auditions and earlier castings were paid for too, so every voice that was ever used with this model counts.
+  for (const k of new Set([...have, ...jobs])) {
+    if (!k.startsWith('["')) continue;
+    const [base, req] = JSON.parse(k);
+    if (base === v.base && req?.model === v.model) heard.add(req.voice ?? req.input?.voice_id);
+  }
+  // Files what `row` has under an older key, and says whether that leaves out words.
+  const carry = async (b, row) => {
+    const now = P.takeKey(v, b, row), older = have.has(now) ? [] : P.olderKeys(v, b, row), old = older.find(x => have.has(x.key));
+    if (old) { await refile(old.key, now); return old.omitted && now; }
+    // Bought but not here yet: it is still fetched, or asked about, and never bought again in silence.
+    const open = !jobs.has(now) && older.find(x => jobs.has(x.key)), job = open && await S.get('jobs', open.key);
+    if (!job?.taskId && !job?.link && !job?.sent && !job?.pending) return;
+    // A submission that was never confirmed is only recognised when it is sent again exactly as it was.
+    await S.put('jobs', now, {...job, ...job.pending && {req: JSON.parse(open.key)[1]}});
+    jobs.add(now);
+    return open.omitted && now;
+  };
+  for (const b of books) {
+    const cast = (name, voice) => ({...b, roles: b.roles.map(x => x.name === name ? {...x, voice_id: voice} : x)});
+    for (const c of b.chapters) {
+      let changed = false;
+      for (const r of C.speeches(c.rows)) {
+        if (!r.role) continue;
+        const forms = [r, ...(r.takes || []).map(t => putBack({...r}, t))].filter(x => P.olderKeys(v, b, x).length);
+        if (!forms.length) continue;
+        for (const voice of new Set([b.roles.find(x => x.name === r.role)?.voice_id, ...heard])) {
+          const as = cast(r.role, voice), lost = forms.includes(r) && await carry(as, r);
+          if (lost) { missingNote(c, r, lost); changed = true; }
+          for (const t of r.takes || []) {
+            const x = putBack({...r}, t), by = cast(x.role, voice), k = P.takeKey(v, by, x), was = t.key !== k && have.has(t.key) && P.olderKeys(v, by, x).find(o => o.key === t.key);
+            if (!was) continue;
+            // Shown once this earlier take is the one in use.
+            if (!have.has(k)) { await refile(t.key, k); if (was.omitted) missingNote(c, r, k); }
+            t.key = k; changed = true;
+          }
+        }
       }
-      for (const t of r.takes || []) {
-        const as = putBack({...r}, t), now = P.takeKey(v, b, as);
-        if (t.key === now || P.bracketKey(v, b, as) !== t.key || !have.has(t.key)) continue;
-        // Shown once this earlier take is the one in use.
-        if (!have.has(now)) { await refile(t.key, now); missingNote(c, r, now); }
-        t.key = now; changed = true;
-      }
+      if (changed) await S.put('books', b.id, b);
     }
-    if (changed) await S.put('books', b.id, b);
+    // Someone with no lines yet auditions with a borrowed one.
+    for (const role of b.roles) {
+      const line = auditionLine(role, b);
+      if (line && line.role !== role.name) for (const voice of heard) await carry(cast(role.name, voice), {...line, role: role.name, instructions: ''});
+    }
   }
   await S.put('kv', 'adopted', [...new Set([...done, id])]);
 }
 // Only Seed voices used to get tags. Lines recorded with another model before that stay recorded, once per model.
 async function adoptTakes(v, again) {
-  await adoptBrackets(v, again);
+  await adoptOlder(v, again);
   const done = await S.get('kv', 'adopted') || [], id = v.base + ' ' + v.model + (/fish-audio\/s3/i.test(v.model) ? ' tags' : ''); // Fish S3 got its tags later than the rest.
   if (done.includes(id) && !again) return;
   for (const b of books) for (const c of b.chapters) for (const r of C.speeches(c.rows)) {
@@ -2912,7 +2940,8 @@ $('tell').onclick = async () => { await Notification.requestPermission(); $('tel
 addEventListener('beforeunload', e => { if (working) e.preventDefault(); });
 
 try {
-  [demos, tags] = await Promise.all([fetch('voices.json').then(r => r.json()), fetch('tags.md').then(r => r.text()).then(C.parseTags).then(C.knowTags)]);
+  [demos, tags] = await Promise.all([fetch('voices.json').then(r => r.json()), fetch('tags-seed.md').then(r => r.text()).then(C.parseTags).then(C.knowTags)]);
+  for (const [k, md] of await Promise.all(P.GUIDES.map(async k => [k, await (await fetch(`tags-${k}.md`)).text()]))) guides[k] = C.readGuide(md);
   await S.vault.load();
   books = await S.all('books');
   have = new Set((await S.keysOf('audio')).filter(k => !k.startsWith('mix ')));

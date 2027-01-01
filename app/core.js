@@ -140,14 +140,15 @@ export function noteFree(row, tags) {
 }
 const freeIn = row => (row.text?.match(TAG) || []).filter(t => row.free?.includes(t)).map(t => t.slice(1, -1));
 
+// The guidance for one maker's voices, from its own file: what the AI is told, and examples from the maker's list.
+export const readGuide = md => {
+  const part = name => md.split(/^## /m).find(x => x.startsWith(name + '\n'))?.slice(name.length).trim() || '';
+  return {advice: part('What the AI is told'), known: [...parseTags('## ' + part('Tags known to work'))]};
+};
 // What a voice that takes any wording is told about its tags.
-const openTags = tags => `This voice takes plain-language tags. Write your own, in one to five lowercase words with no punctuation. Each one must be something a listener hears:
-  - how the words are said: warmly, low gravelly voice, rushed, barely holding back tears, strong french accent
-  - a human sound or a pause: laughs softly, shaky breath, gulps, long pause
-${tags.effects ? `  - a sound of the scene: door slams, gunshot, gentle footsteps, leaves rustling. It is made together with the voice, so put it exactly where it is heard. Go through every line for these, narration above all, since that is where doors shut, glasses are set down and phones ring. Tag each distinct sound the text says or clearly implies happens at that moment, right after the words that tell of it, up to two in a line. Small everyday sounds count. Leave out a sound that is only remembered, imagined, denied or talked about, and add none to a line that has "sound_after". No music and no background that goes on under the words.
-` : ''}  Describe the voice plainly so a manner is not taken for a noise. Never tag what can only be seen, such as a grin.${tags.told ? '' : `
+const openTags = tags => `${tags.guide?.advice || 'This voice takes plain-language tags. Write your own, in one to five lowercase words with no punctuation, each something a listener hears.'}${tags.told ? '' : `
   When a line should not sound neutral, open it with a tag that carries the heart of the delivery. If a character has an accent their voice lacks, put it in a tag at the start of every line of theirs.`}
-  Tags known to work: ${[...tags].map(t => t.slice(1, -1)).join(', ')}`;
+  Tags known to work: ${(tags.guide?.known || [...tags]).map(t => t.slice(1, -1)).join(', ')}`;
 
 // A deleted line stays in the script, marked `cut`, so it can be brought back where it was.
 export const speeches = rows => rows.filter(r => !r.break && !r.cut);
