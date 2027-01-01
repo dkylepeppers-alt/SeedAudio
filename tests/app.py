@@ -13,7 +13,7 @@ SHOTS = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 KEY = "test-key-123456"
 NANO_KEY = "nano-key-654321"
 ROUTER_KEY = "router-key-24680"
-TEXT = (ROOT / "examples/Signal/01/source.txt").read_text(encoding="utf-8").replace("\n*\n", "\n* * *\n")
+TEXT = (ROOT / "tests/signal.txt").read_text(encoding="utf-8").replace("\n*\n", "\n* * *\n")
 assert "* * *" in TEXT
 HEADERS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key"}
 

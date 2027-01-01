@@ -69,4 +69,4 @@ The browser catalog is a curated snapshot of English voice previews from the pub
 - [Task lifecycle](https://docs.spicyapi.ai/docs/tasks)
 - [Retry and replay behavior](https://docs.spicyapi.ai/docs/idempotency)
 
-The optional tests/browser.py requires Python Playwright and Chromium. Install both with the commands in [CONTRIBUTING.md](../CONTRIBUTING.md) or set CHROMIUM to an existing browser executable. The test intercepts network requests locally. The regular smoke test needs neither browser dependency.
+The optional tests/browser.py requires Python Playwright and Chromium. Install both with the commands in [CONTRIBUTING.md](../../CONTRIBUTING.md) or set CHROMIUM to an existing browser executable. The test intercepts network requests locally. The regular smoke test needs neither browser dependency.

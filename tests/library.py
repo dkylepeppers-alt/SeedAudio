@@ -770,7 +770,7 @@ def main():
             pg.evaluate("async () => { " + DB + """ const t = d.transaction(['books', 'audio', 'kv'], 'readwrite'); for (const s of ['books', 'audio', 'kv']) t.objectStore(s).clear(); await new Promise(r => { t.oncomplete = r; }); }""")
             pg.goto(f"http://localhost:{server.server_port}/?sample")
             calls = len(fake.calls)
-            tap("Hear a sample")
+            tap("Hear a demo")
             pg.locator(".wave").wait_for()
             tap("Play")
             pg.locator('.go[aria-label="Pause"]').wait_for()

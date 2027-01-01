@@ -1,7 +1,10 @@
 name: Publish app
 
 on:
-  push:
+  # Phones get a new version only after the tests have passed on main.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -15,12 +18,15 @@ concurrency:
 
 jobs:
   publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - run: python3 tools/build_app.py
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

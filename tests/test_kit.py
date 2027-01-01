@@ -1,4 +1,4 @@
-"""Pytest entry point: runs the standalone checks and catches drift between copies."""
+"""Pytest entry point: runs the standalone checks, and catches drift between copies and guides that name what is gone."""
 import json
 import os
 import re
@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+KIT = ROOT / "terminal"
 HANDOFF_PARTS = [
     "AGENTS.md",
     "docs/PLAN.md",
@@ -24,7 +25,7 @@ HANDOFF_PARTS = [
 
 
 def read(name):
-    return (ROOT / name).read_text(encoding="utf-8")
+    return (KIT / name).read_text(encoding="utf-8")
 
 
 def run(script):
@@ -33,10 +34,10 @@ def run(script):
 
 
 def test_smoke():
-    run("tests/smoke.py")
+    run("terminal/tests/smoke.py")
 
 
-@pytest.mark.parametrize("script", ["tests/browser.py", "tests/app.py", "tests/library.py", "tests/updates.py"])
+@pytest.mark.parametrize("script", ["tests/app.py", "tests/library.py", "tests/promises.py", "tests/updates.py", "terminal/tests/browser.py"])
 def test_in_browser(script):
     sync_api = pytest.importorskip("playwright.sync_api")
     if not os.getenv("CHROMIUM"):
@@ -59,3 +60,14 @@ def test_voice_catalogs_match():
     for v in voices:
         row = " | ".join(v[k] for k in ("id", "name", "sex", "accent", "kind", "note"))
         assert f"| {row} |" in handoff
+
+
+def test_guide_names_what_exists():
+    """The guide is only useful while the functions and files it points at are there."""
+    guide = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    code = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "app").glob("*.js"))
+    for name in re.findall(r"`([^`]+)`", guide):
+        if "/" in name or "." in name:
+            assert any((base / name).exists() for base in (ROOT, ROOT / "app")), f"AGENTS.md names {name}"
+        else:
+            assert re.search(rf"\b{re.escape(name)}\b", code), f"AGENTS.md names {name}"
