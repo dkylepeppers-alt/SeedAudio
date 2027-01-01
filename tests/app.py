@@ -476,7 +476,8 @@ def main():
         tap("Prepare with AI")
         # The voices are still missing, so the app asks at the moment it needs them, at the service you already use.
         pg.get_by_role("heading", name="Voices").wait_for()
-        pg.get_by_role("button", name="SpicyAPI", exact=True, pressed=True).wait_for()
+        assert pg.locator("dialog[open]").last.locator('[aria-pressed="true"]').count() == 0  # No service is filled in for you.
+        row("^SpicyAPI")
         snap("pick-voices")
         row("^Seed Speech 3.0")
         heading("Finding your characters")
@@ -789,7 +790,7 @@ def main():
         tap("Hear Anneliese")
         pg.locator("dialog .playing").wait_for()
         assert len(fake.tasks) == before + 1, "A sample is bought once"
-        pg.get_by_role("button", name=re.compile("^Anneliese ?Female · English$")).click()
+        pg.get_by_role("button", name=re.compile("^Anneliese ?Female · English ?Kept on your phone, free to play$")).click()
         tap("Use Anneliese")
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()

@@ -4,8 +4,9 @@ import {zip, unzip} from './zip.js';
 
 const DIR = 'Audiobook Studio backup';
 export const canFolder = () => typeof window.showDirectoryPicker === 'function';
+// was: what the last copy to Downloads started from, so that copy can be made again.
 // mode: '', 'folder' or 'downloads'. takes: recordings already saved. files: finished chapters already saved, by chapter.
-const FRESH = {mode: '', handle: null, takes: [], files: {}, sounds: {}, books: '', mark: '', index: 0, at: 0, part: 0, later: 0};
+const FRESH = {mode: '', handle: null, takes: [], files: {}, sounds: {}, books: '', mark: '', index: 0, at: 0, part: 0, later: 0, was: null};
 export const state = {...FRESH, paused: false, gone: false, busy: false, error: '', asked: false};
 let source, notice = () => {}, timer = 0, dirty = false, running = null, asking = null;
 
@@ -80,12 +81,33 @@ async function soundFiles(root) {
   for (const as of Object.values(was)) if (!keep.has(as)) await erase(root, ['Your sounds', as]);
   state.sounds = want;
 }
+// Folders do not tell large and small letters apart.
+const spot = path => path.join('/').toLowerCase();
+// Every finished chapter gets a file of its own, also when two share a name. One that has a name keeps it.
+function allocate(list) {
+  const here = new Set(list.map(f => f.id)), still = source.chapters?.(), taken = new Set(), out = new Map(), count = new Map();
+  for (const f of Object.values(state.files)) count.set(spot(f.path), (count.get(spot(f.path)) || 0) + 1);
+  for (const [id, f] of Object.entries(state.files)) {
+    // Two chapters in one file, from before names were checked: nobody knows whose it is, so both are saved again.
+    if (count.get(spot(f.path)) > 1) f.sig = ''; else if (!here.has(id) && (!still || still.has(id))) taken.add(spot(f.path));
+  }
+  const nth = (f, n) => [safe(f.book), safe(f.name) + (n > 1 ? ` (${n})` : '') + '.mp3'];
+  const give = (f, path) => { taken.add(spot(path)); out.set(f.id, path); };
+  for (const f of list) {
+    const was = state.files[f.id], base = spot(nth(f, 1)).slice(0, -4);
+    if (was && !taken.has(spot(was.path)) && spot(was.path).startsWith(base) && /^( \(\d+\))?\.mp3$/.test(spot(was.path).slice(base.length)) && was.path[0] === safe(f.book)) give(f, was.path);
+  }
+  for (const f of list) if (!out.has(f.id)) { let n = 1; while (taken.has(spot(nth(f, n)))) n++; give(f, nth(f, n)); }
+  return out;
+}
 async function toFolder() {
-  const root = state.handle, {keys, map} = await inspect(), had = new Set(state.takes), now = new Set(Object.keys(map));
+  const root = state.handle, {keys, map} = await inspect(), now = new Set(Object.keys(map));
   const data = source.books();
   // An empty app never overwrites or clears a backup.
   if (!data.count) return;
   if (!looked) await look(root);
+  // Only after looking: what is gone from the folder is saved again.
+  const had = new Set(state.takes);
   if (data.text !== state.books) { await write(root, [DIR, 'books.json'], new Blob([data.text], {type: 'application/json'})); state.books = data.text; }
   let fresh = 0;
   for (const key of keys) {
@@ -103,13 +125,14 @@ async function toFolder() {
   state.takes = [...had];
   if (fresh || old.length || state.index !== keys.length) { await write(root, [DIR, 'recordings.json'], json(map)); state.index = keys.length; }
   await soundFiles(root);
-  for (const f of await source.finished()) {
-    const path = [safe(f.book), safe(f.name) + '.mp3'], was = state.files[f.id];
-    if (was?.sig === f.sig && was.path.join('/') === path.join('/')) continue;
+  const done = await source.finished(), paths = allocate(done);
+  for (const f of done) {
+    const path = paths.get(f.id), was = state.files[f.id];
+    if (was?.sig === f.sig && spot(was.path) === spot(path)) continue;
     await write(root, path, await f.make());
-    // A renamed chapter replaces its old file, unless another chapter has taken that name.
-    if (was && was.path.join('/') !== path.join('/') && !Object.entries(state.files).some(([id, x]) => id !== f.id && x.path.join('/') === was.path.join('/'))) await erase(root, was.path);
     state.files[f.id] = {sig: f.sig, path};
+    // A renamed chapter replaces its old file, unless another chapter has that name now.
+    if (was && spot(was.path) !== spot(path) && ![...paths.values()].some(x => spot(x) === spot(was.path)) && !Object.entries(state.files).some(([id, x]) => id !== f.id && spot(x.path) === spot(was.path))) await erase(root, was.path);
   }
   state.at = Date.now();
   await remember();
@@ -129,15 +152,18 @@ const stamp = () => new Date().toLocaleDateString('en-CA');
 async function toDownloads() {
   const {count, mark} = source.books();
   if (!count) return;
-  const got = await pack(new Set(state.takes));
+  const got = await pack(new Set(state.takes)), was = {takes: state.takes, mark: state.mark, files: {...state.files}};
+  let sent = false;
   // A script that changed is worth keeping too, also when nothing was recorded.
-  if (got.fresh || mark !== state.mark) { source.download(got.blob, `Audiobook backup ${stamp()} part ${++state.part}.zip`); state.takes = got.takes; state.mark = mark; }
+  if (got.fresh || mark !== state.mark) { source.download(got.blob, `Audiobook backup ${stamp()} part ${++state.part}.zip`); state.takes = got.takes; state.mark = mark; sent = true; }
   for (const f of await source.finished()) {
     if (state.files[f.id]?.sig === f.sig) continue;
     await new Promise(r => setTimeout(r, 1200));
     source.download(await f.make(), `${safe(f.book)} - ${safe(f.name)}.mp3`);
     state.files[f.id] = {sig: f.sig, path: []};
+    sent = true;
   }
+  if (sent) state.was = was;
   state.at = Date.now();
   await remember();
 }
@@ -156,17 +182,25 @@ export function save() {
       const refused = e.name === 'NotAllowedError' || e.name === 'SecurityError';
       if (refused && !await allowed()) { state.paused = true; state.asked = false; }
       else if (refused) state.error = 'Your phone does not let the app write there. Another folder may work.';
-      else if (e.name === 'NotFoundError') state.gone = true;
+      else if (e.name === 'NotFoundError') { state.gone = true; looked = false; }
       else state.error = e.name === 'QuotaExceededError' ? 'Your phone is out of space.' : e.message;
     }
     state.busy = false; running = null; notice();
   })();
 }
+// A browser does not say whether a download arrived, so the last copy can be made again.
+export async function again() {
+  await running;
+  if (!state.was) return;
+  Object.assign(state, state.was, {was: null});
+  await save();
+}
 // Downloads go out once a job has finished, never while you type.
 export const finished = () => state.mode === 'downloads' && save();
 const soon = () => { if (state.mode === 'folder' && !timer) timer = setTimeout(save, 4000); };
 S.changes.addEventListener('change', soon);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); else if (timer) save(); });
+// Files may have been moved or deleted while you were away.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { looked = false; check(); } else if (timer) save(); });
 // Finishes whatever is still on its way to the folder.
 export const flush = () => within(1e4, Promise.resolve(timer ? save() : running), '').catch(() => {});
 
@@ -197,12 +231,12 @@ export function start(from, changed) {
 export function resume() {
   return asking ??= (async () => {
     try { state.paused = await state.handle.requestPermission({mode: 'readwrite'}) !== 'granted'; }
-    finally { state.asked = true; asking = null; notice(); }
+    finally { state.asked = true; asking = null; looked = false; notice(); }
     await save();
   })();
 }
 export async function later() { state.later = Date.now(); await remember(); }
-export async function off() { await running; Object.assign(state, structuredClone(FRESH), {paused: false, gone: false, error: ''}); await remember(); notice(); }
+export async function off() { await running; looked = false; Object.assign(state, structuredClone(FRESH), {paused: false, gone: false, error: ''}); await remember(); notice(); }
 export async function downloads() { await off(); state.mode = 'downloads'; await remember(); notice(); }
 
 // Returns the backup already in the folder, if it holds books.
@@ -250,21 +284,36 @@ export async function openFiles(files) {
       else if (name.includes('/Recordings/')) takes.set(name.split('/').pop().split('.')[0], load);
     }
   }
-  return {read: async n => n === 'books.json' ? lists.at(-1) || null : json(Object.assign({}, ...maps)), take: async n => (await takes.get(n)?.()) || null};
+  return {files: [...files], read: async n => n === 'books.json' ? lists.at(-1) || null : json(Object.assign({}, ...maps)), take: async n => (await takes.get(n)?.()) || null};
 }
-// Copies recordings that are missing here. Returns how many came back.
+// A backup together with files chosen later, for recordings the first one lacks.
+export const both = (a, b) => ({read: async n => {
+  const [x, y] = [await a.read(n), await b.read(n)];
+  return n === 'recordings.json' && x && y ? json({...JSON.parse(await y.text()), ...JSON.parse(await x.text())}) : x || y;
+}, take: async n => await a.take(n).catch(() => null) || b.take(n)});
+const listed = async from => { const f = await from.read('recordings.json'); return Object.entries(f ? JSON.parse(await f.text()) : {}).filter(([, key]) => typeof key === 'string'); };
+// What a backup should hold and what it does, before anything is changed: {all, missing}.
+export async function survey(from, have, progress = () => {}) {
+  const list = await listed(from);
+  let missing = 0;
+  for (const [i, [name, key]] of list.entries()) {
+    if (!(i % 20)) progress(i, list.length);
+    if (!have.has(key) && !(await from.take(name).catch(() => null))?.size) missing++;
+  }
+  return {all: list.length, missing};
+}
+// Copies recordings that are missing here. Returns how many came back, and how many did not.
 export async function recordings(from, have, progress) {
-  const list = await from.read('recordings.json');
-  if (!list) return 0;
-  const map = Object.entries(JSON.parse(await list.text())).filter(([, key]) => typeof key === 'string' && !have.has(key));
+  const map = (await listed(from)).filter(([, key]) => !have.has(key));
   let n = 0;
   for (const [i, [name, key]] of map.entries()) {
-    const blob = await from.take(name);
+    // One damaged recording does not hold back the rest.
+    const data = await from.take(name).then(b => b?.size ? b.arrayBuffer() : null).catch(() => null);
     progress(i + 1, map.length);
-    if (!blob) continue;
+    if (!data) continue;
     // A copy, because the file it came from may move.
-    await S.put('audio', key, new Blob([await blob.arrayBuffer()]));
+    await S.put('audio', key, new Blob([data]));
     have.add(key); n++;
   }
-  return n;
+  return {takes: n, missing: map.length - n};
 }

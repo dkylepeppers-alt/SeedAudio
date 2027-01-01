@@ -18,13 +18,21 @@ function words(id, text) {
   for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); b[3 + i * 2] = c; b[4 + i * 2] = c >> 8; }
   return frame(id, b);
 }
+// A table of contents holds at most 255 entries, so a longer book gets parts, each with a table of its own.
+function contents(ids, name = 'toc', top = true) {
+  const list = (name, flags, ids) => frame('CTOC', ascii(name + '\0'), new Uint8Array([flags, ids.length]), ...ids.map(id => ascii(id + '\0')));
+  if (!ids.length) return [];
+  if (ids.length < 256) return [list(name, top ? 3 : 1, ids)];
+  const size = Math.max(255, Math.ceil(ids.length / 255)), parts = Array.from({length: Math.ceil(ids.length / size)}, (_, i) => ids.slice(i * size, (i + 1) * size));
+  return [list(name, 3, parts.map((_, i) => name + i)), ...parts.flatMap((p, i) => contents(p, name + i, false))];
+}
 // chapters: [{name, ms}] in order. picture: JPEG bytes.
 function id3({title, album, author, track, picture, chapters = []}) {
   let at = 0;
-  const marks = chapters.slice(0, 255).map((c, i) => frame('CHAP', ascii(`ch${i}\0`), long(at), long(at += c.ms), long(-1), long(-1), words('TIT2', c.name)));
+  const marks = chapters.map((c, i) => frame('CHAP', ascii(`ch${i}\0`), long(at), long(at += c.ms), long(-1), long(-1), words('TIT2', c.name)));
   const body = join(words('TIT2', title), words('TALB', album), words('TPE1', author), words('TPE2', author), words('TRCK', track), words('TCON', 'Audiobook'),
     picture ? frame('APIC', ascii('\0image/jpeg\0\x03\0'), picture) : new Uint8Array(),
-    marks.length ? frame('CTOC', ascii('toc\0'), new Uint8Array([3, marks.length]), ...marks.map((_, i) => ascii(`ch${i}\0`))) : new Uint8Array(), ...marks);
+    ...contents(marks.map((_, i) => `ch${i}`)), ...marks);
   const n = body.length;
   return join(ascii('ID3'), new Uint8Array([3, 0, 0, n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127]), body);
 }

@@ -12,6 +12,7 @@ This repository is a phone app, Audiobook Studio, in `app/`. Everything else sup
 - **Nobody pays twice without being told.** SpicyAPI can say what became of a request, so it is picked up again. The other services cannot, so a request is noted as `sent` before it goes out, and the app asks before sending it again. A finished download link is kept until the audio is stored.
 - **The author's words reach the voice.** AI replies only point at places in a line and never supply its words. Brackets in the manuscript are words, unless they hold a cue voices know. Use `plainWords`, `cutTags` and `tagCount` for lines, and give `stripTags` the manuscript line.
 - **Messages are true.** Never say something is saved, finished or free unless the code has checked it.
+- **Two tabs never undo each other.** Books, settings and sounds are saved with `put` or `putAll` in `store.js`, which bring in what another tab saved. Before anything is paid for, `catchUp` looks at what is there now.
 - **Old data keeps working.** Books, settings and backups from every earlier version must open. New fields are optional.
 
 ## Where things live
@@ -40,6 +41,8 @@ Most oversights here were a change made in one place and missed in its twin.
 | One service | All of them, for writing, voices and sounds: `describe`, `voiceModels`, `writerModels`, `soundModels`, `takeRequest` |
 | Recording a line | Also auditions (`hearing`) and made sounds (`soundMaking`): all three pay |
 | Anything that rewrites lines | Run it through `keeping`, so earlier takes stay within reach, and keep `redone` so you can go back |
+| Anything you type | It survives the app being closed: the draft of a chapter, guidance (`typedGuides`), and lines and characters (`keepTyping`) |
+| A paid request that can fail | `quote` and `render` decide what happens next for lines, auditions and sounds: pick up, download again or start over. The price you agreed to is the most it may cost |
 | Tags or voice models | `DIALECTS` in `providers.js`, the maker's `tags-` file, and how tags show in the script, the line editor, Tags and the player. Go by the maker's own documentation, never by another maker's list, and look for the model under every name the services give it |
 | Something stored with a book | Backup and restore in `keep.js`, deleting, and Storage |
 | Saving to a folder | Saving to Downloads, and the sentences in `keepLine` |

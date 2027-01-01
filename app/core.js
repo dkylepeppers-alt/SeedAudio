@@ -105,7 +105,8 @@ function pronounce(text, map) {
   return text.split(/(\[[a-z ]+\])/).map((p, i) => i % 2 ? p : p.replace(re, m => map[m])).join('');
 }
 
-export const hasWord = (row, word) => pronounce(unbracket(unquote(row.source), ownBrackets(row.source)), {[word]: '\u0000'}).includes('\u0000');
+// Looks at the words as they are spoken now, also where you changed them.
+export const hasWord = (row, word) => pronounce(unbracket(spokenBase(row), ownBrackets(row.source)), {[word]: '\u0000'}).includes('\u0000');
 // What a row's text and the book's list say about one word. A line's own reading wins.
 export const wordsIn = (row, map) => Object.entries({...map, ...row.say}).filter(([w]) => hasWord(row, w));
 
@@ -151,6 +152,17 @@ const openTags = tags => `${tags.guide?.advice || 'This voice takes plain-langua
   Tags known to work: ${(tags.guide?.known || [...tags]).map(t => t.slice(1, -1)).join(', ')}`;
 
 // A deleted line stays in the script, marked `cut`, so it can be brought back where it was.
+// The silence after a line: its own, or that of the scene change it runs into. Answers which row holds it, for every line.
+export const LONGEST = 5000;
+export function pauses(rows) {
+  const at = new Map();
+  let last = null;
+  for (const r of rows) {
+    if (r.cut) continue;
+    if (r.break == null) at.set(last = r, r); else if (last) { at.set(last, r); last = null; }
+  }
+  return at;
+}
 export const speeches = rows => rows.filter(r => !r.break && !r.cut);
 
 const clean = s => s.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/g, '');
@@ -312,8 +324,10 @@ export function applyVoices(book, rows, reply, names, voiceIds, voiceName = id =
   return notes;
 }
 
+export const heldWord = w => ({text: `“${w}” was left as it is, because it is already recorded`, to: 'words'});
 // Notes are {text} plus where to go: `role`, `line` or `to`.
-export function applyCast(book, reply, voiceIds, voiceName = id => id, model = '') {
+// `fixed` is the same as for tricky words: whether a recording already uses the word.
+export function applyCast(book, reply, voiceIds, voiceName = id => id, model = '', fixed = () => false) {
   const notes = [];
   const find = n => book.roles.find(r => r.name.toLowerCase() === n.toLowerCase());
   for (const x of reply.roles) {
@@ -326,8 +340,11 @@ export function applyCast(book, reply, voiceIds, voiceName = id => id, model = '
     if (text) notes.push({text, role: name});
   }
   if (!find('Narrator')) book.roles.unshift({name: 'Narrator', notes: '', voice_id: null});
-  for (const [k, v] of Object.entries(reply.pronunciation || {}))
-    if (k.trim() && typeof v === 'string' && v.trim()) book.pronunciation[k] ??= v;
+  for (const [k, v] of Object.entries(reply.pronunciation || {})) {
+    const word = k.trim(), say = typeof v === 'string' ? respelled(v) : '';
+    if (!word || !say || say === word || Object.hasOwn(book.pronunciation, word)) continue;
+    if (fixed(word, null)) notes.push(heldWord(word)); else book.pronunciation[word] = say;
+  }
   return notes;
 }
 
@@ -395,7 +412,7 @@ export function applySpeakers(book, batch, got) {
       notes.push({text: `${name} is new and needs a voice`, role: name});
     }
     // Directions describe the speaker's voice, so a new speaker needs new ones.
-    if (row.role !== role.name && row.instructions) { row.instructions = ''; delete row.text; }
+    if (row.role !== role.name && row.instructions) { row.instructions = ''; bare(row); }
     row.role = role.name;
     row.who = true;
   }
@@ -433,7 +450,7 @@ Reply with one JSON object per line and nothing else. Include every id:
 
 ${DATA}
 ${before}<lines>
-${batch.map(r => JSON.stringify({id: r.id, speaker: r.role, line: r.source, ...soundAfter(r, tags)})).join('\n')}
+${batch.map(r => JSON.stringify({id: r.id, speaker: r.role, line: asRead(r), ...soundAfter(r, tags)})).join('\n')}
 </lines>
 ${after}`;
 }
@@ -467,6 +484,12 @@ export function placeTags(source, wanted, tags, kept = null) {
   for (const [at, tag] of list) out = out.slice(0, at) + tag + out.slice(at);
   return {text: out, lost};
 }
+// The words of a line as they are now, without tags. What the author changed stays changed.
+const spokenBase = r => r.text != null ? stripTags(r.text, r.source) : unquote(r.source);
+const reword = (row, text) => { if (text !== unquote(row.source)) row.text = text; else delete row.text; };
+const bare = row => reword(row, spokenBase(row));
+// A line for the AI to read: the manuscript's, unless its wording was changed.
+const asRead = r => { const base = spokenBase(r), was = unquote(r.source); return base === was ? r.source : was === r.source ? base : r.source[0] + base + r.source.at(-1); };
 // Some models send the tagged sentence instead. Only its tags are used, never its words.
 const tagsIn = (text, source) => tagSpots(text, source).map(([, tag, at]) => ({tag, before: wordList(stripTags(text.slice(at), source)).slice(0, 4).map(w => w.is).join(' ') || 'END'}));
 
@@ -476,13 +499,14 @@ export function applyDirection(batch, got, tags) {
   for (const row of batch) {
     const x = got.get(row.id), how = stripTags(String(x?.instructions || '')).trim().slice(0, 1000);
     if (!how) { missing.push(row); continue; }
+    // Tags typed into a line that was never directed are the author's own.
+    const typed = !row.instructions && row.text != null ? tagSpots(row.text, row.source) : [], base = spokenBase(row);
     row.instructions = how;
-    if (x.gap_ms != null && Number.isFinite(+x.gap_ms)) row.gap_ms = Math.round(Math.min(30000, Math.max(0, +x.gap_ms)));
-    delete row.text;
-    if (!tags.size) continue;
-    const placed = placeTags(row.source, Array.isArray(x.tags) ? x.tags : typeof x.text === 'string' ? tagsIn(x.text, row.source) : [], tags);
+    if (x.gap_ms != null && Number.isFinite(+x.gap_ms)) row.gap_ms = Math.round(Math.min(LONGEST, Math.max(0, +x.gap_ms)));
+    if (!tags.size) { if (!typed.length) reword(row, base); continue; }
+    const placed = placeTags(base, Array.isArray(x.tags) ? x.tags : typeof x.text === 'string' ? tagsIn(x.text, row.source) : [], tags, typed);
     lost += placed.lost;
-    if (placed.text !== unquote(row.source)) row.text = placed.text;
+    reword(row, placed.text);
     noteFree(row, tags);
   }
   return {notes: [], missing, lost};
@@ -622,7 +646,6 @@ ${chapter.source.slice(0, 40000)}
 
 // Optional second look at the tags alone. The words and directions stay as they are.
 export const RETAG = 30;
-const spokenBase = r => r.text != null ? stripTags(r.text, r.source) : unquote(r.source);
 // Each tag with its place in the words alone and its place in the text.
 function tagSpots(text, source) {
   const own = ownBrackets(source);
@@ -665,7 +688,7 @@ export function applyTags(batch, got, tags, fresh) {
     if (!Array.isArray(x?.tags)) { missing.push(row); continue; }
     const base = spokenBase(row), placed = placeTags(base, x.tags, tags, fresh || row.text == null ? [] : tagSpots(row.text, row.source));
     lost += placed.lost;
-    if (placed.text !== unquote(row.source)) row.text = placed.text; else delete row.text;
+    reword(row, placed.text);
     noteFree(row, tags);
   }
   return {notes: [], missing, lost};
@@ -700,7 +723,7 @@ Reply with one JSON object per line and nothing else, or with NONE:
 
 ${DATA}
 <lines>
-${batch.map(r => JSON.stringify({id: r.id, line: r.source})).join('\n')}
+${batch.map(r => JSON.stringify({id: r.id, line: asRead(r)})).join('\n')}
 </lines>`;
 }
 export function readWords(reply) {

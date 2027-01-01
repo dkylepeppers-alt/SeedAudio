@@ -271,7 +271,7 @@ def main():
         snap("not-yet-saved")
         had = len(files)
         row("^Save now")
-        message("Everything is in Downloads.")
+        message("Everything was sent to Downloads just now.")
         until(lambda: len(files) == had + 1, "The change was not saved")
         for _ in range(pg.locator("dialog[open]").count()):
             tap("Close")

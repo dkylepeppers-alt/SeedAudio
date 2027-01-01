@@ -27,6 +27,7 @@ The tests use generated tones and simulated services. They need no key and cost 
 | File | Covers |
 | --- | --- |
 | `tests/app.py` | The full flow from text to recording, with every service |
+| `tests/guards.py` | What protects work, time and money: two tabs, full phones, missing files, unknown prices. One check each, which you can run by name |
 | `tests/library.py` | Whole books, listening, sounds and backups |
 | `tests/promises.py` | The author's words, double charges, saving to Downloads, chat apps, large text |
 | `tests/updates.py` | Saving after a restart and installing updates |

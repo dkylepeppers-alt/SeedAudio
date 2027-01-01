@@ -96,7 +96,11 @@ CHECKS = r"""async ([epub, locked, docx]) => {
   same(P.scoreOf('mistral/5-flash/chat', {gemini35flash: [40, 1], mistral5flash: [37, 1]}), [37, 1]);
   same(P.scoreOf('gemma-4-31b-it-fabled', {gemma431b: [30, 1]}), null);
   same(P.chatCost({prompt_tokens: 1e6, completion_tokens: 1e5}, {sent: 1, received: 5}), 1.5);
-  same(P.chatCost({prompt_tokens: 1e6, cost: .3}, {plan: true}), 0);
+  same(P.chatCost({prompt_tokens: 1e6, cost: .3}, {plan: true}), .3);
+  same(P.chatCost({prompt_tokens: 1e6}, {plan: true}), 0);
+  same(P.chatCost({prompt_tokens: 1e6, cost: .3, currency: 'XNO'}, {sent: 1, received: 5}), 1);
+  same(P.chatCost(null, {sent: 1, received: 5}), null);
+  same(P.chatCost({}, {sent: 1, received: 5}), null);
   same(P.chatCost({prompt_tokens: 1}, null), null);
   return 'ok';
 }"""
@@ -319,6 +323,7 @@ def main():
         # No sound model is chosen for you. The first one is picked right here, from the same list as everywhere.
         row("^Choose a sound model")
         pg.get_by_role("heading", name="Sounds").last.wait_for()
+        row("^SpicyAPI")
         pg.get_by_role("button", name=re.compile("^ElevenLabs.*0.22 a minute")).wait_for() if pg.get_by_role("button", name=re.compile("^ElevenLabs.*0.22 a minute")).count() else pg.locator("dialog .cost").first.wait_for(state="attached")
         snap("sound-models")
         pg.locator("dialog").last.locator(".item", has_text=re.compile("Sound Effects|lab", re.I)).click()
@@ -684,7 +689,7 @@ def main():
         d.value.save_as(tmp / "all.zip")
         with zipfile.ZipFile(tmp / "all.zip") as z:
             assert z.testzip() is None and len(z.namelist()) == len(takes) + 2 and KEY.encode() not in z.read("Audiobook Studio backup/books.json")
-        message("Backup saved to Downloads.")
+        message("Backup sent to Downloads.")
         tap("More")
         row("^Delete book")
         tap("Delete book")
@@ -824,6 +829,7 @@ def main():
             pg.locator("dialog").last.locator(".item", has_text=re.compile("Sound Effects|lab", re.I)).click()
             pg.get_by_role("button", name=re.compile("^Make it for ")).wait_for()
             tap("Improve this description")
+            row("^SpicyAPI")
             pg.locator("dialog").last.locator(".item", has_text="Writer").click()
             pg.get_by_text("Improved.").wait_for()
             assert "Steady rain on a tin roof" in fake.polish and "<scene>" not in fake.polish

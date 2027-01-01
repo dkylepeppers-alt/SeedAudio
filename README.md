@@ -22,7 +22,7 @@ If a recording is interrupted, record again. Finished lines are kept. With Spicy
 - **Dividers and figures:** “* * *” and “-----” become pauses, and “$1,000” is read as “one thousand dollars”. Every reading can be changed under **Tools > Pronunciation**.
 - **Made for your voices:** directions and tags are written for the voice model you chose. Each voice gets tags from its own maker’s list. ElevenLabs, Fish Audio and Inworld take tags in plain language, ElevenLabs can make a sound as it speaks, such as “[door slams]”, and Eleven v4 reads exact sounds in IPA.
 - **Words in brackets** in your manuscript, such as a sign that says “[keep out]”, are read aloud. Only cues that voices know, such as “[sighs]”, are performed.
-- **More tags:** **Tools > Tags** on the Script tab runs an optional second pass that only adds tags.
+- **More tags:** **Tools > Tags** on the Script tab runs an optional second pass over the tags only. It adds more, or chooses them all again.
 - **The wand** beside a box improves what you wrote, or writes it for you.
 - **Favorites:** star the voices you like and they come first, in the list and in AI casting.
 - **Going back:** lines you delete can be brought back, and a script that was directed again can be switched to the version before.
@@ -47,13 +47,13 @@ The list is the same for all three jobs. It shows prices where the service publi
 
 You can hear any voice before you cast it. Seed TTS 3.0 voices have free previews. Other voices read a line of that character from your book, which costs a fraction of a cent to a few cents, once. If you give them the part, that line is already recorded. Acting cues such as `[whispering]` work with Seed TTS, ElevenLabs v3 and v4, Gemini, HeyGen, Fish Audio, MiniMax 2.8, Grok, Inworld and Voxtral 3 voices. The app writes each cue the way the chosen model expects, and leaves out any that the model cannot perform. A service must allow browser apps to work here.
 
-To cast and direct without a writer key, tap **Use a chat app** and copy each request into ChatGPT, Gemini, Claude or another chat app. It takes the same steps in the same order.
+To cast and direct without a writer key, tap **Use a chat app** and copy each request into ChatGPT, Gemini, Claude or another chat app. It takes the same steps in the same order, with the same choices for tags.
 
 The app asks for a service's key the first time it is needed. It encrypts each key on your phone and sends it only to its own service. In Settings you can require your fingerprint or screen lock.
 
 ## Your data
 
-Books, recordings and keys stay in your browser, and text goes only to the services you choose. Clearing the site's data would delete them, so the app can keep a copy for you: choose a folder once, and every recording, script and finished chapter is saved there by itself. On a phone whose browser cannot open folders, the copies go to Downloads instead, after each job. If your phone takes the permission back, your next tap asks for it again and saving carries on. **Settings > Automatic saving > Save to Downloads instead** needs no folder permission. **Restore backup** brings everything back. Keys are never part of a backup.
+Books, recordings and keys stay in your browser, and text goes only to the services you choose. Clearing the site's data would delete them, so the app can keep a copy for you: choose a folder once, and every recording, script and finished chapter is saved there by itself. On a phone whose browser cannot open folders, the copies go to Downloads instead, after each job. A browser does not say whether a download arrived, so **Settings > Automatic saving** can send the last files again. If your phone takes the permission back, your next tap asks for it again and saving carries on. **Settings > Automatic saving > Save to Downloads instead** needs no folder permission. **Restore backup** brings everything back. If a backup came in several parts, choose them together. The app says so when one is missing. Keys are never part of a backup.
 
 The book menu shows what each book has cost so far, including the AI writing. **Settings > Storage** clears earlier takes and unused sounds.
 

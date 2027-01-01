@@ -1,0 +1,702 @@
+"""What protects your work, time and money, one check for each thing that once went wrong, in Chromium. Every provider is simulated.
+Run: python tests/guards.py [name of a check ...]. Set SHOTS to a folder for screenshots, and SCHEME=dark for dark mode."""
+import base64, functools, http.server, json, os, re, subprocess, sys, tempfile, threading, traceback, zipfile
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from app import HEADERS, KEY, NANO_KEY, Fake, Quiet, build_app, tone
+from promises import DB
+
+SHOTS = Path(os.environ["SHOTS"]) if os.getenv("SHOTS") else None
+NANO = {"type": "nano", "base": "https://nano-gpt.com/api/v1", "model": "bytedance/seed-tts-3.0", "voices": ["joanne_en", "adrian_en", "dean_en"], "rate": .02, "seen": 4e12}
+SPICY = {"type": "spicy", "base": "https://api.spicyapi.ai/api/v1", "model": "bytedance/seed-speech-3.0/text-to-speech", "voices": [], "fields": {"voice_id": True, "instructions": True, "wav": True}, "seen": 4e12}
+WRITER = {"type": "spicy", "base": "https://api.spicyapi.ai/v1", "model": "x/writer/chat"}
+NONE = {"type": "", "base": "", "model": ""}
+FOLDER = """window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('Audiobooks', {create: true});
+  FileSystemHandle.prototype.queryPermission = async () => 'granted'; FileSystemHandle.prototype.requestPermission = async () => 'granted';"""
+TREE = """async () => { const o = [], walk = async (d, p) => { for await (const f of d.values()) if (f.kind === 'file') o.push(p + f.name + ' ' + (await f.getFile()).size); else await walk(f, p + f.name + '/'); };
+  await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle('Audiobooks', {create: true}), ''); return o.sort(); }"""
+
+
+def row(i, source, **more):
+    return {"id": f"t{i:04}", "role": "Narrator", "source": source, "instructions": "Calm.", "gap_ms": 320, "gain_db": 0, "version": 1, **more}
+
+
+def chap(id, name, rows, **more):
+    return {"id": id, "name": name, "source": " ".join(r.get("source", r.get("break", "")) for r in rows), "rows": rows, "cast": True, "words": True, **more}
+
+
+def book(id, title, chapters, voice="dean_en", **more):
+    return {"id": id, "title": title, "cover": 1, "opened": 1, "pronunciation": {}, "roles": [{"name": "Narrator", "notes": "", "voice_id": voice}], "chapters": chapters, **more}
+
+
+def simple(**more):
+    return book("b", "Signal", [chap("c", "One", [row(1, "Hello there.")])], **more)
+
+
+class App:
+    """The app on a phone with some books on it."""
+    site = browser = None
+
+    def __init__(self, books=(), voice=NANO, size=(360, 740), init="", big=False, sound=NONE, writer=WRITER, retag=False, fake=Fake):
+        self.ctx = self.browser.new_context(viewport={"width": size[0], "height": size[1]}, device_scale_factor=2 if SHOTS else 1, is_mobile=True, has_touch=True,
+                                            accept_downloads=True, service_workers="block", color_scheme=os.getenv("SCHEME", "light"))
+        self.fake, self.big = fake(), big
+        self.fake.lose = self.fake.fail = False
+        self.ctx.route(re.compile("^https://"), self.fake)
+        if init:
+            self.ctx.add_init_script(init)
+        self.p = self.tab()
+        settings = {"voice": voice, "writer": writer, "sound": sound, "retag": retag}
+        self.db(f"""const S = await import('./store.js'); await S.vault.load(); await S.vault.save({json.dumps({"nano-gpt.com": NANO_KEY, "api.spicyapi.ai": KEY})});
+            await put('kv', 'settings', {json.dumps(settings)}); for (const b of {json.dumps(list(books))}) await put('books', b.id, b);""")
+        self.reload()
+
+    def tab(self):
+        p = self.ctx.new_page()
+        p.set_default_timeout(6000)
+        p.errors = []
+        p.on("pageerror", lambda e: p.errors.append(str(e)))
+        if self.big:
+            self.ctx.new_cdp_session(p).send("Page.setFontSizes", {"fontSizes": {"standard": 26, "fixed": 22}})
+        p.goto(self.site)
+        p.locator("#view > *").first.wait_for()
+        return p
+
+    def reload(self):
+        self.p.reload()
+        self.p.locator("#view > *").first.wait_for()
+
+    def db(self, code, p=None):
+        return (p or self.p).evaluate("async () => {" + DB + code + "}")
+
+    def books(self):
+        return self.db("return await get('books')")
+
+    def record(self, seconds=1):
+        """Puts a recording under every line, as if it was paid for."""
+        self.db(f"""const P = await import('./providers.js'), s = await get('kv', 'settings'), wav = Uint8Array.from(atob('{base64.b64encode(tone(seconds)).decode()}'), c => c.charCodeAt(0));
+            for (const b of await get('books')) for (const c of b.chapters) for (const r of c.rows) if (r.source) await put('audio', P.takeKey(s.voice, b, r), new Blob([wav]));""")
+        self.reload()
+
+
+def tap(p, name):
+    p.get_by_role("button", name=name, exact=True).last.click()
+
+
+def press(p, pattern):
+    p.get_by_role("button", name=re.compile(pattern)).last.click()
+
+
+def message(p, text):
+    p.locator("#message", has_text=text).wait_for()
+
+
+def until(p, ready, why="It did not happen"):
+    for _ in range(60):
+        if ready():
+            return
+        p.wait_for_timeout(100)
+    raise AssertionError(why)
+
+
+def enter(p, chapter="One", tab=None):
+    p.locator(".shelf button").first.click()
+    press(p, "^" + chapter)
+    if tab:
+        p.locator(f'[data-tab="{tab}"]').click()
+
+
+def snap(p, name):
+    if SHOTS:
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        p.wait_for_timeout(450)
+        p.screenshot(path=str(SHOTS / f"{name}.png"))
+
+
+CHECKS = []
+
+
+def check(f):
+    CHECKS.append(f)
+    return f
+
+
+@check
+def two_tabs_keep_both_changes():
+    a = App([simple()])
+    p, q = a.p, a.tab()
+    p.bring_to_front()
+    enter(p)
+    tap(p, "More")
+    press(p, "^Rename")
+    p.locator("dialog input").fill("Renamed here")
+    p.keyboard.press("Enter")
+    until(p, lambda: a.books()[0]["chapters"][0]["name"] == "Renamed here")
+    # The other tab opens the book, which saves it. It must not bring back the old name.
+    q.bring_to_front()
+    q.locator(".shelf button").first.click()
+    q.get_by_text("Renamed here").first.wait_for()
+    assert a.books()[0]["chapters"][0]["name"] == "Renamed here"
+    # Each tab changed something else in the same book: both stay, and money adds up.
+    got = q.evaluate("""async () => { const S = await import('./store.js'), was = {id: 'b', a: 1, b: 1, spent: {voice: 1}, rows: [{id: 1, x: 1}, {id: 2, x: 1}, {id: 3, x: 1}]};
+        const mine = structuredClone(was), now = structuredClone(was); mine.a = 2; mine.rows[0].x = 2; mine.rows.splice(1, 1); mine.spent.voice = 3; now.b = 2; now.rows[2].x = 5; now.rows.push({id: 4, x: 1}); now.spent.voice = 1.5;
+        return S.merge(was, mine, now); }""")
+    assert got == {"id": "b", "a": 2, "b": 2, "spent": {"voice": 3.5}, "rows": [{"id": 1, "x": 2}, {"id": 3, "x": 5}, {"id": 4, "x": 1}]}, got
+    got = q.evaluate("""async () => { const S = await import('./store.js'), m = x => ({type: x, base: x, model: x}), was = {voice: m('a'), writer: m('a')}, mine = structuredClone(was);
+        mine.voice = {...m('a'), model: 'c'}; return S.merge(was, mine, {voice: m('b'), writer: m('b')}); }""")
+    assert got == {"voice": {"type": "a", "base": "a", "model": "c"}, "writer": {"type": "b", "base": "b", "model": "b"}}, got
+    # Both tabs save their first sound, and both stay.
+    p.evaluate("""async () => { const [x, y] = await Promise.all(['x', 'y'].map(n => import('./store.js?' + n))), one = await x.get('kv', 'sounds') || [], two = await y.get('kv', 'sounds') || [];
+        one.push({key: 'one'}); two.push({key: 'two'}); await x.put('kv', 'sounds', one); await y.put('kv', 'sounds', two); }""")
+    assert sorted(x["key"] for x in a.db("return await get('kv', 'sounds')")) == ["one", "two"]
+    # A book deleted in one tab does not come back from the other, not even by a save that comes late.
+    q.evaluate("async () => { window.late = (await (await import('./store.js')).all('books'))[0]; }")
+    p.bring_to_front()
+    p.evaluate("async () => (await import('./store.js')).del('books', 'b')")
+    until(q, lambda: q.locator(".shelf button").count() == 0, "The other tab still shows the book")
+    assert "deleted in another tab" in q.evaluate("async () => { try { await (await import('./store.js')).put('books', 'b', window.late); return ''; } catch (e) { return e.message; } }")
+    assert a.books() == []
+
+
+@check
+def two_tabs_buy_a_line_once():
+    a = App([simple()])
+    p, q = a.p, a.tab()
+    for x in (p, q):
+        x.bring_to_front()
+        enter(x, tab="script")
+        x.locator(".line").first.click()
+    p.bring_to_front()
+    tap(p, "Record this line")
+    tap(p, "Record")
+    until(p, lambda: len(a.fake.nano_takes) == 1 and p.locator("#stage").is_hidden())
+    q.bring_to_front()
+    press(q, "^Record (this line|again)$")
+    message(q, "already recorded in another tab")
+    assert len(a.fake.nano_takes) == 1
+
+
+@check
+def your_wording_survives_the_ai():
+    a = App([book("b", "Signal", [chap("c", "One", [row(1, "I paid fifteen dollars.", text="I paid fifty dollars.")])])])
+    p = a.p
+    got = p.evaluate("""async () => { const C = await import('./core.js'), T = new Set(['[angry]']), line = more => ({id: 't0001', role: 'Ann', source: '“I paid fifteen.”', instructions: 'x', version: 1, ...more}); C.knowTags(T);
+        const a = line({text: 'I [angry]paid fifty.'}), b = line({text: 'I paid fifty.'}), c = line({text: 'I [angry]paid fifty.'}), d = line({text: '[angry]I paid fifteen.'});
+        C.applyDirection([a], C.readLines('{"id":"t1","instructions":"Warm.","tags":[]}'), T);
+        C.applyDirection([b], C.readLines('{"id":"t1","instructions":"Warm.","tags":[{"tag":"angry","before":"fifty"}]}'), T);
+        C.applySpeakers({roles: [{name: 'Ann'}, {name: 'Bo'}]}, [c], C.readLines('{"id":"t1","role":"Bo"}'));
+        C.applyDirection([d], C.readLines('{"id":"t1","instructions":"Warm.","tags":[]}'), T);
+        return [a.text, b.text, c.text, d.text ?? null, C.directPrompt({roles: [], pronunciation: {}}, [b], [b], T).includes('fifty')]; }""")
+    assert got == ["I paid fifty.", "I paid [angry]fifty.", "I paid fifty.", None, True], got
+    enter(p)
+    tap(p, "More")
+    press(p, "^Direct the script again")
+    press(p, "^Speakers and performance")
+    p.get_by_text("Your wording stays.").last.wait_for()
+    tap(p, "Start")
+    until(p, lambda: a.books()[0]["chapters"][0]["rows"][0]["instructions"] == "Read this calmly.")
+    assert a.books()[0]["chapters"][0]["rows"][0]["text"] == "I paid fifty dollars."
+
+
+@check
+def casting_cannot_change_recorded_words():
+    a = App()
+    got = a.p.evaluate("""async () => { const C = await import('./core.js'), b = {roles: [{name: 'Narrator', voice_id: 'v'}], pronunciation: {}}, r = C.readCast('{"roles":[{"name":"Narrator"}],"pronunciation":{"fifty":"fifteen","quay":"KEY"}}');
+        const notes = C.applyCast(b, r, null, undefined, '', w => w === 'fifty'); return [b.pronunciation, notes.some(n => n.text.includes('fifty'))]; }""")
+    assert got == [{"quay": "key"}, True], got
+    assert a.p.evaluate("async () => { const C = await import('./core.js'), r = {id: 't0001', source: 'I paid fifteen.', text: 'I paid fifty.'}; return [C.hasWord(r, 'fifty'), C.hasWord(r, 'fifteen')]; }") == [True, False]
+
+
+@check
+def typed_text_survives_an_import_and_a_full_phone():
+    a = App()
+    p = a.p
+    tap(p, "Start a book")
+    area = p.locator("textarea.words")
+    area.fill("My precious draft.")
+    file = {"name": "x.txt", "mimeType": "text/plain", "buffer": b"Imported words here."}
+    p.locator("input[type=file]").first.set_input_files(file)
+    p.get_by_role("heading", name="You already have text here").wait_for()
+    snap(p, "text-or-file")
+    tap(p, "Cancel")
+    assert area.input_value() == "My precious draft."
+    p.locator("input[type=file]").first.set_input_files(file)
+    press(p, "^Add it after my text")
+    until(p, lambda: area.input_value() == "My precious draft.\n\nImported words here.")
+    p.evaluate("""() => { const o = IDBObjectStore.prototype.put; window.fix = () => { IDBObjectStore.prototype.put = o; };
+        IDBObjectStore.prototype.put = function (v, k) { if (this.name === 'books') throw new DOMException('full', 'QuotaExceededError'); return o.call(this, v, k); }; }""")
+    tap(p, "Continue")
+    message(p, "Not added. Your phone is out of space. Your text is still here.")
+    snap(p, "not-added")
+    assert area.input_value().startswith("My precious draft.") and a.books() == []
+    assert a.db("return Object.values(await get('kv', 'draft')).map(x => x.text)") == ["My precious draft.\n\nImported words here."]
+    p.evaluate("fix()")
+    tap(p, "Continue")
+    p.get_by_role("heading", name="Chapter 1").wait_for()
+    assert len(a.books()[0]["chapters"]) == 1 and a.db("return Object.keys(await get('kv', 'draft'))") == []
+
+
+@check
+def downloads_are_sent_and_can_be_sent_again():
+    a = App([simple()], init="delete window.showDirectoryPicker; window.clicks = []; HTMLAnchorElement.prototype.click = function () { clicks.push(this.download); };")
+    p = a.p
+    a.record()
+    p.evaluate("async () => { const K = await import('./keep.js'); await K.downloads(); await K.save(); }")
+    first = p.evaluate("clicks.length")
+    assert first
+    tap(p, "Settings")
+    p.get_by_text("Everything was sent to Downloads just now.").wait_for()
+    press(p, "^Automatic saving is on")
+    snap(p, "sent-to-downloads")
+    press(p, "^Download the last files again")
+    until(p, lambda: p.evaluate("clicks.length") == 2 * first, "The same files did not go out again")
+    if not p.get_by_role("button", name=re.compile("^Download everything again")).count():
+        tap(p, "Settings")
+        press(p, "^Automatic saving is on")
+    press(p, "^Download everything again")
+    message(p, "Backup sent to Downloads.")
+    until(p, lambda: p.evaluate("clicks.at(-1)") == "Audiobook backup.zip")
+    tap(p, "Download again")
+    until(p, lambda: p.evaluate("clicks.slice(-2).every(x => x === 'Audiobook backup.zip')"))
+
+
+@check
+def folder_copies_that_vanish_are_saved_again():
+    a = App([simple()], init=FOLDER)
+    p = a.p
+    a.record()
+    p.evaluate("async () => { const K = await import('./keep.js'); await K.use(await showDirectoryPicker(), null); }")
+    full = [x for x in p.evaluate(TREE) if "Recordings/" in x]
+    assert full
+    p.evaluate("async () => (await (await showDirectoryPicker()).getDirectoryHandle('Audiobook Studio backup')).removeEntry('Recordings', {recursive: true})")
+    a.reload()
+    p.evaluate("async () => (await import('./keep.js')).save()")
+    until(p, lambda: [x for x in p.evaluate(TREE) if "Recordings/" in x] == full, "The recordings are not back in the folder")
+
+
+@check
+def restoring_part_of_a_backup_says_what_is_missing():
+    a = App()
+    p = a.p
+    with tempfile.TemporaryDirectory() as tmp:
+        one, two = Path(tmp) / "part 1.zip", Path(tmp) / "part 2.zip"
+        with zipfile.ZipFile(one, "w") as z:
+            z.writestr("Audiobook Studio backup/books.json", json.dumps({"app": "audiobook-studio", "books": [simple()]}))
+            z.writestr("Audiobook Studio backup/recordings.json", json.dumps({"a": "key a", "b": "key b"}))
+            z.writestr("Audiobook Studio backup/Recordings/a.wav", tone())
+        with zipfile.ZipFile(two, "w") as z:
+            z.writestr("Audiobook Studio backup/recordings.json", json.dumps({"b": "key b"}))
+            z.writestr("Audiobook Studio backup/Recordings/b.wav", tone())
+
+        def restore(*files):
+            with p.expect_file_chooser() as picked:
+                tap(p, "Restore backup")
+                if p.locator("dialog").count():
+                    press(p, "^From a backup file")
+            picked.value.set_files([str(f) for f in files])
+
+        restore(one)
+        p.get_by_role("heading", name="Some recordings are missing").wait_for()
+        snap(p, "parts-missing")
+        # Nothing was touched before you answered.
+        assert a.books() == []
+        tap(p, "Cancel")
+        assert a.books() == [] and a.db("return await keys('audio')") == []
+        restore(one)
+        p.locator("dialog input[type=file]").last.set_input_files(str(two))
+        message(p, "Backup restored, with 2 recordings.")
+        assert sorted(a.db("return await keys('audio')")) == ["key a", "key b"]
+        # A folder keeps counting however many files are added to it.
+        assert p.evaluate("""async () => { const K = await import('./keep.js'), part = (...n) => ({read: async f => f === 'recordings.json' ? new Blob([JSON.stringify(Object.fromEntries(n.map(x => [x, 'k' + x])))]) : null, take: async x => n.includes(x) ? new Blob(['x']) : null});
+            const two = K.both(part('1'), {...part('2'), files: [1]}); return [!two.files, await K.survey(K.both(two, {...part('3'), files: [1]}), new Set())]; }""") == [True, {"all": 3, "missing": 0}]
+        # Without the other part you are told what stays away, and adding it later completes the book.
+        b = App()
+        p = b.p
+        restore(one)
+        tap(p, "Restore without them")
+        message(p, "1 recording is still missing.")
+        assert b.db("return await keys('audio')") == ["key a"]
+
+
+@check
+def unknown_prices_are_not_free():
+    a = App()
+    got = a.p.evaluate("""async () => { const P = await import('./providers.js'), real = fetch, js = j => { window.fetch = async () => new Response(JSON.stringify(j)); };
+        js({data: [{id: 'x/a', name: 'X: A'}, {id: 'x/b', name: 'X: B', pricing: {prompt: '0', completion: '0'}}]});
+        const list = (await P.voiceModels({type: 'openrouter', base: 'https://x.test'}, 'k')).map(m => [m.id, m.cost === 'Free']); window.fetch = real; return list.sort(); }""")
+    assert got == [["x/a", False], ["x/b", True]], got
+
+
+@check
+def stop_is_always_within_reach():
+    bk = book("b", "Signal", [{"id": "c", "name": "One", "source": "“Hi,” said Ann.", "rows": [row(1, "“Hi,”", role=None, instructions=""), row(2, "said Ann.", role=None, instructions="")]}])
+    for size, big in (((360, 740), True), ((320, 640), True), ((740, 360), True), ((740, 360), False), ((360, 740), False)):
+        a = App([bk], size=size, big=big, retag=True, init="try { Object.defineProperty(Notification, 'permission', {get: () => 'default'}); } catch {}")
+        p = a.p
+        a.fake.hold = True
+        enter(p)
+        tap(p, "Prepare with AI")
+        p.locator("#stage #steps li").first.wait_for()
+        until(p, lambda: a.fake.held)
+        snap(p, f"working-{size[0]}x{size[1]}{'-large' if big else ''}")
+        for id in ("stop", "shrink"):
+            box = p.locator("#" + id).bounding_box()
+            assert box and box["y"] >= 0 and box["y"] + box["height"] <= size[1] and box["x"] >= 0 and box["x"] + box["width"] <= size[0], (size, big, id, box)
+        assert p.evaluate("(() => { const r = document.getElementById('stop').getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).id; })()") == "stop"
+        a.ctx.close()
+
+
+class Dear(Fake):
+    """A service whose quote is higher than its listed price."""
+    def __call__(self, route):
+        if route.request.url.endswith("/quote") and route.request.method == "POST":
+            self.quotes = getattr(self, "quotes", 0) + 1
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"quoteId": "q", "currency": "USD", "estimatedCost": "0.002", "maxCharge": "0.5", "expiresAt": "2099-01-01T00:00:00Z"}})
+        return super().__call__(route)
+
+
+@check
+def a_sound_never_costs_more_than_you_agreed_to():
+    a = App(sound={"type": "spicy", "base": "https://api.spicyapi.ai/api/v1", "model": "bytedance/seed-audio-1.5/text-to-audio"}, fake=Dear)
+    p = a.p
+    tap(p, "Sounds")
+    press(p, "^Make a")
+    p.get_by_label("What it sounds like").fill("Rain")
+    press(p, "^Make it for about ")
+    p.get_by_role("heading", name="This one can cost more").wait_for()
+    snap(p, "sound-costs-more")
+    p.get_by_text("may charge up to $0.50").wait_for()
+    assert not a.fake.tasks
+    tap(p, "Cancel")
+    p.get_by_text("Nothing was bought.").first.wait_for()
+    assert not a.fake.tasks
+    press(p, "^Make it for about ")
+    tap(p, "Make it for up to $0.50")
+    message(p, "is ready.")
+    assert len(a.fake.tasks) == 1
+    # What is shown afterwards is the receipt, not the most it could have been.
+    got = a.db("return (await get('kv', 'spent')).spent")
+    assert got.get("sound") == .002 and not got.get("loose"), got
+
+
+@check
+def an_audition_asks_in_every_book():
+    line = ", this is quite a long line for reading aloud."
+    a = App([book("b1", "Alpha", [chap("c1", "One", [row(1, "Hello one" + line)])]), book("b2", "Beta", [chap("c2", "One", [row(1, "Hello two" + line)])])])
+    p = a.p
+    for i, title in ((1, "Alpha"), (2, "Beta")):
+        p.locator(".shelf button", has_text=title).click()
+        press(p, "^One")
+        p.locator('[data-tab="cast"]').click()
+        p.locator("main").get_by_role("button", name=re.compile("Dean")).last.click()
+        p.locator("dialog").last.locator(".pair .item").nth(1).click()
+        p.get_by_text("The preview is free. The line: ").wait_for()
+        press(p, "read the line$")
+        p.get_by_role("heading", name="Hear this voice?").wait_for()
+        if i == 1:
+            snap(p, "audition-price")
+            p.get_by_label("Do not ask again for now").check()
+        tap(p, "Hear the line")
+        until(p, lambda: len(a.fake.nano_takes) == i)
+        tap(p, "Close")
+        tap(p, "Back")
+        tap(p, "Back")
+
+
+@check
+def every_ai_request_is_counted():
+    a = App()
+    got = a.p.evaluate("""async () => { const P = await import('./providers.js'), real = fetch, seen = [], js = j => { window.fetch = async () => new Response(JSON.stringify(j)); }, w = {base: 'https://x.test', model: 'm'};
+        let done = false; js({choices: [{message: {content: 'hi'}}]});
+        await P.chat(w, 'k', 'p', async u => { await new Promise(r => setTimeout(r, 50)); seen.push(u); done = true; });
+        const waited = done; js({choices: [{message: {content: 'hi'}}], usage: {cost: .2}}); await P.chat(w, 'k', 'p', u => { seen.push(u); });
+        window.fetch = real; return [waited, seen, P.chatCost({}, {sent: 1, received: 10}), P.chatCost({cost: .5}, {plan: true})]; }""")
+    assert got == [True, [None, {"cost": .2}], None, .5], got
+
+
+@check
+def a_failed_purchase_can_be_tried_again():
+    a = App([simple(voice="joanne")], voice=SPICY)
+    p = a.p
+    got = p.evaluate("""async () => { const P = await import('./providers.js'), real = fetch, calls = [], v = {type: 'spicy', base: 'https://x.test'}, job = {taskId: 'z', state: 'failed'};
+        window.fetch = async u => { calls.push(u.split('/').pop().split('?')[0]); return new Response(JSON.stringify({code: 200, data: {quoteId: 'q', currency: 'USD', estimatedCost: '0.1', maxCharge: '0.1', expiresAt: '2099-01-01T00:00:00Z'}})); };
+        const price = await P.quote(v, 'k', {}, job, async () => {}), old = {pending: true, at: Date.now() - 24 * 3600e3, max: .1}, late = await P.quote(v, 'k', {}, old, async () => {}); window.fetch = real; return [price, calls, job.taskId ?? null, late, !!old.lost]; }""")
+    assert got == [.1, ["quote", "quote"], None, .1, True], got
+    # Being refused for a moment does not forget what was paid for.
+    assert p.evaluate("""async () => { const P = await import('./providers.js'), real = fetch, job = {taskId: 'z', max: .1}; window.fetch = async () => new Response('{}', {status: 403});
+        try { await P.render({type: 'spicy', base: 'https://x.test'}, 'k', {}, job, async () => {}, 1); } catch {} window.fetch = real; return job.taskId; }""") == "z"
+    # Every route to a paid take gets past a request that failed, and no message names a button that is not there.
+    a.db("const P = await import('./providers.js'), b = (await get('books'))[0], s = await get('kv', 'settings'); await put('jobs', P.takeKey(s.voice, b, b.chapters[0].rows[0]), {taskId: 'gone', state: 'failed', max: .002});")
+    a.reload()
+    enter(p, tab="script")
+    press(p, "^Record")
+    p.get_by_text(re.compile(r"\$0\.01")).last.wait_for()
+    p.locator("dialog").last.get_by_role("button", name=re.compile("^Record")).last.click()
+    until(p, lambda: len(a.fake.tasks) == 1 and a.db("return (await keys('audio')).length") > 0)
+    assert "Record again" not in (Path(__file__).resolve().parents[1] / "app/providers.js").read_text()
+
+
+@check
+def a_second_tab_leaves_unfinished_work_alone():
+    a = App([book("b", "Signal", [{"id": "c", "name": "One", "source": "“Hi,” said Ann.", "rows": [row(1, "said Ann.", instructions="", role=None)]}])])
+    p, q = a.p, a.tab()
+    a.fake.hold = True
+    p.bring_to_front()
+    enter(p)
+    tap(p, "Prepare with AI")
+    until(p, lambda: a.fake.held)
+    q.bring_to_front()
+    enter(q)
+    tap(q, "Prepare with AI")
+    message(q, "already working in another tab")
+    assert a.db("return !!(await get('kv', 'unfinished'))"), "The note about the first tab's work is gone"
+    got = q.evaluate("async () => { const S = await import('./store.js'), now = (await S.get('kv', 'unfinished')).owner; await S.delIf('kv', 'unfinished', x => x.owner === 'someone else'); return [!!now, !!await S.get('kv', 'unfinished')]; }")
+    assert got == [True, True], got
+    # Opening the app asks first. Closing it again without an answer asks again next time.
+    a.ctx.close()
+    b = App([simple()])
+    b.db("await put('kv', 'unfinished', {id: 'x', kind: 'direct', book: 'b', chapter: 'c', done: {}})")
+    for _ in range(2):
+        b.reload()
+        b.p.get_by_role("heading", name="Pick up where you left off?").wait_for()
+    b.p.locator("dialog").last.get_by_role("button").last.click() if b.p.get_by_role("button", name="Not now").count() == 0 else tap(b.p, "Not now")
+
+
+@check
+def chapters_with_one_name_get_a_file_each():
+    a = App(init=FOLDER)
+    got = a.p.evaluate("""async () => { const K = await import('./keep.js'), make = (id, name, t) => ({id, book: 'My book', name, sig: id, make: async () => new Blob([t])}), tree = """ + TREE + """;
+        let list = [make('a', 'Chapter', 'AAA'), make('b', 'Chapter', 'BBBBB'), make('c', 'chapter', 'CCCCCCC')]; const out = [], mine = async () => (await tree()).filter(x => x.startsWith('My book/'));
+        K.start({sounds: () => [], books: () => ({text: 'x', count: 2, mark: 'm'}), finished: async () => list}, () => {}); await K.use(await showDirectoryPicker(), null); out.push(await mine());
+        list = [list[2], list[1], list[0]]; await K.save(); out.push(await mine()); return out; }""")
+    assert len({x.rsplit(" ", 1)[0].lower() for x in got[0]}) == 3 and {x[-1] for x in got[0]} == {"3", "5", "7"} and got[1] == got[0], got
+
+
+PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+
+@check
+def a_book_with_its_own_cover_has_a_name():
+    a = App([book("b", "North Point", [chap("c", "One", [row(1, "Hi.")])], author="M. Quill", picture=PIXEL), book("d", "South", [chap("e", "One", [row(1, "Hi.")])])])
+    a.p.locator(".shelf").get_by_role("button", name=re.compile("^North Point, by M. Quill, 1 chapter")).wait_for()
+    a.p.locator(".shelf").get_by_text("North Point", exact=True).wait_for()
+    snap(a.p, "own-cover")
+
+
+@check
+def a_chapter_needs_words():
+    a = App([book("b", "Signal", [chap("c", "One", [{"break": "* * *", "gap_ms": 1100}])])])
+    p = a.p
+    enter(p)
+    p.get_by_text("There is nothing to read aloud here yet.").wait_for()
+    snap(p, "nothing-to-read")
+    tap(p, "Add the text")
+    p.get_by_label("Text", exact=True).fill("* * *")
+    tap(p, "Save")
+    p.get_by_text("There is nothing to read aloud in this text yet.").wait_for()
+    p.get_by_label("Text", exact=True).fill("The rain came.")
+    tap(p, "Save")
+    until(p, lambda: [r.get("source") for r in a.books()[0]["chapters"][0]["rows"]] == ["The rain came."])
+    # New text in place of deleted lines leaves those within reach, and typing it survives the app closing.
+    a.db("const b = (await get('books'))[0]; b.chapters[0].rows[0].cut = true; await put('books', 'b', b);")
+    a.reload()
+    tap(p, "Write new text")
+    p.get_by_label("Text", exact=True).fill("The sun came.")
+    a.reload()
+    tap(p, "Write new text")
+    tap(p, "Bring it back")
+    tap(p, "Save")
+    until(p, lambda: [(r["id"], r["source"], bool(r.get("cut"))) for r in a.books()[0]["chapters"][0]["rows"]] == [("t0001", "The rain came.", True), ("t0002", "The sun came.", False)], "The deleted line is gone")
+    tap(p, "Back")
+    tap(p, "Back")
+    tap(p, "New book")
+    p.locator("textarea.words").fill("* * *")
+    tap(p, "Continue")
+    message(p, "There is nothing to read aloud in this text yet.")
+    assert len(a.books()) == 1
+
+
+@check
+def the_pause_before_a_scene_can_be_set():
+    a = App([book("b", "Signal", [chap("c", "One", [row(1, "One."), {"break": "* * *", "gap_ms": 1100}, row(2, "Two."), row(3, "Three.", gap_ms=9000)])])])
+    p = a.p
+    a.record()
+    enter(p, tab="listen")
+    gaps = lambda: a.db("const m = await get('audio', 'mix c'); return m ? m.cues.slice(1).map((c, i) => Math.round((c.start - m.cues[i].end) * 1000)) : []")
+    until(p, lambda: gaps()[:1] == [1100], "The chapter was not joined")
+    p.locator('[data-tab="script"]').click()
+    p.locator(".line").first.click()
+    p.get_by_text("Pause and volume").click()
+    p.get_by_label("Pause before the next scene").fill("2500")
+    snap(p, "scene-pause")
+    tap(p, "Close")
+    until(p, lambda: a.books()[0]["chapters"][0]["rows"][1]["gap_ms"] == 2500)
+    assert a.books()[0]["chapters"][0]["rows"][0]["gap_ms"] == 320
+    p.locator('[data-tab="listen"]').click()
+    until(p, lambda: gaps()[:1] == [2500], "The new pause is not heard")
+    # Opening a line with a longer pause than the slider usually reaches does not shorten it.
+    p.locator('[data-tab="script"]').click()
+    p.locator(".line").last.click()
+    p.get_by_label("How to say it").fill("Dry.")
+    tap(p, "Close")
+    until(p, lambda: a.books()[0]["chapters"][0]["rows"][3]["instructions"] == "Dry.")
+    assert a.books()[0]["chapters"][0]["rows"][3]["gap_ms"] == 9000
+
+
+@check
+def typing_survives_closing_the_app():
+    a = App([book("b", "Signal", [{"id": "c", "name": "One", "source": "Hi.", "rows": [row(1, "Hi.", role=None, instructions="")]}, chap("d", "Two", [row(1, "Hello there.")])])])
+    p = a.p
+    enter(p)
+    note = p.get_by_label("Guidance for the AI (optional)")
+    note.click()
+    p.keyboard.type("Mara is Scottish")
+    p.wait_for_timeout(50)
+    a.reload()
+    assert "Mara is Scottish" in a.books()[0]["chapters"][0]["guide"].values()
+    tap(p, "Back")
+    press(p, "^Two")
+    p.locator('[data-tab="script"]').click()
+    p.locator(".line").first.click()
+    p.get_by_label("How to say it").fill("Very quietly.")
+    a.reload()
+    message(p, "Line 1 has changes that were not saved.")
+    tap(p, "See")
+    p.get_by_text("You changed this before, but it was not saved.").wait_for()
+    snap(p, "bring-it-back")
+    tap(p, "Bring it back")
+    tap(p, "Close")
+    until(p, lambda: a.books()[0]["chapters"][1]["rows"][0]["instructions"] == "Very quietly.")
+    # A save that fails is tried again, and nothing is forgotten until it worked.
+    p.locator(".line").first.click()
+    p.get_by_label("How to say it").fill("Loudly.")
+    p.evaluate("""() => { const o = IDBObjectStore.prototype.put; window.fix = () => { IDBObjectStore.prototype.put = o; };
+        IDBObjectStore.prototype.put = function (v, k) { if (this.name === 'books') throw new DOMException('full', 'QuotaExceededError'); return o.call(this, v, k); }; }""")
+    tap(p, "Record this line")
+    p.wait_for_timeout(300)
+    assert not a.fake.nano_takes and a.books()[0]["chapters"][1]["rows"][0]["instructions"] == "Very quietly."
+    p.evaluate("fix()")
+    tap(p, "Close")
+    until(p, lambda: a.books()[0]["chapters"][1]["rows"][0]["instructions"] == "Loudly.")
+    a.reload()
+    p.wait_for_timeout(300)
+    assert not p.locator("#message", has_text="not saved").is_visible()
+
+
+@check
+def headings_and_buttons_do_not_overlap():
+    for size in ((320, 640), (360, 740)):
+        a = App([simple()], size=size, big=True)
+        got = a.p.evaluate("""() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('main h1')); const a = r.getBoundingClientRect(), b = document.querySelector('.between .chip').getBoundingClientRect();
+            return {apart: a.right <= b.left || a.bottom <= b.top, inside: b.right <= innerWidth}; }""")
+        snap(a.p, f"library-{size[0]}-large")
+        assert got == {"apart": True, "inside": True}, (size, got)
+
+
+@check
+def the_chat_app_route_has_the_same_tag_choices():
+    a = App([book("b", "Signal", [chap("c", "One", [row(1, "Hello there."), row(2, "Who is it?")])])])
+    p = a.p
+    a.record()
+    enter(p, tab="script")
+    tap(p, "More")
+    press(p, "chat app")
+    press(p, "^Second pass on the tags")
+    for name in ("Include recorded lines", "Always do a second pass"):
+        p.locator("dialog").last.get_by_text(re.compile("recorded" if "recorded" in name else "Always|always")).first.wait_for()
+    snap(p, "chat-tags")
+    # With the automatic second pass on, the chat app gets that step too, right after the directions.
+    b = App([book("b", "Signal", [chap("c", "One", [row(1, "Hello there.", instructions="", who=True)])])], retag=True, init="Object.defineProperty(navigator, 'clipboard', {value: {writeText: async () => {}}});")
+    p = b.p
+    enter(p, tab="script")
+    tap(p, "More")
+    press(p, "chat app")
+    press(p, "^Direct the script")
+    for step, reply in (("direct the performance", '{"id":"t1","instructions":"Warm.","gap_ms":200,"tags":[]}'), ("add tags", '{"id":"t1","tags":[{"tag":"sighs","before":"there"}]}')):
+        p.locator("dialog .soft", has_text=step).wait_for()
+        p.get_by_placeholder("Paste the whole reply here").fill(reply)
+        press(p, "^Use reply")
+    message(p, "Script ready.")
+    assert b.books()[0]["chapters"][0]["rows"][0]["text"] == "Hello [sighs]there."
+
+
+@check
+def the_next_chapter_is_the_one_that_follows_now():
+    a = App([book("b", "Signal", [chap(f"c{i}", f"Ch{i}", [row(1, f"Line {i}.")]) for i in (1, 2, 3)])], init="const pl = HTMLMediaElement.prototype.play; HTMLMediaElement.prototype.play = function () { window.last = this; return pl.call(this); };")
+    p = a.p
+    a.record(9)
+    enter(p, "Ch1", "listen")
+    # Only this chapter was joined. The others are recorded, so the story goes on without a tap.
+    p.locator("main").get_by_role("button", name="Play", exact=True).first.click()
+    until(p, lambda: p.evaluate("window.last?.currentTime > .3"))
+    until(p, lambda: a.db("return !!(await get('audio', 'mix c2'))"), "The next chapter was not made ready")
+    tap(p, "Back")
+    tap(p, "More")
+    press(p, "^Arrange")
+    p.get_by_label("Move Ch2").press("ArrowDown")
+    tap(p, "Done")
+    until(p, lambda: [c["name"] for c in a.books()[0]["chapters"]] == ["Ch1", "Ch3", "Ch2"])
+    p.evaluate("last.currentTime = last.duration - 1.5")
+    until(p, lambda: "Ch3" in p.locator("#mini").inner_text(), "The wrong chapter follows")
+
+
+@check
+def no_service_is_filled_in():
+    a = App([simple()], voice={**NONE, "voices": []})
+    p = a.p
+    tap(p, "Settings")
+    press(p, "^Voices")
+    p.locator("dialog").last.get_by_role("button", name=re.compile("^OpenRouter")).wait_for()
+    assert p.locator('dialog [aria-label="Service"] [aria-pressed="true"]').count() == 0
+    snap(p, "choose-service")
+
+
+@check
+def long_books_keep_every_chapter():
+    a = App()
+    with tempfile.TemporaryDirectory() as tmp:
+        for n in (254, 255, 256, 300):
+            data = a.p.evaluate("""async n => { const X = await import('./export.js'), mp3 = new Blob([new Uint8Array(2880)]);
+                return [...new Uint8Array(await X.bookFile(Array.from({length: n}, (_, i) => ({name: 'C' + (i + 1), mp3})), {title: 'T', album: 'T'}).arrayBuffer())]; }""", n)
+            f = Path(tmp) / f"{n}.mp3"
+            f.write_bytes(bytes(data))
+            found = json.loads(subprocess.run(["ffprobe", "-v", "quiet", "-show_chapters", "-of", "json", f], capture_output=True, check=True).stdout)["chapters"]
+            assert len(found) == n and found[-1]["tags"]["title"] == f"C{n}", (n, len(found))
+            # Every chapter stands in exactly one table, and no table is larger than a reader can take.
+            tables = bytes(data).split(b"CTOC")[1:]
+            assert all(t[6:].split(b"\0", 1)[1][1] <= 255 for t in tables) and (len(tables) > 1) == (n > 255), n
+            assert all(sum(t.split(b"CHAP")[0].count(f"\0ch{i}\0".encode()) for t in tables) <= 1 for i in range(0, n, 50))
+
+
+def main(names):
+    wanted = [c for c in CHECKS if not names or c.__name__ in names]
+    assert not set(names) - {c.__name__ for c in CHECKS}, "No check has that name"
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
+        build_app.build(Path(tmp) / "site")
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(Path(tmp) / "site")))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        App.site, App.browser = f"http://localhost:{server.server_port}/", p.chromium.launch(executable_path=os.getenv("CHROMIUM") or None)
+        for c in wanted:
+            try:
+                c()
+                wrong = [e for x in App.browser.contexts for page in x.pages for e in page.errors]
+                assert not wrong, wrong
+            except Exception as e:
+                bad.append(c.__name__)
+                print("FAIL", c.__name__, *[f"line {x.lineno}:" for x in traceback.extract_tb(e.__traceback__) if x.name == c.__name__][:1], str(e)[:600], flush=True)
+            for x in App.browser.contexts:
+                x.close()
+        App.browser.close()
+        server.shutdown()
+    if bad:
+        sys.exit(f"{len(bad)} of {len(wanted)} failed")
+    print(f"PASS. {len(wanted)} guards for work, time and money hold. No paid calls.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
