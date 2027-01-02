@@ -1445,6 +1445,33 @@ def one_character_is_directed_in_a_chat_app():
     tap(p, "Undo")
     message(p, "The other version of the script is back.")
     assert set(how()) == {"Calm."}
+    # Turning to the whole chapter with a character half done can be undone for the whole chapter.
+    again("^Only one character")
+    press(p, "Ann ?2 lines")
+    reply("t0002")
+    message(p, "1 line still to direct.")
+    half = how()
+    again("^Only the performance")
+    reply(*[f"t{i:04}" for i in range(1, 13)])
+    message(p, "Script ready.")
+    assert set(how()) == {"Hoarse."}
+    tap(p, "Undo")
+    message(p, "The other version of the script is back.")
+    assert how() == half
+    # In an older chapter with a line still open, one character can be chosen too, and only looking changes nothing for the others.
+    a.db("""const [b] = await get('books'), c = b.chapters[0]; delete c.figures; c.rows[2].instructions = ''; c.rows[3].source = 'It cost $1,000.';
+        c.rows.splice(5, 0, {...c.rows[5], id: 't0099', source: '- - -'}); await put('books', 'b', b);""")
+    a.reload()
+    was = a.books()[0]["chapters"][0]["rows"]
+    again("^Only one character")
+    snap(p, "direct-chat-who")
+    press(p, "Ann ?2 lines")
+    p.get_by_role("button", name="Copy the request").wait_for()
+    tap(p, "Close")
+    assert a.books()[0]["chapters"][0]["rows"] == was
+    again("^Finish the script ?1 line still to direct")
+    assert reply("t0003") == ["t0003"]
+    message(p, "Script ready.")
 
 
 def main(names):

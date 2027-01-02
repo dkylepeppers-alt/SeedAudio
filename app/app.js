@@ -1568,13 +1568,15 @@ function figuresByHand() {
 async function pasteSheet(kind, redo = '', going = false, pass = {}) {
   // Casting and tags depend on the voice model, here as with a writer model.
   if (locked() || ['prepare', 'cast'].includes(kind) && !await ready('voice')) return;
-  if (kind !== 'tags') figuresByHand();
+  // One character's pass leaves the lines of everyone else alone.
+  if (kind !== 'tags' && !pass.who && !(going && chapter.chat?.by)) figuresByHand();
   const b = book, c = chapter, tagging = kind === 'tags', finding = kind === 'cast' || kind === 'prepare';
   let texts = new Map(lines().map(r => [r, r.text]));
   const left = going && c.chat;
   if (left) redo = left.redo;
   const who = (left ? left.by : pass.who) || '', theirs = r => !who || r.role === who;
-  let before = redo && (!c.chat || who && !left) && {script: scriptNow(c, who), model: c.voiceModel};
+  // Starting the whole chapter over halfway keeps the script from before that. One character's half only holds their lines, so it will not do.
+  let before = redo && !left && (!c.chat || who || c.chat.by) && {script: scriptNow(c, who), model: c.voiceModel};
   const notes = [], silent = () => b.roles.filter(r => !r.voice_id).map(r => r.name);
   const some = (ids, test) => lines().filter(r => ids ? ids.includes(r.id) : theirs(r) && (redo || test(r)));
   const byLine = (area, part, use) => {
@@ -1663,9 +1665,10 @@ const directOne = name => brief('direct', `Direct ${name} again`, `Replaces the 
 // A finished script can be started over in part or whole, just as with a writer model.
 function pasteDirect() {
   const all = lines(), again = redo => () => pasteSheet('direct', redo);
-  if (!chapter.chat && all.some(r => C.needsSpeaker(r) || C.needsDirection(r))) return pasteSheet('direct');
+  const open = all.filter(r => C.needsSpeaker(r) || C.needsDirection(r)).length, one = oneOnly(name => pasteSheet('direct', 'performance', false, {who: name}));
+  if (!chapter.chat && open) return one ? menu('Direct the script', [['Finish the script', `${count(open, 'line')} still to direct`, () => pasteSheet('direct')], one]) : pasteSheet('direct');
   menu('Direct the script again', [chapter.chat && ['Carry on', `${count(new Set([...chapter.chat.who, ...chapter.chat.how]).size, 'line')} left from last time${chapter.chat.by ? ` for ${chapter.chat.by}` : ''}`, () => pasteSheet('direct', '', true)],
-    ['Only the performance', KEEPS_WHO, again('performance')], oneOnly(name => pasteSheet('direct', 'performance', false, {who: name})), ['Speakers and performance', STARTS_OVER, again('both')]]);
+    ['Only the performance', KEEPS_WHO, again('performance')], one, ['Speakers and performance', STARTS_OVER, again('both')]]);
 }
 
 // ---------- a chapter ----------
