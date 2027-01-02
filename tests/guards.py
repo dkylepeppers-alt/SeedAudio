@@ -1237,16 +1237,25 @@ def a_painted_scene_moves_with_whoever_is_there():
 
 
 @check
-def a_model_still_paints_from_words_when_references_cannot_be_checked():
+def one_lookup_tells_what_a_spicy_model_takes():
     a = App([posed("Mara")])
     p = a.p
     portraits(a)
-    a.fake.noedit = 503
+    # A busy moment is waited out, and the model and its version for pictures are known together.
+    a.fake.noimages = 1
     studio(a, PAINT)
-    p.get_by_text("could not check whether Paint takes pictures").wait_for(timeout=30000)
+    p.get_by_role("button", name="Mara", exact=True).click()
     tap(p, "Make a cover")
-    p.get_by_role("button", name="Use this cover").wait_for(timeout=20000)
-    assert next(iter(a.fake.tasks.values()))["model"] == "x/paint/text-to-image"
+    p.get_by_role("button", name="Use this cover").wait_for(timeout=30000)
+    assert next(iter(a.fake.tasks.values()))["model"] == "x/paint/edit"
+    asked = [c for c in a.fake.calls if "/api/v1/models" in c and "task=chat" not in c]
+    assert asked and all(c.endswith("modality=image&includeSchema=1&search=x%2Fpaint") for c in asked), asked
+    # What a model says about its pictures decides, and the filter in the list agrees with it.
+    got = p.evaluate("""async key => { const P = await import('./providers.js'), v = {type: 'spicy', base: 'https://api.spicyapi.ai/api/v1'}, out = {};
+      for (const m of await P.pictureModels(v, key)) { const s = await P.describePicture({...v, model: m.id}, key); out[m.id.split('/')[1]] = [m.facets['Good at'].length, s.refs && [s.refs.as.model, s.refs.field, s.refs.most]]; }
+      return out; }""", KEY)
+    assert got == {"paint": [1, ["x/paint/edit", "image_urls", 2]], "own": [1, ["x/own/text-to-image", "reference_image_urls", 9]], "style": [0, None], "repaint": [0, None],
+                   "one": [1, ["x/one/edit", "image_url", 1]], "off": [0, None]}, got
 
 
 @check

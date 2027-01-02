@@ -685,8 +685,7 @@ const castKey = refs => refs.map(r => r.look.id).join();
 // Whether AI has a description to write. A change in who is in the picture means everyone's part has to be given out again.
 const ownWords = idea => !!idea.text.trim() && !idea.fresh && !(idea.text === idea.wrote && idea.guide !== idea.from);
 const needsWords = (idea, refs) => !ownWords(idea) || castKey(refs) !== (idea.cast || '');
-const UNSURE = s => `The app could not check whether ${s.name} takes pictures.`;
-const takesOnly = (s, n) => s.unsure ? `${UNSURE(s)} Try again in a moment, or leave the characters out.` : !s.refs ? `${s.name} paints from words only. Choose a model that takes pictures, or leave the characters out.` : n > s.refs.most ? `${s.name} takes up to ${count(s.refs.most, 'character')}. Leave out ${n - s.refs.most}, or choose another model.` : '';
+const takesOnly = (s, n) => !s.refs ? `${s.name} paints from words only. Choose a model that takes pictures, or leave the characters out.` : n > s.refs.most ? `${s.name} takes up to ${count(s.refs.most, 'character')}. Leave out ${n - s.refs.most}, or choose another model.` : '';
 const shown = new Map();
 async function madePicture(file) {
   if (!shown.has(file)) { const blob = await S.get('audio', file); if (!blob) return ''; shown.set(file, URL.createObjectURL(blob)); }
@@ -839,7 +838,7 @@ async function studio(x, pick = '', then) {
     const wrong = model && takesOnly(model, refs.length);
     about.className = refs.length && wrong ? 'bad' : 'soft';
     about.textContent = refs.length ? wrong || (model?.refs.maybe ? 'Their pictures go along as references. This service does not say whether it takes them.' : 'Their pictures go along as references, and AI gives each one a part in the description.')
-      : model?.unsure ? `${UNSURE(model)} It can still paint from words.` : model && !model.refs ? `${model.name} paints from words only. To show your characters as you pictured them, choose a model that takes pictures.` : can.length ? 'Tap who should be in it, and they look like their own pictures.' : 'Give a character a picture first, and they can appear here with the same face.';
+      : model && !model.refs ? `${model.name} paints from words only. To show your characters as you pictured them, choose a model that takes pictures.` : can.length ? 'Tap who should be in it, and they look like their own pictures.' : 'Give a character a picture first, and they can appear here with the same face.';
   }
   function choose(r) {
     const now = refsOf(x, idea).map(y => y.look.id), {id} = r.look;

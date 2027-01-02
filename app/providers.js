@@ -576,15 +576,21 @@ function nanoRefs(v, m, all) {
   const {model, chars, price, fixed} = nanoPicture(v, twin);
   return {most: nanoTakes(twin), token: twin.description?.match(/<[a-z_ ]+1>/i)?.[0].replace('1', '{index}') || 'Image {index}', as: {model, chars, price, fixed}};
 }
-// SpicyAPI lists the version that takes pictures as a model of its own, in the same family.
-// Ones that rework a single picture, or edit a main one, would repaint the portrait instead of using it.
-const REWORKS = /^(ideogram|luma|circlestone-labs|krea\/2|alibaba\/z-image|tencent\/vega)/;
-function spicyRefs(v, m) {
-  const p = m?.inputSchema?.properties || {}, field = p.image_urls ? 'image_urls' : p.image_url && p.aspect_ratio && !p.strength && !p.reference_image_urls ? 'image_url' : '';
-  if (!field || !usable(m) || !p.prompt || (m.inputSchema.required || []).some(x => x !== 'prompt' && x !== field)) return null;
-  const {model, chars, price, fixed} = spicyPicture(v, m);
-  return {most: field === 'image_urls' ? p.image_urls.maxItems || 1 : 1, field, token: p.prompt['x-ui']?.reference_tokens?.[field] || 'Image {index}', as: {model, chars, price, fixed}};
+// SpicyAPI says in each model's schema what its picture fields are for. `reference_image_urls` steers a new picture, and some models mean only its style.
+// `image_urls` belongs to the version of the same family that edits and combines pictures. A lone `image_url` is the picture to change:
+// where it comes with a strength, or sets the shape of the result, the portrait itself would be painted over.
+function spicyRefs(v, m, all) {
+  const props = x => x.inputSchema?.properties || {}, asks = (x, field) => usable(x) && props(x).prompt && (x.inputSchema.required || []).every(y => y === 'prompt' || y === field);
+  const about = props(m).reference_image_urls?.description || '', edit = all.find(x => x !== m && x.family === m.family && x.tasks?.includes('image-to-image') && ['image_urls', 'image_url'].some(k => props(x)[k] && asks(x, k)));
+  const take = (x, field, most) => { const {model, chars, price, fixed} = spicyPicture(v, x); return {most, field, token: props(x).prompt['x-ui']?.reference_tokens?.[field] || 'Image {index}', as: {model, chars, price, fixed}}; };
+  if (props(m).reference_image_urls && asks(m, 'reference_image_urls') && (!/style/i.test(about) || /subject|identity|character|person/i.test(about))) return take(m, 'reference_image_urls', props(m).reference_image_urls.maxItems || 1);
+  if (!edit) return null;
+  const p = props(edit);
+  if (p.image_urls) return take(edit, 'image_urls', p.image_urls.maxItems || 1);
+  return p.aspect_ratio && !p.strength && !p.reference_image_urls && !/(keeps|retains)\b.*\b(ratio|shape)/i.test(p.image_url.description || '') ? take(edit, 'image_url', 1) : null;
 }
+// Every picture model with what it accepts, in one answer. `search` narrows it to one family, which is a small one.
+const spicyImages = async (v, key, search) => (await (await request(`${v.base}/models?modality=image&includeSchema=1${search ? '&search=' + encodeURIComponent(search) : ''}`, {key})).json()).data.items;
 // OpenAI takes them at another address, and Google only in its own way of asking. Other services may or may not, and do not say.
 function plainRefs(v) {
   if (v.type === 'gemini') return /gemini/i.test(v.model) ? {most: /2\.5/.test(v.model) ? 3 : 14, token: 'Image {index}', as: {root: v.base.replace(/\/openai$/, ''), path: `/models/${v.model}:generateContent`, auth: 'x-goog-api-key'}} : null;
@@ -651,11 +657,9 @@ export async function pictureModels({type, base}, key) {
     return list.map(m => { const [by, name] = m.name?.includes(': ') ? m.name.split(/: (.*)/) : [m.id.split('/')[0], m.name], p = rate.get(m.id) || {}, n = num(p.image_output); return painter({id: m.id, name, by, refs: num(m.supported_parameters?.input_references?.max), price: n && !num(p.prompt) && !num(p.completion) ? n * 4175 : null, about: true, created: m.created}); });
   }
   if (type === 'spicy') {
-    const list = async task => (await (await request(`${base}/models?task=${task}&limit=1000`, {key})).json()).data.items;
-    // Without the second list only the filter for references is missing.
-    const [items, edits] = await Promise.all([list('text-to-image'), list('image-to-image').catch(() => [])]), takes = new Set(edits.filter(m => usable(m) && !REWORKS.test(m.model)).map(m => m.family));
-    // The list leaves out what each model accepts, so this is the lowest price.
-    return items.filter(m => usable(m) && !NO_COVER.test(m.model)).map(m => { const x = painter({id: m.model, name: m.familyDisplayName, by: m.provider, refs: m.family && takes.has(m.family), price: num(m.startingPrice?.price)}); return (m.pricing || []).length > 1 && x.cost ? {...x, cost: 'from ' + x.cost} : x; });
+    const all = await spicyImages(v, key);
+    return all.filter(m => m.tasks?.includes('text-to-image') && usable(m) && !NO_COVER.test(m.model) && (m.inputSchema?.required || []).every(x => x === 'prompt'))
+      .map(m => painter({id: m.model, name: m.familyDisplayName, by: m.provider, refs: spicyRefs(v, m, all), price: spicyPicture(v, m).price ?? num(m.startingPrice?.price)}));
   }
   const all = (await writerModels({type: 'custom', base}, key)).map(m => type !== 'custom' && plainRefs({type, base, model: m.id}) ? {...m, facets: {...m.facets, 'Good at': [TAKES]}} : m), some = all.filter(m => /image|imagen|flux|diffusion|dall/i.test(m.id) && !/image-to|edit/i.test(m.id));
   return some.length || type !== 'custom' ? some : all;
@@ -670,13 +674,11 @@ export async function describePicture({type, base, model, name}, key) {
     return routerPicture(v, m, (await (await request(`${base}/images/models/${model}/endpoints`, {key})).json()).endpoints || []);
   }
   if (type !== 'spicy') return plainPicture({...v, model, name});
-  const one = async id => (await (await request(`${base}/models/${id}`, {key})).json()).data;
-  // Without the version that takes pictures, it still paints from words.
-  let unsure = false;
-  const [m, edit] = await Promise.all([one(model).catch(e => { throw e.status === 404 ? away() : e; }), model.endsWith('/text-to-image') ? one(model.replace(/text-to-image$/, 'edit')).catch(e => { unsure = ![403, 404].includes(e.status); return null; }) : null]);
-  if (!usable(m)) throw away();
+  // A model and its version for pictures come in the same answer, so it is never known by half.
+  const all = await spicyImages(v, key, model.replace(/\/[^/]+$/, '')), m = all.find(x => x.model === model);
+  if (!m || !usable(m)) throw away();
   if ((m.inputSchema?.required || []).some(x => x !== 'prompt')) throw Error('This model needs a picture to start from. Choose another one.');
-  return {...spicyPicture(v, {...m, model}), ...unsure && {unsure}, refs: spicyRefs(v, edit && {...edit, model: model.replace(/text-to-image$/, 'edit')})};
+  return {...spicyPicture(v, m), refs: spicyRefs(v, m, all)};
 }
 // `pictures` are the references as data URLs, in the order the words number them. `s` is then the model as withRefs gives it.
 export function pictureRequest(s, prompt, pictures = []) {
