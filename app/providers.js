@@ -671,10 +671,12 @@ export async function describePicture({type, base, model, name}, key) {
   }
   if (type !== 'spicy') return plainPicture({...v, model, name});
   const one = async id => (await (await request(`${base}/models/${id}`, {key})).json()).data;
-  const [m, edit] = await Promise.all([one(model).catch(e => { throw e.status === 404 ? away() : e; }), model.endsWith('/text-to-image') ? one(model.replace(/text-to-image$/, 'edit')).catch(e => { if (e.status === 404) return null; throw e; }) : null]);
+  // Without the version that takes pictures, it still paints from words.
+  let unsure = false;
+  const [m, edit] = await Promise.all([one(model).catch(e => { throw e.status === 404 ? away() : e; }), model.endsWith('/text-to-image') ? one(model.replace(/text-to-image$/, 'edit')).catch(e => { unsure = ![403, 404].includes(e.status); return null; }) : null]);
   if (!usable(m)) throw away();
   if ((m.inputSchema?.required || []).some(x => x !== 'prompt')) throw Error('This model needs a picture to start from. Choose another one.');
-  return {...spicyPicture(v, {...m, model}), refs: spicyRefs(v, edit && {...edit, model: model.replace(/text-to-image$/, 'edit')})};
+  return {...spicyPicture(v, {...m, model}), ...unsure && {unsure}, refs: spicyRefs(v, edit && {...edit, model: model.replace(/text-to-image$/, 'edit')})};
 }
 // `pictures` are the references as data URLs, in the order the words number them. `s` is then the model as withRefs gives it.
 export function pictureRequest(s, prompt, pictures = []) {

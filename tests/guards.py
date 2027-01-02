@@ -1196,6 +1196,60 @@ def a_scene_is_painted_from_a_line_and_follows_it():
 
 
 @check
+def a_painted_scene_moves_with_whoever_is_there():
+    b = harbor()
+    b["chapters"][0]["rows"][1]["source"] = b["chapters"][0]["rows"][5]["source"] = "Yes."
+    b["chapters"][0]["views"] = [{"id": "v", "line": "t0002", "text": "Yes.", "name": "The boat", "who": ["Mara"]}]
+    a = App([b])
+    p = a.p
+    portraits(a)
+    brushed(a)
+    # A new name keeps them chosen for the scene.
+    enter(p, tab="cast")
+    tap(p, "Edit Mara")
+    p.get_by_label("Name").fill("Mara Venn")
+    tap(p, "Save")
+    until(p, lambda: a.books()[0]["chapters"][0]["views"][0]["who"] == ["Mara Venn"])
+    p.locator('[data-tab="script"]').click()
+    tap(p, "More")
+    press(p, "^Scene pictures")
+    press(p, "^The boat")
+    p.get_by_role("button", name="Mara Venn, Image 1").wait_for()
+    tap(p, "Make a picture")
+    p.get_by_role("button", name="Use this picture").wait_for()
+    c = a.books()[0]["chapters"][0]
+    # The chapter's cost has the writing of the description in it too. Its service gave no price here.
+    assert c["spent"]["pictures"] == 1 and c["spent"]["loose"] == 1
+    # Moved to Tom's line, it is a picture of Tom.
+    p.locator("dialog[open] .card").first.click()
+    p.locator("dialog[open]").last.get_by_role("button", name=re.compile("Yes")).last.click()
+    p.get_by_role("button", name="Tom, Image 1").wait_for()
+    assert p.get_by_role("button", name=re.compile("^Mara Venn, Image")).count() == 0
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(1).wait_for()
+    assert "- Image 1: Tom" in a.fake.scenes[1] and ">>> Yes. <<<" in a.fake.scenes[1]
+    tap(p, "Use this picture")
+    tap(p, "Close")
+    # With its line deleted it goes to its neighbor, never to the same words earlier on.
+    a.db("""const b = (await get('books'))[0]; b.chapters[0].rows.find(r => r.id === 't0005').cut = true; await put('books', b.id, b);""")
+    a.reload()
+    p.locator(".shot + .said", has_text="Later, a knock.").wait_for()
+
+
+@check
+def a_model_still_paints_from_words_when_references_cannot_be_checked():
+    a = App([posed("Mara")])
+    p = a.p
+    portraits(a)
+    a.fake.noedit = 503
+    studio(a, PAINT)
+    p.get_by_text("could not check whether Paint takes pictures").wait_for(timeout=30000)
+    tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for(timeout=20000)
+    assert next(iter(a.fake.tasks.values()))["model"] == "x/paint/text-to-image"
+
+
+@check
 def scene_pictures_go_with_their_chapter_and_come_back_from_a_backup():
     b = harbor()
     b["chapters"][0]["views"] = [{"id": "v", "line": "t0002", "text": "The boat is here.", "name": "The boat", "who": ["Mara"], "file": "scene one", "made": [{"file": "scene one", "text": "A boat."}, {"file": "scene two", "text": "A boat."}]}]

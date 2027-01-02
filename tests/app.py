@@ -214,7 +214,7 @@ class Fake:
         self.hold, self.held, self.drop, self.fail = False, [], 0, True
         self.stall, self.retagged, self.lists, self.prompts = None, [], 0, []
         self.covers, self.people, self.painted, self.cut, self.stuck = [], [], [], False, None
-        self.scenes, self.moments = [], []
+        self.scenes, self.moments, self.noedit = [], [], 0
 
     def __call__(self, route):
         req = route.request
@@ -253,6 +253,8 @@ class Fake:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/paint/text-to-image", "familyDisplayName": "Paint", "provider": "x", "startingPrice": {"unit": "per_image", "price": "0.02"}},
                                                                                         {"model": "x/paint-lora/text-to-image", "familyDisplayName": "Paint LoRA", "startingPrice": {"unit": "per_image", "price": "0.02"}}]}})
         if path.endswith("/models/x/paint/edit"):
+            if self.noedit:
+                return route.fulfill(status=self.noedit, headers=HEADERS, json={"code": self.noedit, "msg": "Not now"})
             props = {"prompt": {"maxLength": 5000, "x-ui": {"reference_tokens": {"image_urls": "@image_{index}"}}}, "image_urls": {"maxItems": 2}, "aspect_ratio": {"enum": ["1:1"]}}
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"model": "x/paint/edit", "familyDisplayName": "Paint", "inputSchema": {"required": ["prompt", "image_urls"], "properties": props}, "pricing": [{"price": "0.003"}]}})
         if path.endswith("/models/x/paint/text-to-image"):

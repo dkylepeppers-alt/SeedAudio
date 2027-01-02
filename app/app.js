@@ -685,7 +685,8 @@ const castKey = refs => refs.map(r => r.look.id).join();
 // Whether AI has a description to write. A change in who is in the picture means everyone's part has to be given out again.
 const ownWords = idea => !!idea.text.trim() && !idea.fresh && !(idea.text === idea.wrote && idea.guide !== idea.from);
 const needsWords = (idea, refs) => !ownWords(idea) || castKey(refs) !== (idea.cast || '');
-const takesOnly = (s, n) => !s.refs ? `${s.name} paints from words only. Choose a model that takes pictures, or leave the characters out.` : n > s.refs.most ? `${s.name} takes up to ${count(s.refs.most, 'character')}. Leave out ${n - s.refs.most}, or choose another model.` : '';
+const UNSURE = s => `The app could not check whether ${s.name} takes pictures.`;
+const takesOnly = (s, n) => s.unsure ? `${UNSURE(s)} Try again in a moment, or leave the characters out.` : !s.refs ? `${s.name} paints from words only. Choose a model that takes pictures, or leave the characters out.` : n > s.refs.most ? `${s.name} takes up to ${count(s.refs.most, 'character')}. Leave out ${n - s.refs.most}, or choose another model.` : '';
 const shown = new Map();
 async function madePicture(file) {
   if (!shown.has(file)) { const blob = await S.get('audio', file); if (!blob) return ''; shown.set(file, URL.createObjectURL(blob)); }
@@ -738,7 +739,7 @@ async function pictureBuying(x, job, terms) {
       job.note = refs.length ? 'Giving everyone their part' : 'Writing the description';
       const note = ownWords(idea) ? idea.text.trim() : '';
       const tried = [...new Set([...x.list().map(y => y.text), idea.text])].filter(Boolean);
-      const got = plainText(1500)(C.readLines(await askWriter(C.guided(x.prompt(note, note ? [] : tried, Math.min(900 + 70 * refs.length, 1500, room), refs), idea.guide.trim()), null, b, null)));
+      const got = plainText(1500)(C.readLines(await askWriter(C.guided(x.prompt(note, note ? [] : tried, Math.min(900 + 70 * refs.length, 1500, room), refs), idea.guide.trim()), null, b, x.chapter || null)));
       if (!got) throw Error('No description came back. Try again, or describe ' + x.it + ' yourself.');
       Object.assign(idea, {text: got, wrote: got, from: idea.guide, cast: castKey(refs)});
       await S.put('kv', x.idea, {...idea, fresh: false});
@@ -789,7 +790,7 @@ async function personStudio(r, pick = '', then) {
 // Describe a picture, make it, look at it, make another, and use the one you like.
 async function studio(x, pick = '', then) {
   const {b} = x, slot = x.idea, idea = {guide: '', text: '', wrote: '', from: '', view: settings.framing || 'chest', auto: true, ...await S.get('kv', slot), fresh: false};
-  const starting = () => { if (x.cast && idea.auto && !idea.text.trim()) { const names = x.start?.() || []; idea.refs = pictured(b).filter(r => names.includes(r.name)).map(r => r.look.id); } };
+  const starting = (moved = false) => { if (x.cast && idea.auto && (!idea.text.trim() || moved && idea.text === idea.wrote)) { const names = x.start?.() || []; idea.refs = pictured(b).filter(r => names.includes(r.name)).map(r => r.look.id); } };
   starting();
   // Where a scene begins, which you can move.
   const place = h('div'), showPlace = () => { const r = rowOf(x.chapter, x.scene()); place.replaceChildren(listRow(icon('lines'), r ? quoted(r, 90) : 'Choose where it begins', r ? 'Shows from this line on' : 'Its line is no longer in the script', () => pickLine(async r => {
@@ -797,7 +798,9 @@ async function studio(x, pick = '', then) {
     await S.put('books', b.id, b);
     // A description AI wrote belongs to the line it was written for.
     if (idea.text && idea.text === idea.wrote) { idea.from = null; keep(); }
-    showPlace(); starting(); paintPeople(); draw();
+    showPlace(); starting(true);
+    if (model && idea.auto) idea.refs = (idea.refs || []).slice(0, model.refs?.most || 0);
+    keep(); paintPeople(); draw();
   }), 'next', 'card')); };
   if (x.scene) showPlace();
   const d = sheet(x.title), view = h('div', {className: 'canvas'}), strip = h('div', {className: 'covers strip', role: 'group', ariaLabel: x.kind === 'cover' ? 'Covers made for this book' : `Pictures ${x.here}`}), who = h('div', {className: 'group'}), msg = h('p', {className: 'soft', role: 'status'}), note = h('p', {className: 'soft'}), foot = h('div', {className: 'foot'});
@@ -836,7 +839,7 @@ async function studio(x, pick = '', then) {
     const wrong = model && takesOnly(model, refs.length);
     about.className = refs.length && wrong ? 'bad' : 'soft';
     about.textContent = refs.length ? wrong || (model?.refs.maybe ? 'Their pictures go along as references. This service does not say whether it takes them.' : 'Their pictures go along as references, and AI gives each one a part in the description.')
-      : model && !model.refs ? `${model.name} paints from words only. To show your characters as you pictured them, choose a model that takes pictures.` : can.length ? 'Tap who should be in it, and they look like their own pictures.' : 'Give a character a picture first, and they can appear here with the same face.';
+      : model?.unsure ? `${UNSURE(model)} It can still paint from words.` : model && !model.refs ? `${model.name} paints from words only. To show your characters as you pictured them, choose a model that takes pictures.` : can.length ? 'Tap who should be in it, and they look like their own pictures.' : 'Give a character a picture first, and they can appear here with the same face.';
   }
   function choose(r) {
     const now = refsOf(x, idea).map(y => y.look.id), {id} = r.look;
@@ -953,8 +956,8 @@ async function dropMade(x) {
 // The line it begins with is known by its number and its words, as numbers can move. If that line was deleted, the next one takes its place.
 function rowOf(c, v) {
   const on = r => !r.break && !r.cut, same = r => !v.text || r.source === v.text, i = c.rows.findIndex(r => r.id === v.line && same(r));
-  if (i >= 0 && on(c.rows[i])) return c.rows[i];
-  return v.text && c.rows.find(r => on(r) && same(r)) || (i < 0 ? null : c.rows.slice(i).find(on) || c.rows.slice(0, i).findLast(on) || null);
+  if (i < 0) return v.text && c.rows.find(r => on(r) && same(r)) || null;
+  return c.rows.slice(i).find(on) || c.rows.slice(0, i).findLast(on) || null;
 }
 const quoted = (r, n = 60) => { const t = C.unquote(r.source); return `“${t.length > n ? t.slice(0, n).trimEnd() + '…' : t}”`; };
 const sceneName = (c, v) => v.name || (rowOf(c, v) ? C.unquote(rowOf(c, v).source).slice(0, 40).trimEnd() : 'Scene');
@@ -2031,6 +2034,7 @@ function editRole(r) {
         if (c.chat?.by === r.name) c.chat.by = n;
         const {[onlyKey(r.name)]: own, ...rest} = c.guide || {};
         if (own != null) c.guide = {...rest, [onlyKey(n)]: own};
+        for (const v of c.views || []) if (v.who) v.who = v.who.map(y => y === r.name ? n : y);
       }
       Object.assign(r, {name: n, notes: notes.value.trim()});
     } else book.roles.push({name: n, notes: notes.value.trim(), voice_id: null});
