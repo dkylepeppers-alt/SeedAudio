@@ -1,5 +1,5 @@
 """Automatic saving after a restart, and new versions arriving in the open app. Run: python tests/updates.py [screenshot folder]"""
-import functools, http.server, os, re, sys, tempfile, threading
+import functools, http.server, os, re, shutil, sys, tempfile, threading
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -60,7 +60,7 @@ def main():
                 pg.wait_for_timeout(50)
             raise AssertionError(what)
 
-        def release(n):
+        def release(n, site=site):
             css = site / "style.css"
             css.write_text(re.sub(r"\n:root\{--test:.*", "", css.read_text(encoding="utf-8")) + f"\n:root{{--test:{n}}}", encoding="utf-8")
             build_app.stamp(site)
@@ -168,11 +168,15 @@ def main():
         became("4")
 
         # Half a version, as in the middle of publishing, is never installed. The next check gets it whole.
+        # It is made elsewhere and arrives without its app.js, as the app may look for updates by itself at any moment.
         whole = (site / "app.js").read_bytes()
-        release(5)
-        (site / "app.js").write_bytes(whole + b"\n// new")
-        build_app.stamp(site)
-        (site / "app.js").write_bytes(whole)
+        draft = Path(shutil.copytree(site, Path(tmp) / "draft"))
+        (draft / "app.js").write_bytes(whole + b"\n// new")
+        release(5, draft)
+        for f in draft.rglob("*"):
+            if f.is_file() and f.name not in ("app.js", "sw.js"):
+                shutil.copy(f, site / f.relative_to(draft))
+        shutil.copy(draft / "sw.js", site / "sw.js")
         pg.evaluate("navigator.serviceWorker.getRegistration().then(r => r.update()).then(() => 1)")
         pg.wait_for_timeout(1500)
         assert not pg.evaluate("navigator.serviceWorker.getRegistration().then(r => !!(r.waiting || r.installing))")
