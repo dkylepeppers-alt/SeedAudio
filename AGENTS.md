@@ -40,13 +40,15 @@ Most oversights here were a change made in one place and missed in its twin.
 | Directing again | The whole chapter and one character (`who`) share `directNow`, `swapScript` and `pasteSheet`. One character starts from the chapter menu, the Script tab, Edit character and the chat-app menu, and has guidance of its own (`onlyKey`), which follows a new name |
 | Text boxes with a wand | Line, character, word, sound and guidance boxes all use `magic` |
 | One service | All of them, for writing, voices, sounds and pictures: `describe`, `voiceModels`, `writerModels`, `soundModels`, `pictureModels`, `describePicture`, `takeRequest` |
-| Recording a line | Also auditions (`hearing`), made sounds (`soundMaking`) and made covers and character pictures (`pictureBuying`): all four pay |
+| Recording a line | Also auditions (`hearing`), made sounds (`soundMaking`) and made covers, character pictures and scene pictures (`pictureBuying`): all four pay |
 | Anything that rewrites lines | Run it through `keeping`, so earlier takes stay within reach, and keep `redone` so you can go back |
 | Anything you type | It survives the app being closed: the draft of a chapter, guidance (`typedGuides`), and lines and characters (`keepTyping`) |
 | A paid request that can fail | `quote` and `render` decide what happens next for lines, auditions, sounds and pictures: pick up, download again or start over. |
 | Tags or voice models | `DIALECTS` in `providers.js`, the maker's `tags-` file, and how tags show in the script, the line editor, Tags and the player. Go by the maker's own documentation, never by another maker's list, and look for the model under every name the services give it |
 | How a book's cover looks | `cover` on screen and `coverFile` for the lock screen and finished files, both with and without `titled` |
-| The picture maker (`studio`) | Covers and characters share it: `coverOf` and `personOfBook` say what differs. A character's pictures are in `look`, whose `id` stays when the name changes |
+| The picture maker (`studio`) | Covers, characters and scenes share it: `coverOf`, `personOfBook` and `sceneOfBook` say what differs, and `makersOf` lists them all. A character's pictures are in `look`, whose `id` stays when the name changes |
+| Characters as references (`refs`) | The prompt gives each picture its part as “Image 1”, in the order tapped (`roleCall`, `refNote`). `describePicture` says for every service how many a model takes, and `pictureRequest` sends them the way that service asks |
+| Scene pictures (`views` in a chapter) | `scenes` in a chapter is background sound. A picture follows its line by number and words (`rowOf`), and shows in the script, the player and while reading along |
 | How a character looks | `face` and `looks`, used in the cast, the line editor, the book and the player |
 | Something stored with a book | Backup and restore in `keep.js`, deleting, and Storage |
 | Saving to a folder | Saving to Downloads, and the sentences in `keepLine` |

@@ -635,6 +635,8 @@ const JOBS = {
   sounds: ['choose background sound for the scenes and a few sound effects', 'the places and weather, the mood the sound should carry, moments that deserve an effect, and where silence is stronger'],
   cover: ['describe the cover picture of this audiobook for an image model', 'the one scene, object or figure that stands for the story, the art style, the colors and light, the mood, and what to leave out'],
   person: ['describe how one character looks for an image model', 'age, build, face, hair, clothes that suit the time and place, one detail that gives them away, and the art style'],
+  scene: ['describe a picture of one moment of this chapter for an image model', 'who is there, where they stand and what they do, the place, the light and weather, the mood, how near we are, the art style, and what to leave out'],
+  scenes: ['choose the moments of this chapter that should become pictures', 'which events, places and characters matter most, how many pictures there should be, and what should stay a surprise'],
 };
 export function guidePrompt(book, chapter, kind, note, name) {
   const [job, about] = JOBS[kind], here = ['cover', 'person'].includes(kind) ? 'book' : 'chapter', cast = book.roles.filter(r => r.notes).map(r => `- ${r.name}: ${r.notes}`).join('\n');
@@ -658,15 +660,27 @@ export function digest(book, size = 48000) {
   const all = book.chapters.filter(c => c.source.trim()), whole = all.reduce((n, c) => n + c.source.length, 0) <= size, share = Math.floor(size / all.length);
   return all.map(c => { const s = c.source.trim(); return `# ${c.name}\n${whole || s.length <= share ? s : `${s.slice(0, Math.floor(share * .7))}\n[…]\n${s.slice(-Math.floor(share * .3))}`}`; }).join('\n\n').slice(0, size + 2000);
 }
+// Characters whose pictures go to the painter. The writer gives each one its part, by number, and the app sends them in the same order.
+const roleCall = refs => refs.length ? `
+The user chose ${refs.length > 1 ? 'these characters' : 'this character'} for the picture. The painter gets a reference image of each, in this order:
+${refs.map((r, i) => `- Image ${i + 1}: ${r.name}${lookOf(r) || r.notes ? `, ${JSON.stringify(lookOf(r) || r.notes)}` : ''}`).join('\n')}
+Give every reference image its role. Say which one you mean by its number, written exactly like "Image 1", together with a few words the painter can see, such as "the old woman from Image 1". For each one say how prominent they are, where they are, what they do and what their face shows. Use every number, and no others. The images already show faces, hair and build, so do not describe those again. Say what they wear only if it differs from their image. If the description has no wish for an art style, use the one of the reference images.
+` : '';
+const unnumbered = (note, refs) => !refs.length && /\bImage \d/.test(note || '') ? ' There are no reference images any more, so describe everyone in words and never write "Image 1".' : '';
+// Whether the words already give each of `n` reference pictures a part, and mention no others.
+export const namesAll = (text, n) => { const all = new Set([...text.matchAll(/\bImage (\d+)\b/g)].map(m => +m[1])); return all.size === n && [...all].every(x => x >= 1 && x <= n); };
+// What the app adds to the words itself, so no reference is left without a meaning.
+export const refNote = (text, n) => n ? [...Array.from({length: n}, (_, i) => i + 1).filter(i => !RegExp(`\\bImage ${i}\\b`).test(text)).map(i => `The character from Image ${i} is in the picture too.`),
+  `${n > 1 ? 'The numbered images are references for the characters' : 'Image 1 is a reference for the character'}: keep the same face, hair and build, and paint a new picture without ${n > 1 ? 'their' : 'its'} background, pose or framing.`].join(' ') : '';
 // The cover, described for an AI that paints from words. `note` is a description to improve, `tried` are ones to get away from.
-export function coverPrompt(book, note, tried = [], most = 900) {
-  const looks = book.roles.filter(r => r.look?.file).map(r => [r.name, lookOf(r)]).filter(x => x[1]).slice(0, 8).map(([n, x]) => `- ${n}: ${JSON.stringify(x)}`).join('\n');
+export function coverPrompt(book, note, tried = [], most = 900, refs = []) {
+  const looks = book.roles.filter(r => r.look?.file && !refs.includes(r)).map(r => [r.name, lookOf(r)]).filter(x => x[1]).slice(0, 8).map(([n, x]) => `- ${n}: ${JSON.stringify(x)}`).join('\n');
   const cast = book.roles.filter(r => r.notes && r.name !== 'Narrator').slice(0, 20).map(r => `- ${r.name}: ${r.notes}`).join('\n'), text = digest(book);
   return `You are the art director of a publishing house. Describe the cover picture of an audiobook, for an AI that paints pictures from words.
 
 Title: ${JSON.stringify(book.title)}
-${cast ? `\nHow the characters sound, which may hint at who they are:\n${cast}\n` : ''}${looks ? `\nHow some characters look, as the user has pictured them. If one of them is on the cover, describe them the same way:\n${looks}\n` : ''}
-${note ? `The user's description: ${JSON.stringify(note)}\nKeep the picture they ask for. Make it clearer, more vivid and easier to paint.` : `Choose the one image that captures the story and makes someone want to hear it. Keep to what the text says about people, places and time. Never give away the ending.${tried.length ? `\nThese were tried already. Find a clearly different idea:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
+${cast ? `\nHow the characters sound, which may hint at who they are:\n${cast}\n` : ''}${looks ? `\nHow some characters look, as the user has pictured them. If one of them is on the cover, describe them the same way:\n${looks}\n` : ''}${roleCall(refs)}
+${note ? `The user's description: ${JSON.stringify(note)}\nKeep the picture they ask for. Make it clearer, more vivid and easier to paint.${unnumbered(note, refs)}` : `Choose the one image that captures the story and makes someone want to hear it. Keep to what the text says about people, places and time. Never give away the ending.${tried.length ? `\nThese were tried already. Find a clearly different idea:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
 
 - One strong focal point with a simple composition, still clear when it is as small as a thumbnail.
 - Square, filling the whole frame. Keep the top third calm and fairly dark, because the title is placed over it.
@@ -684,6 +698,73 @@ ${DATA}
 <book>
 ${text || 'There is no text yet. Go by the title.'}
 </book>`;
+}
+
+// The text around one line, which is marked. Without the line, the chapter as far as it fits.
+export function sceneText(chapter, line, before = 7000, after = 4000) {
+  const rows = chapter.rows.filter(r => !r.cut || r.id === line), i = rows.findIndex(r => r.id === line), text = list => list.map(r => r.break ? '* * *' : r.source).join('\n');
+  return i < 0 ? digest({chapters: [chapter]}, before + after) : `${text(rows.slice(0, i)).slice(-before)}\n>>> ${rows[i].source} <<<\n${text(rows.slice(i + 1)).slice(0, after)}`.trim();
+}
+// A moment of a chapter, described for an AI that paints from words.
+export function scenePrompt(book, chapter, scene, note, tried = [], most = 900, refs = []) {
+  const looks = book.roles.filter(r => r.look?.file && !refs.includes(r)).map(r => [r.name, lookOf(r)]).filter(x => x[1]).slice(0, 8).map(([n, x]) => `- ${n}: ${JSON.stringify(x)}`).join('\n');
+  const style = book.chapters.flatMap(c => c.views || []).filter(v => v.id !== scene.id && v.file).map(v => v.made?.find(x => x.file === v.file)?.text).filter(Boolean).slice(-3).map(x => '- ' + JSON.stringify(x)).join('\n');
+  return `You are the illustrator of a book. Describe a picture of one moment in a chapter, for an AI that paints pictures from words. Listeners see it while they hear this moment.
+
+Book: ${JSON.stringify(book.title)}
+Chapter: ${JSON.stringify(chapter.name)}${scene.name ? `\nThe moment: ${JSON.stringify(scene.name)}` : ''}
+${looks ? `\nHow some characters look, as the user has pictured them. If one of them is there, describe them the same way:\n${looks}\n` : ''}${style ? `\nOther pictures of this book were described like this. Use the same art style:\n${style}\n` : ''}${roleCall(refs)}
+${note ? `The user's description: ${JSON.stringify(note)}\nKeep the picture they ask for. Make it clearer, more vivid and easier to paint.${unnumbered(note, refs)}` : `Show the moment of the line between >>> and <<<, exactly as the text tells it: who is there, what happens, the place, the time of day and the weather. Where the text is silent, choose what fits. Show nothing that only happens later.${tried.length ? `\nThese were tried already. Show the same moment in a clearly different way:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
+
+- One instant, with one clear focal point. Say how near we are and from where we look.
+- Square, filling the whole frame.
+- Name the art style, the light, the palette and the mood, and choose them to suit the story.
+- The painter has not read the book. Describe people and places by how they look, never by name.
+- No names of living artists, brands or other books.
+- End with: No text, letters, logos, frames or borders.
+
+Write one paragraph of plain sentences under ${Math.max(200, most)} characters. No square brackets.
+
+Reply with only this JSON:
+{"id":"scene","instructions":"..."}
+
+${DATA}
+<chapter>
+${sceneText(chapter, scene.line)}
+</chapter>`;
+}
+// Moments of a chapter worth a picture. `had` are the ones there are already.
+export function momentsPrompt(book, rows, had = []) {
+  return `You are the illustrator of a book. Choose the moments of the chapter inside <chapter> that should become pictures. Listeners see each picture from its line on.
+
+Choose about one for every 600 words, at least one and at most eight, spread over the chapter. Take moments with something to see: an arrival, a place, an action, a look between two people. Leave out moments that are only talk or thought.
+
+For each one give:
+- at: the id of the line where the moment begins. The picture must not show anything before the text has told it.
+- name: a label of two to six words.
+- who: the names of the characters you would see, out of this list: ${JSON.stringify(book.roles.map(r => r.name))}. Include the narrator only if they are a person in the scene. Leave out anyone who is only mentioned.
+${had.length ? `\nThere are pictures of these moments already, so choose others:\n${had.map(v => `- ${v.line || ''} ${v.name || ''}`).join('\n')}\n` : ''}
+Reply with one JSON object per line and nothing else, or with NONE:
+{"at":"${rows[0].id}","name":"The boat comes in","who":["Ann"]}
+
+${DATA}
+<chapter>
+${rows.map(r => JSON.stringify({id: r.id, ...r.role && {speaker: r.role}, line: r.source})).join('\n')}
+</chapter>`;
+}
+export function readMoments(reply, book, rows, had = []) {
+  const s = clean(reply), all = [...s.matchAll(/\{[^{}]*\}/g)].map(m => firstObject(m[0]) || looseObject(m[0])).filter(x => x?.at != null), ids = new Set(rows.map(r => r.id)), seen = new Set(had.map(v => v.line)), names = new Map(book.roles.map(r => [r.name.toLowerCase(), r.name]));
+  if (!all.length && !/\bnone\b|\[\s*\]/i.test(s)) throw unreadable(reply);
+  return all.map(x => ({line: lineId(x.at), name: stripTags(String(x.name || '')).trim().slice(0, 60), who: [...new Set([x.who].flat().map(n => names.get(String(n).trim().toLowerCase())).filter(Boolean))]}))
+    .filter(x => ids.has(x.line) && !seen.has(x.line) && seen.add(x.line)).slice(0, 8);
+}
+// Who is likely in the picture of a line: whoever speaks right there, or is named in it.
+export function present(book, chapter, line) {
+  const rows = chapter.rows.filter(r => !r.cut || r.id === line), i = rows.findIndex(r => r.id === line), near = [], row = rows[i];
+  if (!row) return [];
+  for (const step of [-1, 1]) for (let k = i + step; near.length < (step < 0 ? 3 : 6) && rows[k] && !rows[k].break; k += step) near.push(rows[k]);
+  const text = [row, ...near].map(r => r.source).join('\n');
+  return book.roles.filter(r => r.name !== 'Narrator' && ([row, ...near].some(x => x.role === r.name) || RegExp(`(?<![\\p{L}\\p{N}])${r.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(text))).map(r => r.name);
 }
 
 // What the picture a character wears was made from. A picture of your own has no words.

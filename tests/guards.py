@@ -941,6 +941,292 @@ def covers_are_described_painted_and_kept():
     until(p, lambda: not keys())
 
 
+def posed(*names):
+    """A book whose characters have pictures in use."""
+    b = cast_of(*names)
+    for r in b["roles"][1:]:
+        r["look"] = {"id": "look " + r["name"], "file": "person " + r["name"], "made": [{"file": "person " + r["name"], "text": f"{r['name']} in a yellow raincoat."}]}
+    return b
+
+
+def portraits(a):
+    a.db(f"""const src = Uint8Array.from(atob('{base64.b64encode(painting(3)).decode()}'), c => c.charCodeAt(0)), {{facePicture}} = await import('./ui.js');
+        for (const b of await get('books')) {{ for (const r of b.roles) if (r.look?.file) {{ await put('audio', r.look.file, new Blob([src], {{type: 'image/png'}})); r.look.picture = await facePicture(new Blob([src]), 'chest'); }} await put('books', b.id, b); }}""")
+
+
+CRAYON = {"type": "nano", "base": "https://nano-gpt.com/api/v1", "model": "x/crayon", "name": "Crayon"}
+NOTE2 = " The numbered images are references for the characters: keep the same face, hair and build, and paint a new picture without their background, pose or framing."
+NOTE1 = " Image 1 is a reference for the character: keep the same face, hair and build, and paint a new picture without its background, pose or framing."
+
+
+@check
+def covers_show_characters_from_their_pictures():
+    a = App([posed("Mara", "Tom", "Ann")])
+    p = a.p
+    portraits(a)
+    studio(a, BRUSH)
+    chip = lambda name: p.locator("dialog[open]").last.get_by_role("button", name=re.compile(f"^{name}"))
+    p.get_by_text("Tap who should be in it").wait_for()
+    assert p.locator(".party [aria-pressed=true]").count() == 0
+    # They are numbered in the order they are tapped.
+    chip("Tom").click()
+    chip("Mara").click()
+    p.get_by_role("button", name="Mara, Image 2").wait_for()
+    snap(p, "refs-start")
+    tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for()
+    snap(p, "refs-made")
+    ask = a.fake.covers[0]
+    assert '- Image 1: Tom, "Tom in a yellow raincoat."' in ask and "- Image 2: Mara" in ask and "its role" in ask
+    sent = a.fake.painted[0]
+    assert sent["model"] == "x/brush/edit" and sent["prompt"] == "The figure from Image 1 waits. The figure from Image 2 waits. A lone lighthouse at dusk, idea 1. No text." + NOTE2
+    assert len(sent["imageDataUrls"]) == 2 and all(x.startswith("data:image/jpeg;base64,") for x in sent["imageDataUrls"]) and "imageDataUrl" not in sent
+    assert abs(a.books()[0]["spent"]["picture"] - .05) < 1e-9
+    # Your own words that leave one out are sent as they are, and the app says who the picture is.
+    p.get_by_label("Description", exact=True).fill("The man from Image 1 on a cliff.")
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(1).wait_for()
+    assert len(a.fake.covers) == 1 and a.fake.painted[1]["prompt"] == "The man from Image 1 on a cliff. The character from Image 2 is in the picture too." + NOTE2
+    # Someone leaving gets everyone a new part, and what you wrote is kept in mind.
+    chip("Tom").click()
+    p.get_by_role("button", name="Mara, Image 1").wait_for()
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(2).wait_for()
+    assert "The man from Image 1 on a cliff." in a.fake.covers[1] and "- Image 1: Mara" in a.fake.covers[1] and "- Image 2" not in a.fake.covers[1]
+    assert a.fake.painted[2]["imageDataUrl"].startswith("data:image/jpeg") and a.fake.painted[2]["prompt"].endswith(NOTE1)
+    # More than the model takes is said before anything is bought.
+    chip("Tom").click()
+    chip("Ann").click()
+    p.get_by_text("takes up to 2 characters. Leave out 1").wait_for()
+    snap(p, "refs-many")
+    tap(p, "Re-roll")
+    p.locator(".foot [role=status]", has_text="takes up to 2 characters").wait_for()
+    assert len(a.fake.painted) == 3 and len(a.fake.covers) == 2
+    # The choice is there again after the app was closed. Nobody at all is a picture from words alone.
+    chip("Ann").click()
+    studio(a, CRAYON)
+    p.get_by_text("Crayon paints from words only").wait_for()
+    snap(p, "refs-words")
+    chip("Tom").click()
+    chip("Mara").click()
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(3).wait_for()
+    assert "There are no reference images any more" in a.fake.covers[2]
+    assert set(a.fake.painted[3]) == {"model", "prompt", "n", "size", "response_format"} and a.fake.painted[3]["model"] == "x/crayon"
+
+
+@check
+def a_character_gets_a_picture_on_the_way_to_the_cover():
+    a = App([cast_of("Mara")])
+    p = a.p
+    studio(a, BRUSH)
+    tap(p, "Make a picture of Mara first")
+    tap(p, "Make a picture")
+    tap(p, "Use this picture")
+    p.get_by_role("button", name="Mara, Image 1").wait_for()
+    tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for()
+    assert a.fake.painted[-1]["model"] == "x/brush/edit" and a.fake.painted[-1]["imageDataUrl"]
+
+
+@check
+def references_reach_every_service():
+    a = App([posed("Mara", "Tom")])
+    p = a.p
+    portraits(a)
+    studio(a, PAINT)
+    p.get_by_role("button", name=re.compile("^Mara")).last.click()
+    tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for(timeout=20000)
+    sent = next(iter(a.fake.tasks.values()))
+    assert sent["model"] == "x/paint/edit" and sent["input"]["prompt"].startswith("The figure from @image_1 waits.") and "Image 1" not in sent["input"]["prompt"]
+    assert len(sent["input"]["image_urls"]) == 1 and sent["input"]["aspect_ratio"] == "1:1"
+    got = p.evaluate("""async () => {
+      const P = await import('./providers.js'), real = window.fetch, pics = ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='], out = {}, sent = [];
+      const one = async (v, name = v.type) => { const s = P.withRefs(await P.describePicture(v, 'k')); out[name] = {most: s.refs.most, maybe: !!s.refs.maybe, url: (s.root || s.base) + s.path, auth: s.auth || '', req: P.pictureRequest(s, 'Image 1 greets Image 2, not Image 7.', pics)}; return s; };
+      window.fetch = async (url, o) => { sent.push([url, o?.headers]); return new Response(JSON.stringify(
+        url.endsWith('/images/models') ? {data: [{id: 'm/x', architecture: {input_modalities: ['text', 'image']}, supported_parameters: {input_references: {max: 3}}}]}
+        : url.includes('/endpoints') ? {endpoints: []} : {candidates: [{content: {parts: [{text: 'Here.'}, {inlineData: {mimeType: 'image/png', data: 'QUI='}}]}}]}), {headers: {'content-type': 'application/json'}}); };
+      try {
+        await one({type: 'openrouter', base: 'https://r.test/v1', model: 'm/x'});
+        await one({type: 'openai', base: 'https://o.test/v1', model: 'gpt-image-2'});
+        await one({type: 'custom', base: 'https://c.test/v1', model: 'any'});
+        const s = await one({type: 'gemini', base: 'https://g.test/v1beta/openai', model: 'gemini-3-image'});
+        sent.length = 0;
+        out.bytes = new Uint8Array(await P.render(s, 'secret', out.gemini.req, {}, async () => {})).length;
+        out.sent = sent;
+        out.none = (await P.describePicture({type: 'gemini', base: 'https://g.test', model: 'imagen-4'}, 'k')).refs;
+      } finally { window.fetch = real; }
+      return out; }""")
+    urls = ["data:image/jpeg;base64,QQ==", "data:image/jpeg;base64,Qg=="]
+    words = "Image 1 greets Image 2, not Image 7."
+    assert got["openrouter"]["most"] == 3 and got["openrouter"]["req"]["input_references"] == [{"type": "image_url", "image_url": {"url": u}} for u in urls]
+    for k in ("openai", "custom"):
+        assert got[k]["url"].endswith("/v1/images/edits") and got[k]["req"]["images"] == [{"image_url": u} for u in urls] and got[k]["req"]["prompt"] == words
+    assert got["custom"]["maybe"] and not got["openai"]["maybe"]
+    g = got["gemini"]
+    assert g["url"] == "https://g.test/v1beta/models/gemini-3-image:generateContent" and g["req"]["contents"][0]["parts"][1]["inlineData"] == {"mimeType": "image/jpeg", "data": "QQ=="}
+    assert g["req"]["contents"][0]["parts"][-1] == {"text": words} and got["bytes"] == 2 and got["sent"][0][1]["x-goog-api-key"] == "secret" and got["none"] is None
+
+
+def harbor():
+    """Two scenes, so a picture of the first must not run on into the second."""
+    b = posed("Mara", "Tom")
+    say = lambda i, who, text: row(i, text, role=who)
+    b["chapters"] = [chap("c", "One", [say(1, "Narrator", "The harbor lay quiet."), say(2, "Mara", "The boat is here."), say(3, "Narrator", "Rain fell."), {"break": "***", "gap_ms": 1100}, say(4, "Narrator", "Later, a knock."), say(5, "Tom", "Let me in.")])]
+    return b
+
+
+@check
+def scenes_are_found_painted_and_seen():
+    a = App([harbor()])
+    p = a.p
+    portraits(a)
+    brushed(a)
+    a.record(3)
+    enter(p, tab="script")
+    tap(p, "More")
+    press(p, "^Scene pictures")
+    snap(p, "scenes-empty")
+    press(p, "^Find scenes with AI")
+    snap(p, "scenes-brief")
+    p.get_by_label("Guidance for the AI (optional)").fill("Mostly weather")
+    tap(p, "Start")
+    p.get_by_role("button", name=re.compile("^The boat comes in")).wait_for()
+    snap(p, "scenes-found")
+    assert "Mostly weather" in a.fake.moments[0]
+    views = a.books()[0]["chapters"][0]["views"]
+    assert [(v["line"], v["who"]) for v in views] == [("t0002", ["Mara"]), ("t0005", ["Tom"])]
+    # Whoever the moment shows is chosen already.
+    press(p, "^The boat comes in")
+    p.get_by_role("button", name="Mara, Image 1").wait_for()
+    snap(p, "scene-start")
+    tap(p, "Make a picture")
+    p.get_by_role("button", name="Use this picture").wait_for()
+    ask = a.fake.scenes[0]
+    assert ">>> The boat is here. <<<" in ask and "- Image 1: Mara" in ask and "The boat comes in" in ask
+    assert a.fake.painted[0]["model"] == "x/brush/edit" and "view 1" in a.fake.painted[0]["prompt"] and a.fake.painted[0]["imageDataUrl"]
+    snap(p, "scene-made")
+    tap(p, "Use this picture")
+    p.locator("dialog .thumb img").wait_for()
+    snap(p, "scenes-list")
+    tap(p, "Close")
+    p.locator(".shot img").wait_for()
+    p.locator(".shot").scroll_into_view_if_needed()
+    snap(p, "scene-in-script")
+    b = a.books()[0]
+    c = b["chapters"][0]
+    assert c["views"][0]["file"] == c["views"][0]["made"][0]["file"] and b["spent"]["pictures"] == 1 and c["spent"]["pictures"] == 1
+    # A second search brings others and never the same line.
+    tap(p, "More")
+    press(p, "^Scene pictures")
+    press(p, "^Find more with AI")
+    tap(p, "Start")
+    message(p, "no other moments")
+    assert "The boat comes in" in a.fake.moments[1]
+    # While you listen it takes the place of the cover, until the scene ends.
+    p.locator('[data-tab="listen"]').click()
+    if not p.locator(".player").count():
+        press(p, "^(Put it together|Join|Listen|Make the chapter)")
+    p.locator(".player").wait_for()
+    place = lambda t: p.evaluate("t => { const e = document.querySelector('.scrub input'); e.value = t; e.dispatchEvent(new Event('input')); }", t)
+    assert p.locator(".front .scene").count() == 0
+    place(4.5)
+    p.locator(".front .scene img").wait_for()
+    snap(p, "scene-in-player")
+    place(7.5)
+    p.locator(".front .scene img").wait_for()
+    place(11.5)
+    until(p, lambda: p.locator(".front .scene").count() == 0)
+    place(4.5)
+    tap(p, "Read along")
+    p.locator(".reading .shot img").wait_for()
+    snap(p, "scene-in-reading")
+
+
+@check
+def a_scene_is_painted_from_a_line_and_follows_it():
+    a = App([harbor()])
+    p = a.p
+    portraits(a)
+    brushed(a)
+    enter(p, tab="script")
+    views = lambda: a.books()[0]["chapters"][0].get("views", [])
+    line = lambda text: p.locator(".said", has_text=text).locator("button.line, button").first
+    # Closing it without a word leaves nothing behind.
+    line("Rain fell.").click()
+    press(p, "^Picture of this moment")
+    p.get_by_role("button", name="Make a picture", exact=True).wait_for()
+    snap(p, "scene-from-line")
+    assert p.get_by_role("button", name="Remove this scene").is_hidden() and len(views()) == 1
+    tap(p, "Close")
+    until(p, lambda: not views())
+    line("Rain fell.").click()
+    press(p, "^Picture of this moment")
+    p.get_by_label("Description", exact=True).fill("Rain on black water.")
+    for name in ("Mara", "Tom"):
+        b = p.get_by_role("button", name=re.compile(f"^{name}, Image"))
+        if b.count():
+            b.click()
+    tap(p, "Make a picture")
+    p.get_by_role("button", name="Use this picture").wait_for()
+    assert a.fake.painted[0]["prompt"] == "Rain on black water." and not a.fake.scenes
+    tap(p, "Use this picture")
+    p.locator(".shot img").wait_for()
+    # It can begin somewhere else.
+    p.locator(".shot").click()
+    p.get_by_text("Shows from this line on").wait_for()
+    snap(p, "scene-again")
+    press(p, "Rain fell")
+    p.locator("dialog[open]").last.get_by_role("button", name=re.compile("Later, a knock")).click()
+    until(p, lambda: views()[0]["line"] == "t0004")
+    tap(p, "Close")
+    # Its line is deleted: the next one shows it.
+    assert p.locator(".shot").count() == 1
+    a.db("""const b = (await get('books'))[0]; b.chapters[0].rows.find(r => r.id === 't0004').cut = true; await put('books', b.id, b);""")
+    a.reload()
+    p.locator(".shot + .said, .shot ~ .said", has_text="Let me in.").first.wait_for()
+    keys = lambda: p.evaluate("async () => { const S = await import('./store.js'); return [...(await S.keysOf('audio')), ...(await S.keysOf('kv'))].filter(k => /^scene /.test(k)); }")
+    assert len(keys()) == 2
+    p.locator(".shot").click()
+    tap(p, "Remove this scene")
+    tap(p, "Remove")
+    until(p, lambda: not keys() and not views())
+    assert p.locator(".shot").count() == 0
+
+
+@check
+def scene_pictures_go_with_their_chapter_and_come_back_from_a_backup():
+    b = harbor()
+    b["chapters"][0]["views"] = [{"id": "v", "line": "t0002", "text": "The boat is here.", "name": "The boat", "who": ["Mara"], "file": "scene one", "made": [{"file": "scene one", "text": "A boat."}, {"file": "scene two", "text": "A boat."}]}]
+    a = App([b], init=FOLDER)
+    p = a.p
+    portraits(a)
+    a.db(f"""const src = new Blob([Uint8Array.from(atob('{base64.b64encode(painting(5)).decode()}'), c => c.charCodeAt(0))], {{type: 'image/png'}}); await put('audio', 'scene one', src); await put('audio', 'scene two', src);""")
+    a.reload()
+    keys = lambda: p.evaluate("async () => { const S = await import('./store.js'); return (await S.keysOf('audio')).filter(k => /^scene /.test(k)); }")
+    # Clearing unused pictures keeps the one that shows.
+    tap(p, "Settings")
+    press(p, "^Storage")
+    press(p, "^Clear unused pictures")
+    tap(p, "Delete")
+    until(p, lambda: keys() == ["scene one"] and len(a.books()[0]["chapters"][0]["views"][0]["made"]) == 1)
+    message(p, "Space cleared")
+    # New text: the picture stays with its words, or waits until you place it.
+    enter(p, tab="script")
+    p.locator(".shot img").wait_for()
+    a.db("""const b = (await get('books'))[0]; for (const r of b.chapters[0].rows) if (r.id) r.cut = true; await put('books', b.id, b);""")
+    a.reload()
+    press(p, "^Write new text")
+    p.locator("dialog textarea").fill("A new start.\n\nThe boat is here.")
+    tap(p, "Save")
+    until(p, lambda: a.books()[0]["chapters"][0]["views"][0]["line"] == "t0007")
+    tap(p, "More")
+    press(p, "^Delete chapter")
+    tap(p, "Delete chapter")
+    until(p, lambda: not keys())
+
+
 @check
 def a_cover_is_never_bought_twice():
     a = App([simple()])

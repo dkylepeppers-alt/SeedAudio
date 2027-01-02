@@ -200,6 +200,11 @@ def painting(shade=0, size=64):
     return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
 
 
+def parts(prompt):
+    """Gives every reference picture a part, as the prompt asks."""
+    return "".join(f"The figure from Image {n} waits. " for n in re.findall(r"^- Image (\d+): ", prompt, re.M))
+
+
 class Fake:
     """SpicyAPI chat, catalog and jobs. Loses the first createTask reply to prove a retry reuses the same purchase."""
 
@@ -209,6 +214,7 @@ class Fake:
         self.hold, self.held, self.drop, self.fail = False, [], 0, True
         self.stall, self.retagged, self.lists, self.prompts = None, [], 0, []
         self.covers, self.people, self.painted, self.cut, self.stuck = [], [], [], False, None
+        self.scenes, self.moments = [], []
 
     def __call__(self, route):
         req = route.request
@@ -246,6 +252,9 @@ class Fake:
         if "/api/v1/models?task=text-to-image" in path:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/paint/text-to-image", "familyDisplayName": "Paint", "provider": "x", "startingPrice": {"unit": "per_image", "price": "0.02"}},
                                                                                         {"model": "x/paint-lora/text-to-image", "familyDisplayName": "Paint LoRA", "startingPrice": {"unit": "per_image", "price": "0.02"}}]}})
+        if path.endswith("/models/x/paint/edit"):
+            props = {"prompt": {"maxLength": 5000, "x-ui": {"reference_tokens": {"image_urls": "@image_{index}"}}}, "image_urls": {"maxItems": 2}, "aspect_ratio": {"enum": ["1:1"]}}
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"model": "x/paint/edit", "familyDisplayName": "Paint", "inputSchema": {"required": ["prompt", "image_urls"], "properties": props}, "pricing": [{"price": "0.003"}]}})
         if path.endswith("/models/x/paint/text-to-image"):
             props = {"prompt": {"maxLength": 5000}, "aspect_ratio": {"enum": ["16:9", "1:1"]}, "resolution": {"enum": ["4k", "1k", "2k"], "default": "2k"}}
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"model": "x/paint/text-to-image", "familyDisplayName": "Paint", "inputSchema": {"required": ["prompt"], "properties": props}, "pricing": [{"variant": "1k", "price": "0.002"}]}})
@@ -290,7 +299,14 @@ class Fake:
                 return self.long(ids, prompt, say)
             if "art director of a publishing house" in prompt:
                 self.covers.append(prompt)
-                return say(json.dumps({"id": "cover", "instructions": f"A lone lighthouse at dusk, idea {len(self.covers)}. No text."}))
+                return say(json.dumps({"id": "cover", "instructions": f"{parts(prompt)}A lone lighthouse at dusk, idea {len(self.covers)}. No text."}))
+            if "illustrator of a book. Describe" in prompt:
+                self.scenes.append(prompt)
+                return say(json.dumps({"id": "scene", "instructions": f"{parts(prompt)}A grey harbor in the rain, view {len(self.scenes)}. No text."}))
+            if "illustrator of a book. Choose" in prompt:
+                self.moments.append(prompt)
+                ids = re.findall(r'^\{"id":"(t\d+)"', prompt, re.M)
+                return say('{"at":"%s","name":"The boat comes in","who":["Mara","Nobody"]}\n{"at":"%s","name":"Tom at the door","who":["Tom"]}\n{"at":"t9999","name":"Lost"}' % (ids[1], ids[-1]))
             if "character designer for a book" in prompt:
                 self.people.append(prompt)
                 return say(json.dumps({"id": "person", "instructions": f"A weathered woman in a yellow raincoat, look {len(self.people)}. Watercolor."}))
@@ -351,7 +367,7 @@ class Fake:
             data = {"taskId": "job_" + idem}
         else:
             assert path.split("job_")[1] in self.tasks
-            data = {"state": "processing"} if SHOTS and time.time() < self.slow else {"state": "succeeded", "settled": True, "cost": "0.002", "output": {"assets": [{"url": "https://media.example/" + ("picture" if "text-to-image" in self.tasks[path.split("job_")[1]]["model"] else "a")}]}}
+            data = {"state": "processing"} if SHOTS and time.time() < self.slow else {"state": "succeeded", "settled": True, "cost": "0.002", "output": {"assets": [{"url": "https://media.example/" + ("picture" if re.search("text-to-image|/edit$", self.tasks[path.split("job_")[1]]["model"]) else "a")}]}}
         route.fulfill(headers=HEADERS, json={"code": 200, "data": data})
 
 
@@ -392,7 +408,8 @@ class Fake:
             return route.fulfill(status=401, headers=HEADERS, json={"error": {"message": "Malformed API key."}})
         if path.startswith("/image-models"):
             one = lambda id, price, **more: {"id": id, "name": id.split("/")[1].title(), "architecture": {"input_modalities": ["text"]}, "tags": ["text-to-image"], "pricing": {"per_image": price}, "supported_parameters": {"resolutions": list(price)}, **more}
-            return route.fulfill(headers=HEADERS, json={"data": [one("x/brush", {"512x512": .01, "1024x1024": .03, "2048x2048": .2}), one("x/fixer", {"auto": .04}, tags=["image-edit"])]})
+            return route.fulfill(headers=HEADERS, json={"data": [one("x/brush", {"512x512": .01, "1024x1024": .03, "2048x2048": .2}), one("x/fixer", {"auto": .04}, tags=["image-edit"]), one("x/crayon", {"1024x1024": .01}),
+                one("x/brush/edit", {"1024x1024": .05}, tags=["image-edit"], architecture={"input_modalities": ["text", "image"]}, supported_parameters={"resolutions": ["1024x1024"], "max_input_images": 2})]})
         if path == "/images/generations":
             self.painted.append(route.request.post_data_json)
             if self.cut:

@@ -75,6 +75,10 @@ async function squared(file, size) {
 }
 // A made cover as it is kept: square, and large enough to save or share.
 export const keptPicture = async file => { const c = await squared(file, 1024); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(Error('That picture could not be saved.')), 'image/jpeg', .9)); };
+// A picture that goes to the painter as a reference, as a data URL that takes no more than `room`.
+export async function refPicture(file, room) {
+  for (const size of [1024, 768, 640, 512, 384]) { const url = (await squared(file, size)).toDataURL('image/jpeg', .85); if (url.length <= room || size === 384) return url; }
+}
 // The head of a made character, small enough to stay with the book. It sits in the upper middle of the picture.
 export async function facePicture(file, view) {
   // From the knees up the head is smaller and higher.
