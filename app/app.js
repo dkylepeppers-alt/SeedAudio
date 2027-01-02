@@ -737,7 +737,14 @@ async function pictureBuying(x, job, terms) {
 // Every character gets a name for their pictures the first time. `then` runs once the maker is closed.
 async function personStudio(r, pick = '', then) {
   const b = book;
-  if (!r.look) { r.look = {id: crypto.randomUUID()}; await S.put('books', b.id, b); }
+  // One tab at a time, so two of them never give the same character different names.
+  const there = await navigator.locks.request('looks ' + b.id, async () => {
+    await catchUp(b);
+    if (!b.roles.includes(r)) return false;
+    if (!r.look) { r.look = {id: crypto.randomUUID()}; await S.put('books', b.id, b); }
+    return true;
+  });
+  if (!there) { draw(); return say(`${r.name} is no longer in the cast.`, true); }
   return studio(personOfBook(b, r), pick, then);
 }
 // Describe a picture, make it, look at it, make another, and use the one you like.
@@ -1802,12 +1809,22 @@ function editRole(r) {
       await saveBook(); typed.done(); d.shut(); draw();
     }, 'main'),
     r && r.name !== 'Narrator' && btn('Remove character', async () => {
-      const own = `person ${book.id} ${r.look?.id}`, painted = async () => r.look && (await navigator.locks.query()).held.some(x => x.name === own) && (msg.textContent = `A picture of ${r.name} is being made. Remove them once that is done.`);
-      if (await painted() || !await ask(`Remove ${r.name}?`, 'Remove', 'Their lines will need a new speaker.') || await painted()) return;
-      const b = book, at = b.roles.indexOf(r), theirs = b.chapters.flatMap(c => c.rows).filter(x => x.role === r.name);
-      b.roles = b.roles.filter(x => x !== r);
-      for (const x of theirs) x.role = null;
-      await saveBook(); d.shut(); draw();
+      if (!await ask(`Remove ${r.name}?`, 'Remove', 'Their lines will need a new speaker.')) return;
+      const b = book;
+      let at, theirs;
+      // Nobody is removed while a picture of them is being paid for, and none can be started until they are gone.
+      const gone = await navigator.locks.request('looks ' + b.id, async () => {
+        await catchUp(b);
+        return allLocks(r.look ? [personOfBook(b, r).slot] : [], async () => {
+          at = b.roles.indexOf(r); theirs = b.chapters.flatMap(c => c.rows).filter(x => x.role === r.name);
+          b.roles = b.roles.filter(x => x !== r);
+          for (const x of theirs) x.role = null;
+          await S.put('books', b.id, b);
+          return true;
+        });
+      });
+      if (!gone) { msg.textContent = `A picture of ${r.name} is being made. Remove them once that is done.`; return; }
+      d.shut(); draw();
       say(`${r.name} removed.`, false, ['Undo', async () => {
         if (locked(true) || b.roles.some(x => x.name === r.name)) return;
         b.roles.splice(at, 0, r);

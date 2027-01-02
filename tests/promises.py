@@ -164,7 +164,8 @@ def main():
                     snap("chat-step")
                 pg.get_by_placeholder("Paste the whole reply here").fill(reply)
                 pg.get_by_role("button", name=re.compile("^Use reply")).click()
-                until(lambda: not pg.locator("dialog[open]").count() or pg.locator("dialog .soft").first.inner_text() != before, "The reply was not taken: " + str(pg.locator("dialog .bad").all_text_contents()))
+                # Read in one go, as the sheet closes after the last step.
+                until(lambda: pg.locator("dialog .soft").all_inner_texts()[:1] != [before], "The reply was not taken: " + str(pg.locator("dialog .bad").all_text_contents()))
             return steps
 
         tap("Set it up another way")

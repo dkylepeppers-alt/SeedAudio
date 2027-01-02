@@ -682,15 +682,20 @@ ${text || 'There is no text yet. Go by the title.'}
 const lookOf = r => r.look?.made?.find(x => x.file === r.look.file)?.text || '';
 // The parts of a book that tell about one character: every paragraph that names them, with its neighbors. All of it if it is short.
 export function passages(book, name, size = 48000) {
-  const all = book.chapters.filter(c => c.source.trim()), skip = new Set(['the', 'and', 'mrs', 'miss', 'sir', 'lady', 'lord', 'old', 'young', 'von', 'van', 'del']);
-  const words = (name.match(/[\p{L}\p{N}]{2,}/gu) || []).filter(w => w.length > 2 && !skip.has(w.toLowerCase()) || /[^\x00-\u024f]/.test(w));
+  const all = book.chapters.filter(c => c.source.trim()), skip = new Set(['the', 'and', 'mrs', 'miss', 'sir', 'lady', 'lord', 'old', 'young', 'von', 'van', 'del', 'dr', 'mr', 'ms', 'st']);
+  const words = (name.match(/[\p{L}\p{N}]{2,}/gu) || []).filter(w => !skip.has(w.toLowerCase()) && (w.length > 2 || w[0] === w[0].toUpperCase()));
   if (name === 'Narrator' || !words.length || all.reduce((n, c) => n + c.source.length, 0) <= size) return digest(book, size);
   const named = RegExp(`(?<![\\p{L}\\p{N}])(${words.join('|')})(?![\\p{L}\\p{N}])`, 'u'), out = [];
   let left = size;
   for (const c of all) {
-    const parts = c.source.split(/\n\s*\n/), near = new Set(parts.flatMap((x, i) => named.test(x) ? [i - 1, i, i + 1] : [])), got = [];
-    for (const [i, x] of parts.entries()) if (near.has(i) && left > 0) { const y = x.trim().slice(0, left); got.push(y); left -= y.length; }
-    if (got.length) out.push(`# ${c.name}\n${got.join('\n[…]\n')}`);
+    const parts = c.source.split(/\n+/).map(x => x.trim()).filter(Boolean), near = new Set(parts.flatMap((x, i) => named.test(x) ? [i - 1, i, i + 1] : [])), got = [];
+    let last = -1;
+    // Headings and marks count toward the size too.
+    for (const [i, x] of parts.entries()) if (near.has(i) && left > 0) {
+      const y = ((got.length ? i === last + 1 ? '\n' : '\n[…]\n' : `# ${c.name}\n`) + x).slice(0, left);
+      got.push(y); left -= y.length; last = i;
+    }
+    if (got.length) { out.push(got.join('')); left -= 2; }
   }
   return out.join('\n\n') || digest(book, size);
 }

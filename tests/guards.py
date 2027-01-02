@@ -1189,6 +1189,7 @@ def a_character_being_painted_stays():
     q.evaluate("name => { navigator.locks.request(name, () => new Promise(ok => { window.free = ok; })); }", f"person b {role}")
     tap(p, "Edit Mara")
     tap(p, "Remove character")
+    tap(p, "Remove")
     p.get_by_text("is being made. Remove them").wait_for()
     tap(p, "Close")
     tap(p, "Back")
@@ -1199,12 +1200,52 @@ def a_character_being_painted_stays():
 
 
 @check
+def two_tabs_share_the_pictures_of_a_character():
+    a = App([cast_of("Mara")])
+    brushed(a)
+    p, q = a.p, a.tab()
+    enter(p)
+    enter(q)
+    id = lambda: a.books()[0]["roles"][1].get("look", {}).get("id")
+    q.evaluate("() => { navigator.locks.request('looks b', () => new Promise(ok => { window.free = ok; })); }")
+    # Both ask for the first time at once. The one that comes second uses what the first one saved.
+    tap(p, "Make a picture of Mara")
+    tap(q, "Make a picture of Mara")
+    p.wait_for_timeout(300)
+    assert not id()
+    q.evaluate("() => window.free()")
+    for t in (p, q):
+        t.get_by_label("Description", exact=True).wait_for()
+    first = id()
+    assert first
+    for t in (p, q):
+        t.bring_to_front()
+        t.get_by_label("Description", exact=True).fill("An old sailor.")
+    ideas = "const S = await import('./store.js'); return (await S.keysOf('kv')).filter(k => String(k).startsWith('person idea '));"
+    until(p, lambda: a.db(ideas) == ["person idea " + first])
+    # Removed in one tab, no picture is started in the other.
+    tap(p, "Close")
+    tap(p, "Edit Mara")
+    tap(p, "Remove character")
+    tap(p, "Remove")
+    message(p, "Mara removed")
+    q.bring_to_front()
+    tap(q, "Make a picture")
+    q.get_by_text("Mara is no longer in the cast.").wait_for()
+    assert len(a.books()[0]["roles"]) == 1 and not a.fake.painted
+
+
+@check
 def a_long_book_is_searched_for_the_character():
     a = App([simple()])
     text = a.p.evaluate("""async () => { const C = await import('./core.js'), dull = Array.from({length: 2000}, () => 'The sea was grey and nothing moved.').join('\\n\\n');
       const b = {title: 'Signal', roles: [], chapters: [{name: 'One', source: dull + '\\n\\nMrs Venn wore a yellow raincoat.\\n\\n' + dull}]};
-      return [C.passages(b, 'Mrs Venn'), C.passages(b, 'Nobody').length]; }""")
+      const c = {title: 'Signal', roles: [], chapters: [{name: 'One', source: Array.from({length: 2000}, () => 'The sea was grey and nothing moved.').join('\\n') + '\\nJo had red hair.\\n' + dull}]};
+      const d = {title: 'Signal', roles: [], chapters: [{name: 'One', source: 'Jo ran.\\nOn.\\nOn.\\nOn.\\n'.repeat(9000)}]};
+      return [C.passages(b, 'Mrs Venn'), C.passages(b, 'Nobody').length, C.passages(c, 'Jo'), C.passages(d, 'Jo').length]; }""")
     assert "yellow raincoat" in text[0] and len(text[0]) < 400 and 40000 < text[1] <= 50000
+    # A short name, in a chapter with single line breaks, and a limit that counts everything.
+    assert "Jo had red hair." in text[2] and len(text[2]) < 400 and 40000 < text[3] <= 48000
 
 
 @check
