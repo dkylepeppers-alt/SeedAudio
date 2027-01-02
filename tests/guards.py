@@ -734,20 +734,23 @@ def saved_voices_stay_and_are_suggested():
 
 @check
 def saved_voices_come_back_from_a_backup():
-    a = App([], voice=NANO)
+    # This phone uses another of the models the voice speaks in, so the character keeps it.
+    v4 = {**NANO, "model": "elevenlabs/eleven-v4", "voices": ["Brian"], "any": True, "listed": 3}
+    a = App([book("x", "Other", [chap("y", "One", [row(1, "Hi there.")])])], voice={**v4, "model": "elevenlabs/eleven-v4-turbo"})
     p = a.p
     one = {"key": "k1", "voice": "AbC", "home": NANO["base"] + " elevenlabs", "made": "", "name": "Tom", "sex": "Male", "note": "Gruff"}
     with tempfile.TemporaryDirectory() as tmp:
         f = Path(tmp) / "b.zip"
         with zipfile.ZipFile(f, "w") as z:
-            z.writestr("Audiobook Studio backup/books.json", json.dumps({"app": "audiobook-studio", "books": [simple()], "mine": [one, {"key": 4}, None]}))
+            z.writestr("Audiobook Studio backup/books.json", json.dumps({"app": "audiobook-studio", "voice": v4, "books": [simple(voice="AbC")], "mine": [one, {"key": 4}, None]}))
+        tap(p, "Settings")
+        press(p, "^Restore a backup")
         with p.expect_file_chooser() as picked:
-            tap(p, "Restore backup")
-            if p.locator("dialog").count():
-                press(p, "^From a backup file")
+            press(p, "^From a backup file")
         picked.value.set_files(str(f))
         message(p, "Backup restored")
     assert a.db("return (await get('kv', 'settings')).mine") == [one]
+    assert next(b for b in a.books() if b["id"] == "b")["roles"][0]["voice_id"] == "AbC"
 
 
 def main(names):

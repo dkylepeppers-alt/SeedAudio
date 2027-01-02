@@ -782,6 +782,13 @@ async function bringBack(from, onlyMissing) {
     rates = {};
     await S.put('kv', 'settings', settings);
   }
+  // Saved voices come before the books, as they decide which characters keep their voice under the model in use here.
+  if (Array.isArray(x.mine)) {
+    const had = new Set((settings.mine || []).map(y => y.key)), text = y => typeof y === 'string' ? y : '';
+    settings.mine = [...settings.mine || [], ...x.mine.filter(y => y && [y.key, y.voice, y.home, y.name].every(z => typeof z === 'string' && z) && !had.has(y.key) && had.add(y.key))
+      .map(y => ({key: y.key, voice: y.voice, home: y.home, made: text(y.made), name: y.name, sex: text(y.sex), note: text(y.note)}))];
+    await S.put('kv', 'settings', settings);
+  }
   for (const b of x.books) {
     const mine = books.find(y => y.id === b.id);
     // An identical book needs no question.
@@ -792,12 +799,6 @@ async function bringBack(from, onlyMissing) {
   }
   if (Array.isArray(x.stars)) {
     settings.stars = [...new Set([...settings.stars || [], ...x.stars.filter(k => typeof k === 'string')])];
-    await S.put('kv', 'settings', settings);
-  }
-  if (Array.isArray(x.mine)) {
-    const had = new Set((settings.mine || []).map(y => y.key)), text = y => typeof y === 'string' ? y : '';
-    settings.mine = [...settings.mine || [], ...x.mine.filter(y => y && [y.key, y.voice, y.home, y.name].every(z => typeof z === 'string' && z) && !had.has(y.key) && had.add(y.key))
-      .map(y => ({key: y.key, voice: y.voice, home: y.home, made: text(y.made), name: y.name, sex: text(y.sex), note: text(y.note)}))];
     await S.put('kv', 'settings', settings);
   }
   if (Array.isArray(x.sounds)) {
