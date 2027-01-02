@@ -96,8 +96,8 @@ def message(p, text):
     p.locator("#message", has_text=text).wait_for()
 
 
-def until(p, ready, why="It did not happen"):
-    for _ in range(60):
+def until(p, ready, why="It did not happen", seconds=6):
+    for _ in range(seconds * 10):
         if ready():
             return
         p.wait_for_timeout(100)
@@ -1910,7 +1910,8 @@ def made_covers_come_back_from_a_backup():
     press(p, "^Storage")
     press(p, "^Clear unused pictures")
     tap(p, "Delete")
-    until(p, lambda: pictures() == 1, "The cleared cover is still in the folder")
+    # A change made during a save is saved by the next one, which starts four seconds later.
+    until(p, lambda: pictures() == 1, "The cleared cover is still in the folder", 15)
     until(p, lambda: not p.evaluate("async () => (await import('./keep.js')).state.busy"), "Saving did not end")
     a.reload()
     made = a.books()[0]["made"]
