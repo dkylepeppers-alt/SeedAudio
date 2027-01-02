@@ -2180,6 +2180,118 @@ def one_character_is_directed_in_a_chat_app():
     message(p, "Script ready.")
 
 
+class Memoir(Fake):
+    """A chapter Ann tells herself. The model still gives half of her narration to a Narrator, as models do."""
+    told = '["Ann"]'
+
+    def long(self, ids, prompt, say):
+        if "You are casting" in prompt:
+            self.cast_prompt = prompt
+            return say('{"told_by":%s,"roles":[{"name":"Narrator","notes":""},{"name":"Ann","notes":"Dry."},{"name":"Bo","notes":"Loud."}]}' % self.told)
+        if "Find the words" in prompt:
+            return say("NONE")
+        if "marking up" in prompt:
+            self.who_prompt = prompt
+            return say("\n".join(json.dumps({"id": x["id"], "role": "Bo" if "Stay" in x["line"] else "Ann" if "“" in x["line"] or i % 2 else "Narrator"}) for i, x in enumerate(ids)))
+        self.how_prompt = prompt
+        return say("\n".join(json.dumps({"id": x["id"], "instructions": "Close and quiet.", "gap_ms": 200, "tags": []}) for x in ids))
+
+
+@check
+def a_character_who_tells_the_story_needs_no_narrator():
+    text = "I came home late.\n\n“Stay,” said Bo. I shook my head.\n\n“No,” I said. The door was open. I left."
+    b = book("b", "Signal", [{"id": "c", "name": "One", "source": text, "rows": []}], voice=None)
+    a = App([b], fake=Memoir)
+    a.db("const C = await import('./core.js'), [b] = await get('books'); b.chapters[0].rows = C.split(b.chapters[0].source); await put('books', 'b', b);")
+    a.reload()
+    a.fake.chapter = True
+    p = a.p
+    enter(p)
+    tap(p, "Prepare with AI")
+    message(p, "Found Ann, Bo.")
+    assert "need" not in p.locator("#message").inner_text()
+    rows = [r for r in a.books()[0]["chapters"][0]["rows"] if r.get("source")]
+    assert {r["role"] for r in rows if "Stay" not in r["source"]} == {"Ann"}, rows
+    assert a.books()[0]["chapters"][0]["told"] == ["Ann"]
+    assert "There is no separate Narrator." in a.fake.who_prompt and "Narration by Ann is that character" in a.fake.how_prompt
+    # Nobody looks for a voice for a Narrator who reads nothing, and the cast does not show one.
+    assert 'Choose for: "Ann", "Bo".' in a.fake.voices_prompt
+    p.locator('[data-tab="cast"]').click()
+    p.get_by_text("Told by Ann").wait_for()
+    assert p.locator(".role h2").all_inner_texts() == ["Ann", "Bo"]
+    assert not p.get_by_text("still needs a voice").count()
+    snap(p, "told-cast")
+
+
+def split_up():
+    """Two scenes Ann tells, with the narration split between her and a Narrator."""
+    say = [("Narrator", "I came home."), ("Bo", "“Stay,”"), ("Ann", "he said, and I laughed."), ("Ann", "“No.”"), None, ("Narrator", "Morning came."), ("Narrator", "I left.")]
+    rows = [row(i + 1, x[1], role=x[0], who=True) if x else {"break": "***", "gap_ms": 1100} for i, x in enumerate(say)]
+    b = book("b", "Signal", [chap("c", "One", rows), chap("d", "Two", [row(1, "I came back."), row(2, "“Hello.”", role="Ann", who=True)])])
+    b["roles"] += [{"name": "Ann", "notes": "Dry.", "voice_id": "joanne_en"}, {"name": "Bo", "notes": "Loud.", "voice_id": "adrian_en"}]
+    return b
+
+
+@check
+def the_narration_changes_hands_at_once():
+    a = App([split_up()])
+    p = a.p
+    a.record()
+    who = lambda n=0: [r["role"][0] for r in a.books()[0]["chapters"][n]["rows"] if r.get("source")]
+    how = lambda: [r["instructions"] for r in a.books()[0]["chapters"][0]["rows"] if r.get("source")]
+    takes = lambda: [k for k in a.db("return await keys('audio')") if not k.startswith("mix ")]
+    paid = takes()
+    person = lambda name: p.locator("dialog .item").filter(has=p.locator("b", has_text=re.compile(f"^{name}$"))).click()
+    enter(p, tab="cast")
+    p.get_by_text("1 line of narration read by Ann. Tap to change it.").wait_for()
+    press(p, "Told by Narrator")
+    person("Ann")
+    p.get_by_text("3 lines will go to Ann.").wait_for()
+    p.get_by_text("3 recorded lines would need recording again.").wait_for()
+    snap(p, "told-sheet")
+    tap(p, "Change and keep the directions")
+    message(p, "Ann now reads 3 more lines.")
+    assert who() == ["A", "B", "A", "A", "A", "A"] and set(how()) == {"Calm."} and who(1) == ["N", "A"]
+    tap(p, "Undo")
+    message(p, "The other version of the script is back.")
+    assert who() == ["N", "B", "A", "A", "N", "N"] and not a.books()[0]["chapters"][0].get("told")
+    # Every recording is still there and still fits.
+    p.locator('[data-tab="script"]').click()
+    until(p, lambda: p.get_by_role("button", name="Play this line").count() == 6, "A recording no longer fits its line")
+    # From a line, it starts with the scene that line is in.
+    p.locator(".line", has_text="Morning came.").click()
+    press(p, "^Who tells the story")
+    assert p.get_by_label("Where").locator("option:checked").inner_text().startswith("Scene 2")
+    snap(p, "told-scene")
+    person("Bo")
+    tap(p, "Change and keep the directions")
+    message(p, "Bo now reads 2 more lines.")
+    assert who() == ["N", "B", "A", "A", "B", "B"] and set(a.books()[0]["chapters"][0]["told"]) == {"Narrator", "Ann", "Bo"}, (who(), a.books()[0]["chapters"][0].get("told"))
+    # The whole book, and back to someone outside the story. What Ann says aloud stays hers.
+    for name, one, two in (("Ann", "ABAAAA", "AA"), ("Narrator", "NBNANN", "NA")):
+        tap(p, "More")
+        press(p, "^Who tells the story")
+        p.get_by_label("Where").select_option("book")
+        person(name)
+        tap(p, "Change and keep the directions")
+        message(p, f"{name} now reads")
+        assert ("".join(who()), "".join(who(1))) == (one, two), (who(), who(1))
+    # With AI, only the lines that changed hands are directed again.
+    tap(p, "More")
+    press(p, "^Who tells the story")
+    person("Ann")
+    tap(p, "Change and direct")
+    message(p, "Script ready.")
+    assert "".join(who()) == "ABAAAA" and how() == ["Read this calmly.", "Calm.", "Read this calmly.", "Calm.", "Read this calmly.", "Read this calmly."], how()
+    assert takes() == paid, takes()
+    # A new name goes along.
+    p.locator('[data-tab="cast"]').click()
+    tap(p, "Edit Ann")
+    p.get_by_label("Name", exact=True).fill("Anna")
+    tap(p, "Save")
+    until(p, lambda: a.books()[0]["chapters"][0]["told"] == ["Anna"], "The teller kept the old name")
+
+
 def main(names):
     wanted = [c for c in CHECKS if not names or c.__name__ in names]
     assert not set(names) - {c.__name__ for c in CHECKS}, "No check has that name"

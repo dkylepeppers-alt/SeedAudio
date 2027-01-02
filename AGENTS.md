@@ -42,6 +42,7 @@ Most oversights here were a change made in one place and missed in its twin.
 | Text boxes with a wand | Line, character, word, sound and guidance boxes all use `magic` |
 | One service | All of them, for writing, voices, sounds and pictures: `describe`, `voiceModels`, `writerModels`, `soundModels`, `pictureModels`, `describePicture`, `takeRequest` |
 | Recording a line | Also auditions (`hearing`), made sounds (`soundMaking`) and made covers, character pictures and scene pictures (`pictureBuying`): all four pay |
+| Who tells the story (`told` in a chapter) | `castPrompt` asks, and `speakerPrompt` and `applySpeakers` keep to it, with a writer model and by chat app. `tellSheet` changes it from the cast, the chapter menu and a line. A Narrator who reads nothing is `idle`: no voice, no place in the cast. Ask `voiceless` who still needs a voice |
 | Anything that rewrites lines | Run it through `keeping`, so earlier takes stay within reach, and keep `redone` so you can go back |
 | Anything you type | It survives the app being closed: the draft of a chapter, guidance (`typedGuides`), and lines and characters (`keepTyping`) |
 | A paid request that can fail | `quote` and `render` decide what happens next for lines, auditions, sounds and pictures: pick up, download again or start over. |

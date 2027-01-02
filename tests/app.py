@@ -127,6 +127,14 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   const play = [['Narrator', 'It was a long and quiet night at the light.'], ['Bo', '“Yes.”'], ['Ann', '“I have waited here for eleven years, and you say yes?”'], ['Bo', '“Yes.”'], ['Cy', '“Hm.”']].map(([role, source], i) => ({id: 't000' + (i + 1), role, source}));
   same(C.castWeight(play).map(x => x.name).join(), 'Ann,Narrator,Bo,Cy');
   same([...C.castWeight(play)[0].with][0].join(), 'Bo,2');
+  // Narration is what stands outside quotation marks. The later pieces of a long speech belong to the speech, and a book without marks leaves dialogue alone.
+  const rant = C.speeches(C.split('“' + 'I went on and on about it. '.repeat(60).trim() + '” Then I slept.')).map((r, i, all) => ({...r, role: i < all.length - 1 ? 'Bo' : 'Narrator'}));
+  same(rant.length > 2 && C.narration(rant).map(r => r.source).join('|'), 'Then I slept.');
+  same(C.retold(rant, rant, 'Ann').length, 1);
+  const dashes = [['Narrator', 'It rained.'], ['Narrator', 'Hard.'], ['Bo', '— Go.']].map(([role, source]) => ({role, source}));
+  same(C.retold(dashes, dashes, 'Ann').map(r => r.source).join('|'), 'It rained.|Hard.');
+  same(C.readCast('{"told_by":["Ann"],"roles":[{"name":"Ann","notes":""}]}').told.join(), 'Ann');
+  same(C.readCast('{"roles":[{"name":"Ann","notes":""}]}').told.length, 0);
   const troupe = {pronunciation: {}, roles: ['Cy', 'Bo', 'Ann', 'Narrator'].map(name => ({name, notes: '', voice_id: name === 'Narrator' ? 'george' : null}))}, ids = new Set(['george', 'sarah', 'brian', 'will']);
   const vp = C.voicesPrompt(troupe, play, ['Cy', 'Bo', 'Ann'], [...ids].map(id => P.voiceInfo(id, null, 'elevenlabs/eleven-v4')), new Set(['will']));
   for (const x of ['george | Male | Middle-aged | British | Warm, captivating storyteller', 'will | Male | Young | American | Relaxed, laid-back optimist | FAVORITE', '"has_voice":"george"', '"talks_with":["Bo"]']) if (!vp.includes(x)) throw Error('Missing ' + x + ' in ' + vp);
