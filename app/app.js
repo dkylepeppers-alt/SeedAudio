@@ -20,8 +20,16 @@ const wordsIn = s => s.trim().split(/\s+/).filter(Boolean).length;
 const length = s => { const m = Math.round(wordsIn(s) / 150); return m < 1 ? 'under a minute' : `about ${m} min`; };
 
 const guides = {};
-let settings, tags, demos, books = [], book = null, chapter = null, mixed = null, have = new Set(), working = null;
+let settings, tags, demos, books = [], book = null, chapter = null, mixed = null, have = new Set();
 let route = {view: 'library', depth: 0};
+
+// ---------- jobs ----------
+// Jobs run side by side, as long as they are about different chapters. `on` holds the chapters a job works with, which stay as they are until it is done.
+// `front` is the job that fills the screen. The others are behind the button at the top.
+const jobs = new Set();
+let front = null;
+const jobOn = c => [...jobs].find(j => j.on.includes(c)), jobIn = (b, test = () => true) => [...jobs].find(j => j.book === b && test(j)), anyJob = () => [...jobs][0];
+const nameOf = j => j.chapter?.name || j.title;
 
 // ---------- messages and the working screen ----------
 let hideTimer;
@@ -35,6 +43,17 @@ function say(text, bad = false, act = null) {
   $('undo').textContent = act?.[0] || '';
   $('undo').onclick = () => { say(''); act[1](); };
   if (text && !bad) hideTimer = setTimeout(() => say(''), act ? 12000 : 5000);
+  telling = false;
+  if (!text && news.length) tellNext();
+}
+// Jobs can end at the same moment. What one has to say waits until the message of another was seen.
+const news = [];
+let telling = false;
+function tellNext() { say(...news.shift()); telling = true; }
+function report(...message) {
+  if (!message[0]) return;
+  news.push(message);
+  if (!telling || $('status').hidden) tellNext();
 }
 // A change that could not be saved is always said, wherever it was made.
 const whyNot = e => e?.name === 'QuotaExceededError' ? 'Your phone is out of space.' : e.message;
@@ -65,7 +84,7 @@ S.others(async ({store, key, gone}) => {
   if (!behind) { behind = true; keepUp(); }
 });
 function keepUp() {
-  if (working && !working.small || route.view === 'new' || typing() || document.querySelector('dialog') || Date.now() - touched < 800) return setTimeout(keepUp, 1000);
+  if (front || route.view === 'new' || typing() || document.querySelector('dialog') || Date.now() - touched < 800) return setTimeout(keepUp, 1000);
   behind = false;
   if (chapter && !book?.chapters.includes(chapter)) return nav({view: 'book', book: book.id}, true);
   draw();
@@ -81,12 +100,18 @@ function dropBook(id) {
 // The book and the recordings as they are on the phone right now. Everything that is paid for looks here first.
 async function catchUp(b) {
   if (b && books.includes(b) && !await S.pull('books', b.id, b)) throw Object.assign(Error(`“${b.title}” was deleted in another tab.`), {gone: b.id});
-  have = new Set((await S.keysOf('audio')).filter(isTake));
+  // What a job beside this one stores or deletes meanwhile still counts.
+  const was = new Set(have), now = new Set((await S.keysOf('audio')).filter(isTake));
+  for (const k of have) if (!was.has(k)) now.add(k);
+  for (const k of was) if (!have.has(k)) now.delete(k);
+  have = now;
 }
-const elsewhere = async () => !working && !reading && (await navigator.locks.query()).held.some(x => x.name === 'studio-work');
-// Before anything is deleted or replaced that a job in another tab may need.
-async function busy(any) {
-  if (locked(any)) return true;
+let tabId;
+const thisTab = () => tabId ??= navigator.locks.request('tab ' + crypto.randomUUID(), async lock => (await navigator.locks.query()).held.find(x => x.name === lock.name).clientId);
+const elsewhere = async () => { const me = await thisTab(); return (await navigator.locks.query()).held.some(x => x.name === 'studio-work' && x.clientId !== me); };
+// Before anything is deleted or replaced that a job here or in another tab may need.
+async function busy(job) {
+  if (blocked(job)) return true;
   if (!await elsewhere()) return false;
   say('The app is working in another tab. Try again once that is done.');
   return true;
@@ -97,58 +122,103 @@ async function held(fn) { holds++; try { return await fn(); } finally { holds--;
 addEventListener('pointerdown', () => { picker = false; }, true);
 addEventListener('click', e => { if (e.target.type === 'file') picker = true; }, true);
 const UPDATE = 'Update', typing = () => document.activeElement?.matches('input,textarea,select');
-const calm = () => !working && !holds && !picker && !K.state.busy && player.paused && voice.paused && route.view !== 'new' && !document.querySelector('dialog') && !typing() && ($('status').hidden || $('undo').textContent === UPDATE);
+const calm = () => !jobs.size && !holds && !picker && !K.state.busy && player.paused && voice.paused && route.view !== 'new' && !document.querySelector('dialog') && !typing() && ($('status').hidden || $('undo').textContent === UPDATE);
 async function update() { say('Updating'); if (!await U.apply()) say('The app is busy in another tab. The update waits until that is done.'); }
 // Waits its turn behind other messages and a running job.
 function offer() {
-  if (working || !$('status').hidden) setTimeout(offer, 3000); else say('A new version is ready.', false, [UPDATE, update]);
+  if (jobs.size || !$('status').hidden) setTimeout(offer, 3000); else say('A new version is ready.', false, [UPDATE, update]);
 }
-// Shows where the running job is. `done` of `total` counts lines, or whatever `unit` says.
-function stage(title, note = '', done = null, total = 0, unit = 'line') {
-  const job = working;
-  if (!job) return;
+// Shows where a job is. `done` of `total` counts lines, or whatever `unit` says.
+function stage(job, title, note = '', done = null, total = 0, unit = 'line') {
   if (job.title !== title) {
     Object.assign(job, {title, began: Date.now()});
     if (!job.steps.includes(title)) job.steps.push(title);
-    $('steps').replaceChildren(...job.steps.length > 1 ? job.steps.map((s, i) => { const at = job.steps.indexOf(title); return h('li', {className: i < at ? 'done' : i === at ? 'current' : ''}, i < at ? icon('check') : h('i'), s); }) : []);
+    if (front === job) showSteps(job);
   }
   Object.assign(job, {note, done, total, unit});
   tell(job);
-  live(job);
+  live();
+}
+const showSteps = job => { const at = job.steps.indexOf(job.title); $('steps').replaceChildren(...job.steps.length > 1 ? job.steps.map((s, i) => h('li', {className: i < at ? 'done' : i === at ? 'current' : ''}, i < at ? icon('check') : h('i'), s)) : []); };
+const partOf = job => job.total ? Math.min(1, job.done / job.total) : null, percent = part => part == null ? '' : Math.floor(part * 100) + '%';
+const setBar = (bar, part) => { if (part == null) bar.removeAttribute('value'); else bar.value = part; };
+function etaOf(job) {
+  const part = partOf(job), spent = (Date.now() - job.began) / 1000, left = part && spent > 6 ? spent / part - spent : 0;
+  return left > 90 ? `about ${Math.round(left / 60)} min left` : left > 5 ? 'about a minute left' : '';
 }
 function tell(job) {
-  const {title, note, done, total, unit} = job, part = total ? done / total : null, spent = (Date.now() - job.began) / 1000, left = part && spent > 6 ? spent / part - spent : 0;
-  const eta = left > 90 ? `about ${Math.round(left / 60)} min left` : left > 5 ? 'about a minute left' : '';
-  const wait = job.asking ? Math.round((Date.now() - job.asking) / 1000) : 0;
-  $('stage-title').textContent = title;
-  $('stage-note').textContent = note;
-  for (const b of [$('bar'), $('job-bar')]) if (part == null) b.removeAttribute('value'); else b.value = part;
   if (job.stopped) job.hint = 'Stopping. Finishing what is already under way.';
-  $('stage-count').textContent = job.hint || [total && `${Math.min(done, total)} of ${count(total, unit)}`, eta, wait > 4 && `${modelName(settings.writer.model)} has been thinking for ${wait} s`].filter(Boolean).join(' · ') || 'Getting started';
-  $('job-title').textContent = title;
-  $('job-note').textContent = job.hint || [job.chapter?.name, eta].filter(Boolean).join(' · ');
-  $('job-part').textContent = part == null ? '' : Math.floor(part * 100) + '%';
-  document.title = (part == null ? '' : Math.floor(part * 100) + '% · ') + title;
-  if (navigator.mediaSession && player.paused) {
-    const text = [title, part != null && Math.floor(part * 100) + '%'].filter(Boolean).join(' ');
-    if (job.shown !== text) { job.shown = text; navigator.mediaSession.metadata = new MediaMetadata({title: text, artist: job.chapter?.name || 'Audiobook Studio', artwork: [{src: 'icon-512.png', sizes: '512x512', type: 'image/png'}]}); }
+  if (front === job) {
+    const wait = job.asking ? Math.round((Date.now() - job.asking) / 1000) : 0;
+    $('stage-title').textContent = job.title;
+    $('stage-note').textContent = job.note;
+    setBar($('bar'), partOf(job));
+    $('stage-count').textContent = job.hint || [job.total && `${Math.min(job.done, job.total)} of ${count(job.total, job.unit)}`, etaOf(job), wait > 4 && `${modelName(settings.writer.model)} has been thinking for ${wait} s`].filter(Boolean).join(' · ') || 'Getting started';
   }
+  tellAll();
+}
+// The button at the top, the name of the page and the lock screen: one job by its name, several together.
+function tellAll() {
+  const all = [...jobs], one = front || all.length === 1 && all[0];
+  $('job').hidden = $('job-bar').hidden = !all.length || !!front;
+  if (!all.length) return;
+  const part = one ? partOf(one) : all.reduce((n, j) => n + (partOf(j) || 0), 0) / all.length, title = one ? one.title : `${all.length} jobs running`;
+  setBar($('job-bar'), part);
+  $('job-title').textContent = title;
+  $('job-note').textContent = one ? one.hint || [one.chapter?.name, etaOf(one)].filter(Boolean).join(' · ') : all.map(nameOf).join(', ');
+  $('job-part').replaceChildren(one ? percent(part) : icon('next'));
+  document.title = (one && part != null ? percent(part) + ' · ' : '') + title;
+  if (navigator.mediaSession && player.paused) {
+    const text = [title, one && percent(part)].filter(Boolean).join(' ');
+    if (shownJob !== text) { shownJob = text; navigator.mediaSession.metadata = new MediaMetadata({title: text, artist: one && one.chapter?.name || 'Audiobook Studio', artwork: [{src: 'icon-512.png', sizes: '512x512', type: 'image/png'}]}); }
+  }
+}
+let shownJob = '';
+const stopJob = job => { job.stopped = true; job.waiting?.abort(); if (front === job) $('stop').hidden = true; tell(job); };
+// Everything that is running, each with its own progress. Tap one to see it in full.
+function jobsSheet() {
+  const d = sheet('Running now'), group = h('div', {className: 'group'});
+  let rows = new Map();
+  const paint = () => {
+    if (!jobs.size) return d.shut();
+    if (rows.size !== jobs.size || [...jobs].some(j => !rows.has(j))) {
+      rows = new Map([...jobs].map(j => {
+        const title = h('b'), small = h('small'), bar = h('progress', {className: 'bar', max: 1, ariaLabel: 'Progress'}), stop = btn('Stop', () => { stopJob(j); paint(); }, 'chip');
+        stop.ariaLabel = `Stop ${nameOf(j)}`;
+        return [j, {title, small, bar, stop, el: h('div', {className: 'pair'}, h('button', {type: 'button', className: 'item', onclick: () => { d.shut(); if (jobs.has(j)) shrink(j, false); }}, h('span', {className: 'grow'}, title, small, bar)), stop)}];
+      }));
+      group.replaceChildren(...[...rows.values()].map(x => x.el));
+    }
+    for (const [j, x] of rows) {
+      x.title.textContent = nameOf(j);
+      x.small.textContent = [j.chapter && j.title, j.hint || [percent(partOf(j)), etaOf(j)].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');
+      setBar(x.bar, partOf(j));
+      x.stop.hidden = j.stopped;
+    }
+  };
+  d.fill('Running now', group);
+  paint();
+  const tick = setInterval(paint, 500);
+  d.done = () => clearInterval(tick);
 }
 // While you browse, the open screen follows the job. Never under a finger or during a scroll.
 let touched = 0, drawn = 0;
 for (const e of ['scroll', 'pointerdown', 'pointerup']) addEventListener(e, () => { touched = Date.now(); }, {passive: true});
-function live(job) {
+function live() {
   const now = Date.now();
-  if (!job.small || route.view === 'new' || now - touched < 1500 || now - drawn < 1500 || !voice.paused || !player.paused && (route.tab === 'listen' || route.view === 'read') || document.querySelector('dialog')) return;
+  if (front || route.view === 'new' || now - touched < 1500 || now - drawn < 1500 || !voice.paused || !player.paused && (route.tab === 'listen' || route.view === 'read') || document.querySelector('dialog')) return;
   drawn = now;
   draw();
 }
 function shrink(job, small) {
-  job.small = small;
+  front = small ? null : job;
   $('stage').hidden = small;
-  $('job').hidden = $('job-bar').hidden = !small;
   document.querySelectorAll('header,main,#dock').forEach(e => { e.inert = !small; });
-  if (small) draw();
+  if (small) { tellAll(); return draw(); }
+  $('stage-art').replaceChildren(job.book || book ? art(job.book || book) : '');
+  $('stop').hidden = job.stopped;
+  $('tell').hidden = window.Notification?.permission !== 'default';
+  showSteps(job); tell(job);
 }
 // Phones pause a page once you leave it, unless it is playing sound. This tone is far too quiet and low to hear.
 const hum = new Audio();
@@ -168,18 +238,23 @@ function startHum() {
 const stopHum = () => { if (!--humming) hum.pause(); };
 // Sound from another app can silence the tone, so it starts again when you come back.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && humming && hum.paused) hum.play().catch(() => {}); });
-async function notify(title, body) {
+async function notify(title, body, tag) {
   if (!document.hidden || window.Notification?.permission !== 'granted') return;
   const reg = await navigator.serviceWorker?.getRegistration();
-  reg?.showNotification(title, {body, tag: 'job', icon: 'icon-512.png'}).catch(() => {});
+  reg?.showNotification(title, {body, tag, icon: 'icon-512.png'}).catch(() => {});
 }
-const watching = job => chapter === job.chapter && !job.small;
-// Things a running job relies on stay as they are until it is done.
-function locked(any = false) {
-  if (!working || !any && working.book !== book) return false;
-  say(`You can change this once “${working.chapter?.name || 'the current job'}” is finished.`);
+const watching = job => chapter === job.chapter && (jobs.has(job) ? front === job : job.seen);
+// What a running job relies on stays as it is until that job is done. Everything else can be changed meanwhile.
+function blocked(job) {
+  if (!job) return false;
+  say(`You can change this once “${nameOf(job)}” is finished.`);
   return true;
 }
+const locked = (c = chapter) => blocked(jobOn(c));
+// Recording goes by the voices and pronunciations as they were when it began. Casting and directing go by who is in the cast.
+const plays = (j, r) => !!j.rows && [...j.rows].some(x => x.role === r.name);
+const voiceLocked = r => blocked(jobIn(book, j => plays(j, r))), roleLocked = r => blocked(r && jobIn(book, j => plays(j, r) || ['prepare', 'cast', 'direct'].includes(j.kind)));
+const wordsLocked = () => locked() || blocked(jobIn(book, j => j.rows));
 // What you type in a sheet stays on the phone until it is saved there, so closing the app in between loses nothing.
 const TYPED = 'typed ', typedOf = key => { try { const x = JSON.parse(localStorage.getItem(TYPED + key)); return Date.now() - x.at < 7 * 864e5 ? x : null; } catch { return null; } };
 const untype = key => { try { localStorage.removeItem(TYPED + key); } catch { /* Nothing was kept. */ } };
@@ -215,24 +290,29 @@ const pause = ms => new Promise(ok => {
   const go = () => { clearTimeout(t); removeEventListener('online', go); document.removeEventListener('visibilitychange', go); ok(); }, t = setTimeout(go, ms);
   addEventListener('online', go); document.addEventListener('visibilitychange', go);
 });
-async function steady(fn, job = working, most = 5) {
+async function steady(fn, job = null, most = 5) {
   for (let tries = 1; ; tries++) {
     try { const x = await fn(); if (job) job.hint = ''; return x; }
     catch (e) {
-      const lost = P.dropped(e), busy = e.busy;
-      if (job?.stopped || !lost && !busy || tries > (busy || e.link ? 2 : most)) { if (job) job.hint = ''; throw e; }
+      // A service that is asked too much refuses without charging, and says how long to wait. A daily limit is not worth waiting for.
+      const full = e.status === 429 && !(e.wait > 60), lost = P.dropped(e), busy = e.busy || full;
+      if (job?.stopped || e.final || e.wait > 60 || !lost && !busy || tries > (e.link || busy && !full ? 2 : most)) { if (job) job.hint = ''; throw e; }
       if (job) { job.hint = lost ? 'Connection lost. Trying again.' : 'The service is busy. Trying again.'; tell(job); }
-      await pause(busy ? tries * 4000 : Math.min(1000 * 2 ** (tries - 1), 10000));
+      await pause(full && e.wait ? e.wait * 1000 : busy ? tries * 4000 : Math.min(1000 * 2 ** (tries - 1), 10000));
     }
   }
 }
 const patient = fn => () => fn().catch(e => { throw Object.assign(e, {busy: e.status === 429 || e.status >= 500}); });
 // For quick lookups you are waiting on, so they give up sooner.
 const lookup = fn => steady(patient(fn), null, 3);
+// Everything that is paid for. SpicyAPI picks a dropped request up again without a second charge. Others might bill it twice,
+// so there only a refusal is tried again by itself.
+const paying = (v, get, job = null) => steady(v.type === 'spicy' ? get : () => get().catch(e => { throw Object.assign(e, {final: e.status !== 429}); }), job);
 // The interrupted job being picked up again, for the next call to work().
 let picking = null;
-const settleUp = owner => S.delIf('kv', 'unfinished', x => x.owner === owner);
-const keepPlace = job => job.saved && S.put('kv', 'unfinished', job.saved);
+// Every chapter has its own note about the job that is running on it.
+const noteAt = id => 'unfinished ' + id, settleUp = x => S.delIf('kv', noteAt(x.chapter), y => y.owner === x.owner);
+const keepPlace = job => job.saved && S.put('kv', noteAt(job.saved.chapter), job.saved);
 // Optional wishes for the AI, remembered with the chapter. What you wrote for the whole preparation carries over to each of its steps.
 const guideOf = (c, kind) => (c.guide?.[kind] ?? (kind === 'sounds' || kind === 'scenes' || kind.startsWith('only:') ? '' : c.guide?.prepare) ?? '').trim();
 // Wishes for one character are kept apart from those for the chapter. Both are sent, and the character's own count for more.
@@ -272,69 +352,109 @@ function guideField(job, who = '') {
 }
 // A last word before an AI job starts.
 function brief(kind, title, text, run, who = '') {
-  if (locked(true)) return;
+  if (locked()) return;
   const d = sheet(title, h('p', {className: 'soft'}, text), guideField(kind, who), btn('Start', async () => {
     if (!await ready('writer', kind === 'cast' && 'voice')) return;
     d.shut(); run();
   }, 'main', 'spark'));
 }
 const briefCast = () => brief('cast', 'Find characters', 'AI looks for anyone missing and picks missing voices. The cast you have stays.', autoCast);
-// One job at a time, here and in other tabs. It belongs to the chapter it started on, whatever is on screen.
-async function work(title, fn, {steps = [title], resume = null} = {}) {
-  const from = picking;
+// One tab at a time works on a book, with as many jobs as you like.
+const desks = new Map();
+async function atDesk(b, fn) {
+  if (!b) return fn();
+  while (desks.get(b.id)?.closing) await desks.get(b.id).over;
+  let d = desks.get(b.id);
+  if (!d) {
+    desks.set(b.id, d = {n: 0});
+    d.got = new Promise(ok => { d.over = navigator.locks.request('work ' + b.id, {ifAvailable: true}, held => { ok(!!held); return held && new Promise(done => { d.leave = done; }); }); });
+  }
+  d.n++;
+  try {
+    if (!await d.got) throw Error(`“${b.title}” is being worked on in another tab.`);
+    return await fn();
+  } finally { if (!--d.n) { d.closing = true; d.leave?.(); await d.over; if (desks.get(b.id) === d) desks.delete(b.id); } }
+}
+// The chapters of a book share a cast, so looking for characters and voices goes one chapter after the other. Nobody is found twice, and the rest runs side by side.
+// Answers null if the job was stopped while it waited.
+async function inTurn(job, title, fn) {
+  const other = jobIn(job.book, j => j.casting);
+  if (other) stage(job, title, `Waiting until ${nameOf(other)} has its characters`);
+  job.waiting = new AbortController();
+  try {
+    return await navigator.locks.request('cast ' + job.book.id, {signal: job.waiting.signal}, async () => {
+      job.waiting = null;
+      if (job.stopped) return null;
+      job.casting = true;
+      try { return await fn(); } finally { job.casting = false; }
+    });
+  } catch (e) { if (job.stopped && e.name === 'AbortError') return null; throw e; }
+}
+// A job belongs to the chapter it started on, whatever is on screen. The first one fills the screen, and more of them start out of the way.
+async function work(title, fn, {steps = [title], resume = null, book: b = book, chapter: c = chapter, on = c ? [c] : []} = {}) {
+  const from = picking?.cut, {begun, small = jobs.size > 0} = picking || {};
   picking = null;
-  if (working) { locked(true); return false; }
-  if (joining) joining.stopped = true;
-  const job = working = {stopped: false, small: false, steps: steps.filter(Boolean), book, chapter};
+  if (blocked([...jobs].find(j => j.on.some(x => on.includes(x))))) return false;
+  if (joining && on.includes(joining.chapter)) joining.stopped = true;
+  const job = {stopped: false, steps: steps.filter(Boolean), book: b, chapter: c, on, kind: resume?.kind, began: Date.now()};
   // Enough to carry on if the phone closes the app: what was running, and which lines are done.
-  job.guide = from ? from.guide || '' : resume?.kind in HINTS ? guideFor(chapter, resume.kind, resume.who) : '';
-  job.saved = resume && {done: {}, ...from, ...resume, owner: crypto.randomUUID(), guide: job.guide, book: book.id, chapter: chapter.id};
+  job.guide = from ? from.guide || '' : resume?.kind in HINTS ? guideFor(c, resume.kind, resume.who) : '';
+  job.saved = resume && {done: {}, ...from, ...resume, owner: crypto.randomUUID(), guide: job.guide, book: b.id, chapter: c.id};
+  jobs.add(job);
   let lock, end = ['', false], fine = false, mine = false;
   const awake = async () => { if (!document.hidden && (!lock || lock.released)) lock = await navigator.wakeLock?.request('screen').catch(() => null); };
-  voice.pause(); player.pause(); say('');
+  // You can go on listening while another job starts out of the way.
+  if (!small) { voice.pause(); player.pause(); say(''); }
   startHum();
-  if (navigator.mediaSession) for (const x of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto']) navigator.mediaSession.setActionHandler(x, null);
-  stage(title);
-  $('stage-art').replaceChildren(book ? art(book) : '');
-  $('stop').hidden = false;
-  $('tell').hidden = window.Notification?.permission !== 'default';
-  shrink(job, false);
+  if (navigator.mediaSession && player.paused) for (const x of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto']) navigator.mediaSession.setActionHandler(x, null);
+  stage(job, title);
+  if (!small) shrink(job, false); else if (route.view !== 'new') draw();
+  begun?.();
   const tick = setInterval(() => tell(job), 1000);
   document.addEventListener('visibilitychange', awake);
   try {
-    await navigator.locks.request('studio-work', {ifAvailable: true}, async held => {
-      if (!held) throw Error(reading ? 'A voice is still being made. Try again in a moment.' : 'The app is already working in another tab.');
-      mine = true;
-      await catchUp(job.book);
-      if (job.chapter && !job.book.chapters.includes(job.chapter)) throw Error('This chapter was deleted in another tab.');
-      await keepPlace(job);
-      await awake();
-      const got = await fn(job) || '';
-      end = typeof got === 'string' ? [got, false] : [got.text, false, got.notes, got.act];
-      fine = !job.stopped;
+    await navigator.locks.request('studio-work', {ifAvailable: true, mode: 'shared'}, async held => {
+      if (!held) throw Error('The app is already working in another tab.');
+      await atDesk(b, async () => {
+        mine = true;
+        await catchUp(b);
+        if (on.some(x => !b.chapters.includes(x))) throw Error('This chapter was deleted in another tab.');
+        await keepPlace(job);
+        await awake();
+        const got = await fn(job) || '';
+        end = typeof got === 'string' ? [got, false] : [got.text, false, got.notes, got.act];
+        fine = !job.stopped;
+      });
     });
   } catch (e) { end = [e.name === 'NotAllowedError' ? 'Unlock was cancelled.' : whyNot(e), true, e.notes]; if (e.gone) setTimeout(() => dropBook(e.gone)); }
   clearInterval(tick);
   document.removeEventListener('visibilitychange', awake);
   // Only whoever wrote the note takes it away. It may belong to a job in another tab.
-  if (mine && resume) await settleUp(job.saved.owner);
+  if (mine && resume) await settleUp(job.saved);
   stopHum();
   lock?.release().catch(() => {});
-  if (navigator.mediaSession) navigator.mediaSession.metadata = null;
+  job.seen = front === job;
+  jobs.delete(job);
+  if (navigator.mediaSession && !jobs.size) { navigator.mediaSession.metadata = null; shownJob = ''; }
   if (!player.paused) showPlayer();
-  working = null;
-  if (end[2]?.length && job.chapter && books.includes(job.book)) { job.chapter.notes = end[2]; await S.put('books', job.book.id, job.book); }
-  document.querySelectorAll('header,main,#dock').forEach(e => { e.inert = false; });
+  if (end[2]?.length && c && books.includes(b)) { c.notes = end[2]; await S.put('books', b.id, b); }
+  if (front === job) {
+    front = null;
+    document.querySelectorAll('header,main,#dock').forEach(e => { e.inert = false; });
+  }
   // A half-typed chapter keeps its cursor.
-  if (route.view !== 'new') draw(); else document.title = 'Audiobook Studio';
-  $('stage').hidden = $('job').hidden = $('job-bar').hidden = true;
-  const away = job.chapter && !watching(job), name = job.chapter?.name;
-  const list = job.chapter && end[0] && (end[2] || end[1]) ? notesOf(job.book, job.chapter) : [], todo = list.filter(n => !isNews(n)).length, more = todo ? ` ${count(todo, 'thing')} to check.` : '';
-  notify(end[1] ? 'Something needs a look' : `${name || 'Your book'} is ready`, end[0] || 'Tap to open it.');
-  say((away ? `${name}: ${end[0] || 'finished.'}` : end[0]) + more, end[1], list.length && !end[3] || more ? ['See', () => checkList(job.book, job.chapter)] : !away && end[3] || null);
+  if (route.view !== 'new') draw(); else if (!jobs.size) document.title = 'Audiobook Studio';
+  $('stage').hidden = !front;
+  tellAll();
+  const away = c && !watching(job), name = c?.name;
+  const list = c && end[0] && (end[2] || end[1]) ? notesOf(b, c) : [], todo = list.filter(n => !isNews(n)).length, more = todo ? ` ${count(todo, 'thing')} to check.` : '';
+  notify(end[1] ? 'Something needs a look' : `${name || 'Your book'} is ready`, end[0] || 'Tap to open it.', 'job ' + (c?.id || title));
+  report((away ? `${name}: ${end[0] || 'finished.'}` : end[0]) + more, end[1], list.length && !end[3] || more ? ['See', () => checkList(b, c)] : end[3] || null);
   K.finished();
   return fine && job;
 }
+// Opens the chapter a finished job belongs to, wherever you are by now.
+const visit = (job, tab) => nav({view: 'chapter', book: job.book.id, chapter: job.chapter.id, tab});
 
 // ---------- shared helpers ----------
 const saveBook = () => S.put('books', book.id, book);
@@ -414,7 +534,7 @@ function audition(role, id, b = book) {
   const row = auditionLine(role, b);
   if (!row) return null;
   const own = row.role === role.name, as = {...b, roles: [{...role, voice_id: id}]}, x = own ? row : {...row, role: role.name, instructions: ''};
-  return {key: P.takeKey(settings.voice, as, x), req: P.takeRequest(settings.voice, as, x), counts: own && !!row.instructions};
+  return {row, key: P.takeKey(settings.voice, as, x), req: P.takeRequest(settings.voice, as, x), counts: own && !!row.instructions};
 }
 // A face in the cast plays the character's own recording once there is one.
 async function hearRole(role, button) {
@@ -426,17 +546,13 @@ const SAMPLE = 'The lamp went out just after midnight. Nobody spoke. Then, somew
 let samples = new Set();
 const sampleKey = id => `demo ${settings.voice.base} ${settings.voice.model} ${id}`;
 const hearVoice = (...x) => held(() => hearing(...x));
-// Auditions may run beside each other, but never beside a job, in this tab or another. The same one is bought once.
-let reading = 0;
-async function alone(k, fn) {
-  reading++;
-  try {
-    return await navigator.locks.request('studio-work', {ifAvailable: true, mode: 'shared'}, got => {
-      if (!got) throw Error(working ? 'You can hear new voices once the current job is finished.' : 'The app is already working in another tab.');
-      return navigator.locks.request('take ' + k, fn);
-    });
-  } finally { reading--; }
-}
+// Auditions run beside each other and beside jobs. The same line is bought once, here or in another tab.
+const alone = (k, fn) => navigator.locks.request('studio-work', {ifAvailable: true, mode: 'shared'}, got => {
+  if (!got) throw Error('The app is already working in another tab.');
+  return navigator.locks.request('take ' + k, fn);
+});
+// Lines being read right now. AI keeps the words in them as they are, or what was paid for would no longer fit its line.
+const reads = new Map();
 // A line that has its recording after all is no longer a problem.
 function settled(b) {
   const rows = b.chapters.flatMap(c => C.speeches(c.rows)).filter(r => r.error && recordedIn(b, r));
@@ -451,9 +567,8 @@ async function hearing(id, button, tell = text => say(text, !!text && !/^Making/
   const v = settings.voice, b = book, c = chapter, part = role && audition(role, id), k = part ? part.key : sampleKey(id), shelf = part ? 'audio' : 'kv';
   let blob = await S.get(shelf, k);
   if (!blob) {
-    // A running job may be recording this very line.
-    if (part && locked()) return;
     button.disabled = true;
+    if (part) reads.set(button, part.row);
     try {
       const bought = await alone(k, async () => {
         // Another tab may have made it in the meantime.
@@ -464,7 +579,7 @@ async function hearing(id, button, tell = text => say(text, !!text && !/^Making/
         const again = unsure([job], v);
         if (again && !await ask('Hear this voice again?', part ? 'Hear the line' : 'Make a preview', '', [again])) return false;
         tell(part ? `Making ${voiceName(id)}’s audition` : `Making a preview of ${voiceName(id)}`);
-        const get = () => P.render(v, key, req, job, save), buf = await (v.type === 'spicy' ? steady(get, null) : get());
+        const get = () => P.render(v, key, req, job, save), buf = await paying(v, get);
         await A.decode(buf.slice(0));
         await S.put(shelf, k, blob = new Blob([buf]));
         if (part) await settle(k, job);
@@ -478,7 +593,7 @@ async function hearing(id, button, tell = text => say(text, !!text && !/^Making/
       if (part && settled(b)) await S.put('books', b.id, b);
       tell('');
       auditioned();
-    } catch (e) { return tell(e.message); } finally { button.disabled = false; }
+    } catch (e) { return tell(e.message); } finally { button.disabled = false; reads.delete(button); }
   }
   if (button.isConnected) hear(clip(blob), button);
 }
@@ -524,7 +639,7 @@ const go = tab => nav({...route, tab}, true);
 // The two halves of home, and the parts of a chapter.
 const HOME = [['library', 'Books', 'books'], ['sounds', 'Sounds', 'sounds']], PARTS = [['cast', 'Cast'], ['script', 'Script'], ['sounds', 'Sounds'], ['listen', 'Listen']];
 addEventListener('popstate', e => {
-  if (working && !working.small) { history.pushState(route, ''); return shrink(working, true); }
+  if (front) { history.pushState(route, ''); return shrink(front, true); }
   open(e.state || {view: 'library', depth: 0});
 });
 $('back').onclick = () => {
@@ -535,7 +650,8 @@ $('back').onclick = () => {
 // ---------- library ----------
 const recordedCount = c => { const b = books.find(b => b.chapters.includes(c)); return C.speeches(c.rows).filter(r => recordedIn(b, r)).length; };
 function chapterState(c) {
-  if (working?.chapter === c) return [`${working.title}${working.total ? ` · ${Math.floor(100 * working.done / working.total)}%` : ''}`, 'half'];
+  const job = jobOn(c);
+  if (job) return [[job.title, percent(partOf(job))].filter(Boolean).join(' · '), 'half'];
   const n = recordedCount(c), all = C.speeches(c.rows).length, spot = places[c.id];
   if (!all) return ['Nothing to read aloud yet', ''];
   if (!isCast(c)) return ['Not prepared yet', ''];
@@ -597,12 +713,11 @@ function bookView() {
     h('div', {className: 'book'}, c, h('div', {className: 'head'}, h('h1', {}, book.title), book.author && h('p', {className: 'soft'}, book.author)), book.roles.length > 1 && faces()),
     book.chapters.length ? h('div', {className: 'group'}, book.chapters.map(c => {
       const [text, dot] = chapterState(c);
-      return listRow(h('span', {className: 'dot ' + dot}), c.name, working?.chapter === c || / left$/.test(text) ? text : `${text} · ${length(c.source)}`, () => openChapter(c));
+      return listRow(h('span', {className: 'dot ' + dot}), c.name, jobOn(c) || / left$/.test(text) ? text : `${text} · ${length(c.source)}`, () => openChapter(c));
     }), listRow(icon('plus'), 'Add a chapter', '', add, null)) : h('p', {className: 'soft'}, 'Add the first chapter to get started.')]};
 }
 // Drag a handle to move a chapter, or use the arrow keys on it.
 function arrange() {
-  if (locked()) return;
   const b = book, d = sheet('Arrange chapters'), list = h('div', {className: 'group sorting'});
   const row = c => {
     const grip = iconBtn('grip', `Move ${c.name}`, null, 'icon grip'), e = h('div', {className: 'item'}, h('span', {className: 'grow'}, c.name), grip);
@@ -711,7 +826,7 @@ function paintPicture(x, idea, terms) {
 async function pictureBuying(x, job, terms) {
   const {b, slot} = x, idea = job.idea, frame = x.person ? C.FRAMES[idea.view][1] : '';
   await catchUp(b);
-  if (!x.there()) throw Error(`${x.name} is no longer in the cast.`);
+  if (!x.there()) throw Error(x.scene ? 'This scene was removed in another tab.' : `${x.name} is no longer in the cast.`);
   let old = await S.get('jobs', slot);
   // It was stored and counted, and the app closed before its receipt was cleared.
   if (old?.order.file && x.list().some(y => y.file === old.order.file)) {
@@ -755,7 +870,7 @@ async function pictureBuying(x, job, terms) {
   const {s, req, text, file, view} = order, save = j => S.put('jobs', slot, {order, job: j});
   job.note = resumed ? `Picking up your ${x.one}` : `Painting your ${x.one}`;
   try {
-    const get = () => P.render(s, key, req, deal, save), blob = await keptPicture(new Blob([await (s.type === 'spicy' ? steady(get, null) : get())]));
+    const get = () => P.render(s, key, req, deal, save), blob = await keptPicture(new Blob([await paying(s, get)]));
     const cost = {picture: s.type === 'spicy' ? paidFor(deal) : deal.cost ?? s.price};
     // The picture and what it cost are stored in one step, so neither can be there without the other.
     x.put([...x.list(), {file, text, model: s.name, ...view && {view}}]);
@@ -978,15 +1093,30 @@ function shot(file, alt = '') {
 const openScene = (v, then, pick) => studio(sceneOfBook(book, chapter, v), pick, then);
 // Starts a picture at a line. If nothing comes of it, no empty scene stays behind.
 async function paintLine(r, then) {
-  const b = book, c = chapter, old = c.views?.find(v => rowOf(c, v) === r);
-  if (old) return openScene(old, then);
-  const v = {id: crypto.randomUUID(), line: r.id, text: r.source};
-  c.views = [...c.views || [], v];
-  await S.put('books', b.id, b);
+  const b = book, c = chapter, desk = fn => navigator.locks.request('looks ' + b.id, fn);
+  let fresh = false;
+  // One tab at a time looks for the scene and starts it, so two of them never paint the same moment twice.
+  const v = await desk(async () => {
+    await catchUp(b);
+    if (!b.chapters.includes(c) || !c.rows.includes(r) || r.cut) return null;
+    const old = c.views?.find(v => rowOf(c, v) === r);
+    if (old) return old;
+    fresh = true;
+    const v = {id: crypto.randomUUID(), line: r.id, text: r.source};
+    c.views = [...c.views || [], v];
+    await S.put('books', b.id, b);
+    return v;
+  });
+  if (!v) { draw(); return say('This line is no longer in the script.', true); }
   const x = sceneOfBook(b, c, v);
   return studio(x, '', async () => {
-    const idea = await S.get('kv', x.idea);
-    if (!x.list().length && !painting.has(x.slot) && !idea?.text.trim() && !idea?.guide.trim() && !await S.get('jobs', x.slot)) { await S.del('kv', x.idea); c.views = (c.views || []).filter(y => y.id !== v.id); if (!c.views.length) delete c.views; await S.put('books', b.id, b); }
+    // Nothing goes while another tab is painting it.
+    if (fresh) await desk(() => allLocks([x.slot], async () => {
+      await S.pull('books', b.id, b);
+      const idea = await S.get('kv', x.idea);
+      if (!x.there() || x.list().length || painting.has(x.slot) || idea?.text.trim() || idea?.guide.trim() || await S.get('jobs', x.slot)) return;
+      await S.del('kv', x.idea); c.views = (c.views || []).filter(y => y.id !== v.id); if (!c.views.length) delete c.views; await S.put('books', b.id, b);
+    }));
     then?.();
   });
 }
@@ -1010,18 +1140,19 @@ function pickLine(then) {
 const briefScenes = () => brief('scenes', 'Find scenes to paint', 'AI reads the chapter and suggests moments worth a picture. You paint the ones you like.', findScenes);
 async function findScenes() {
   let found = 0;
-  const job = await work('Finding scenes', async ({book: b, chapter: c, guide}) => {
-    stage('Finding scenes', `Reading ${c.name}`);
+  const job = await work('Finding scenes', async job => {
+    const {book: b, chapter: c, guide} = job;
+    stage(job, 'Finding scenes', `Reading ${c.name}`);
     const rows = C.speeches(c.rows), had = c.views || [];
     if (!rows.length) return 'There are no lines to paint. Add text or bring deleted lines back.';
-    const got = C.readMoments(await askWriter(C.guided(C.momentsPrompt(b, rows, had), guide)), b, rows, had);
+    const got = C.readMoments(await askWriter(C.guided(C.momentsPrompt(b, rows, had), guide), job), b, rows, had);
     if (!got.length) return had.length ? 'AI found no other moments to paint.' : 'AI found no moment to paint. Choose one yourself.';
     found = got.length;
     c.views = [...c.views || [], ...got.map(x => ({id: crypto.randomUUID(), ...x, text: rows.find(r => r.id === x.line).source}))];
     await S.put('books', b.id, b);
-    return chapter === c ? '' : {text: `${count(found, 'scene')} to paint.`};
+    return watching(job) ? '' : {text: `${count(found, 'scene')} to paint.`, act: ['See', async () => { await visit(job, 'script'); scenesSheet(); }]};
   }, {resume: {kind: 'scenes'}});
-  if (job && found && chapter === job.chapter && !document.querySelector('dialog')) scenesSheet();
+  if (job && found && watching(job) && !document.querySelector('dialog')) scenesSheet();
 }
 function scenesSheet() {
   const c = chapter, empty = !lines().length, at = v => { const r = rowOf(c, v); return r ? c.rows.indexOf(r) : Infinity; }, list = [...c.views || []].sort((a, b) => at(a) - at(b)), d = sheet('Scene pictures');
@@ -1046,7 +1177,7 @@ const bookMenu = () => menu(book.title, [
   ['Pronunciation', 'How names, initials and odd words are said', editWords],
   ['Settings', 'AI services, API keys and backups', openSettings],
   ['Delete book', '', async () => {
-    if (await busy()) return;
+    if (await busy(jobIn(book))) return;
     // A picture being paid for would lose its receipt, here or in another tab.
     const b = book, painted = () => say('A picture for this book is being made. Delete the book once that is done.');
     if ((await navigator.locks.query()).held.some(x => x.name === 'cover ' + b.id || ['person', 'scene'].some(k => x.name.startsWith(`${k} ${b.id} `)))) return painted();
@@ -1142,12 +1273,12 @@ function keepMenu() {
 }
 async function backup() {
   await work('Making a backup', async job => {
-    const {blob} = await K.pack(new Set(), (n, all) => { if (!(n % 5) || n === all) stage('Making a backup', 'Books, scripts and recordings', n, all, 'file'); });
+    const {blob} = await K.pack(new Set(), (n, all) => { if (!(n % 5) || n === all) stage(job, 'Making a backup', 'Books, scripts and recordings', n, all, 'file'); });
     if (job.stopped) return 'Stopped.';
     const send = () => saveFile(blob, 'Audiobook backup.zip');
     send();
     return {text: 'Backup sent to Downloads.', act: ['Download again', send]};
-  });
+  }, {book: null, chapter: null});
 }
 const pickFiles = use => { const x = filePick('', '.zip,.json,application/zip,application/json', use, 'button', null, true); picker = true; x.querySelector('input').click(); };
 function restoreMenu() {
@@ -1157,7 +1288,7 @@ function restoreMenu() {
 }
 const restore = open => held(() => restoring(open));
 async function restoring(open) {
-  if (await busy(true)) return;
+  if (await busy(anyJob())) return;
   try {
     const from = await open();
     if (!from) return say('There is no backup in that folder.', true);
@@ -1185,7 +1316,7 @@ async function bringBack(from, onlyMissing) {
   }
   const first = !books.some(b => !b.sample), voiced = fits(x.voice, P.VOICES);
   // On an empty phone the models come back too. Recordings belong to the voice model they were made with.
-  if (!working) {
+  if (!jobs.size) {
     if (voiced && (first || !settings.voice.model)) settings.voice = x.voice;
     if (fits(x.writer, P.WRITERS) && (first || !settings.writer.model)) settings.writer = x.writer;
     if (first || !settings.sound.model) { if (fits(x.sound, P.SOUNDS)) settings.sound = x.sound; else if (x.maker) settings.sound = P.soundBefore(x.maker, P.SOUNDS[settings.voice.type] ? settings.voice.type : 'spicy'); }
@@ -1382,7 +1513,7 @@ function costSheet() {
 
 // ---------- writer AI, directly or through any chat app ----------
 // The wand passes no job, so it never mixes with one running in another book.
-async function askWriter(prompt, job = working, b = job?.book || book, c = job?.chapter || chapter) {
+async function askWriter(prompt, job = null, b = job?.book || book, c = job?.chapter || chapter) {
   if (!settings.writer.model && (job || !await ready('writer'))) throw Error('Choose a writer model first, in Settings.');
   const w = settings.writer;
   const key = await needKey(w.base);
@@ -1441,7 +1572,11 @@ const checkChip = () => { const list = notesOf(book, chapter), n = list.filter(x
 // Casting is per chapter. Choosing a narrator by hand does not count.
 const isCast = c => c.cast || C.speeches(c.rows).some(r => r.role && r.role !== 'Narrator');
 function useCast(b, c, reply) {
-  const before = new Set(b.roles.map(r => r.name)), notes = C.applyCast(b, reply, voiceIds(), voiceName, voiceModelKey(), usedInRecording(b));
+  const before = new Set(b.roles.map(r => r.name));
+  // How someone sounds is read for lines without a direction of their own, so it is not filled in once such a line was paid for.
+  const bare = b.roles.filter(r => !r.notes && b.chapters.some(x => C.speeches(x.rows).some(y => y.role === r.name && !y.instructions && taken(b, y))));
+  const notes = C.applyCast(b, reply, voiceIds(), voiceName, voiceModelKey(), usedInRecording(b));
+  for (const r of bare) r.notes = '';
   if (!isCast(c)) C.reopen(c);
   c.cast = true;
   const added = b.roles.filter(r => !before.has(r.name)).map(r => r.name), none = b.roles.length;
@@ -1455,17 +1590,18 @@ const picksOf = role => role.picks?.model === voiceModelKey() ? role.picks.list 
 // Lines of this chapter, or of the whole book for someone who is not in it.
 const linesAbout = (b, c, names) => c && C.speeches(c.rows).some(r => names.includes(r.role)) ? c.rows : b.chapters.flatMap(x => x.rows);
 // Gives everyone without a voice one, with two more to choose from. Voices you have stay.
-async function voicesNow(job) {
+const voicesNow = async job => job.stopped || !job.book.roles.some(r => !r.voice_id) ? [] : await inTurn(job, VOICES, () => voicesTurn(job)) || [];
+async function voicesTurn(job) {
   const {book: b, chapter: c} = job, names = b.roles.filter(r => !r.voice_id).map(r => r.name);
   if (!names.length || job.stopped) return [];
   await freshVoice();
   const voices = voiceChoices();
   if (!voices.length) return [];
-  stage(VOICES, names.slice(0, 4).join(', ') + (names.length > 4 ? ` and ${names.length - 4} more` : ''));
+  stage(job, VOICES, names.slice(0, 4).join(', ') + (names.length > 4 ? ` and ${names.length - 4} more` : ''));
   const rows = linesAbout(b, c, names);
   for (let tries = 1; ; tries++) {
     try {
-      const notes = C.applyVoices(b, rows, C.readCast(await askWriter(C.guided(C.voicesPrompt(b, rows, names, voices, starredIds()), job.guide))), names, voiceIds(), voiceName, voiceModelKey());
+      const notes = C.applyVoices(b, rows, C.readCast(await askWriter(C.guided(C.voicesPrompt(b, rows, names, voices, starredIds()), job.guide), job)), names, voiceIds(), voiceName, voiceModelKey());
       await S.put('books', b.id, b);
       return notes;
     } catch (e) {
@@ -1500,15 +1636,18 @@ function figureNote(c) {
 async function castNow(job) {
   if (spellFigures(job.book, job.chapter)) await S.put('books', job.book.id, job.book);
   await freshVoice();
+  return inTurn(job, 'Finding your characters', () => castTurn(job));
+}
+async function castTurn(job) {
   const {book: b, chapter: c} = job, parts = C.sections(c.source), at = job.saved?.cast || {next: 0, all: {roles: [], pronunciation: {}}}, all = at.all;
   for (const [i, part] of parts.entries()) {
     if (i < at.next) continue;
-    stage('Finding your characters', parts.length > 1 ? `Reading part ${i + 1} of ${parts.length}` : `Reading ${c.name}`);
+    stage(job, 'Finding your characters', parts.length > 1 ? `Reading part ${i + 1} of ${parts.length}` : `Reading ${c.name}`);
     // Later parts see who was found so far, so nobody is cast twice.
     const known = {...b, roles: [...b.roles, ...all.roles.filter(r => !b.roles.some(x => x.name.toLowerCase() === String(r.name).toLowerCase())).map(r => ({name: r.name, notes: r.notes || '', voice_id: r.voice_id}))]};
     for (let tries = 1; ; tries++) {
       try {
-        const got = C.readCast(await askWriter(C.guided(C.castPrompt(known, part, []), job.guide)));
+        const got = C.readCast(await askWriter(C.guided(C.castPrompt(known, part, []), job.guide), job));
         const names = new Set(all.roles.map(r => String(r.name).toLowerCase()));
         all.roles.push(...got.roles.filter(r => !names.has(String(r.name).toLowerCase())));
         all.pronunciation = {...got.pronunciation, ...all.pronunciation};
@@ -1529,10 +1668,10 @@ async function eachPart(job, title, rows, size, prompt, apply) {
   let done = rows.length - todo.length, fails = 0, lost = 0;
   while (queue.length && !job.stopped) {
     const {part, tries} = queue.shift();
-    stage(title, part.find(C.isSpeech)?.source || part[0].source, done, rows.length);
+    stage(job, title, part.find(C.isSpeech)?.source || part[0].source, done, rows.length);
     let missing = part, error = null;
     try {
-      const got = apply(part, C.readLines(await askWriter(C.guided(prompt(part), job.guide))));
+      const got = apply(part, C.readLines(await askWriter(C.guided(prompt(part), job.guide), job)));
       missing = got.missing;
       notes.push(...got.notes);
       lost += got.lost || 0;
@@ -1573,7 +1712,7 @@ const perform = (job, all, who = '') => {
 const SCRIPT = ['version', 'role', 'who', 'text', 'instructions', 'say', 'ipa', 'why', 'gap_ms'];
 const scriptNow = (c, who = '') => C.speeches(c.rows).filter(r => !who || r.role === who).map(r => ({id: r.id, ...Object.fromEntries(SCRIPT.filter(k => r[k] !== undefined).map(k => [k, r[k]]))}));
 async function swapScript(b, c) {
-  if (locked(true) || !c.redone) return;
+  if (locked(c) || !c.redone) return;
   const now = scriptNow(c), was = new Map(c.redone.map(x => [x.id, x])), rows = C.speeches(c.rows).filter(r => was.has(r.id));
   keeping(b, rows, () => { for (const r of rows) for (const k of SCRIPT) if (was.get(r.id)[k] === undefined) delete r[k]; else r[k] = was.get(r.id)[k]; });
   // Someone removed since then leaves their lines open.
@@ -1586,7 +1725,8 @@ async function swapScript(b, c) {
   say('The other version of the script is back.', false, ['Undo', () => swapScript(b, c)]);
 }
 // Respells what a voice would misread. Words already heard in a recording are left for you to change.
-const usedInRecording = b => (word, row) => row ? recordedIn(b, row) : b.chapters.some(c => C.speeches(c.rows).some(r => C.hasWord(r, word) && recordedIn(b, r)));
+const taken = (b, r) => recordedIn(b, r) || [...jobs].some(j => j.rows?.has(r)) || [...reads.values()].includes(r);
+const usedInRecording = b => (word, row) => row ? taken(b, row) : b.chapters.some(c => C.speeches(c.rows).some(r => C.hasWord(r, word) && taken(b, r)));
 const wordNotes = held => [...new Set(held)].map(C.heldWord);
 async function findWords(job) {
   if (spellFigures(job.book, job.chapter)) await S.put('books', job.book.id, job.book);
@@ -1594,10 +1734,10 @@ async function findWords(job) {
   for (const [i, part] of parts.entries()) {
     if (job.stopped) return {added, held};
     if (i < (job.saved?.words || 0)) continue;
-    stage('Checking tricky words', 'Names, initials, numbers and odd spellings', i * C.WORDS, rows);
+    stage(job, 'Checking tricky words', 'Names, initials, numbers and odd spellings', i * C.WORDS, rows);
     for (let tries = 1; ; tries++) {
       try {
-        const got = C.applyWords(b, part, C.readWords(await askWriter(C.guided(C.wordPrompt(b, part, P.readsIpa(settings.voice)), job.guide))), usedInRecording(b));
+        const got = C.applyWords(b, part, C.readWords(await askWriter(C.guided(C.wordPrompt(b, part, P.readsIpa(settings.voice)), job.guide), job)), usedInRecording(b));
         added.push(...got.added); held.push(...got.held);
         break;
       } catch (e) { if (!e.unreadable || tries === 3) throw e; }
@@ -1694,7 +1834,7 @@ const prepare = async () => await ready('writer', 'voice') && work('Finding your
   const notes = await directNow(job);
   return job.stopped ? 'Stopped. Finished parts are saved.' : {text: found.text + silentIn(job.book), notes: [...found.notes, ...notes]};
 }, {steps: ['Finding your characters', ...STEPS.slice(0, 2), voiceChoices().length && VOICES, STEPS[2], secondPass()], resume: {kind: 'prepare'}});
-const autoCast = () => work('Finding your characters', async job => { const x = await castNow(job), open = job.book.roles.some(r => !r.voice_id) && voiceChoices().length;
+const autoCast = () => work('Finding your characters', async job => { const x = await castNow(job); if (!x) return 'Stopped.'; const open = job.book.roles.some(r => !r.voice_id) && voiceChoices().length;
   // Voices are chosen from what people say, so that comes first.
   const more = [...open && !job.stopped ? await findSpeakers(job) : [], ...await voicesNow(job)];
   return {text: x.text + silentIn(job.book), notes: [...figureNote(job.chapter), ...x.notes, ...more]}; }, {steps: ['Finding your characters', ...voiceChoices().length && (!isCast(chapter) || book.roles.some(r => !r.voice_id)) ? [lines().some(C.needsSpeaker) && STEPS[1], VOICES] : []], resume: {kind: 'cast'}});
@@ -1703,7 +1843,7 @@ const autoDirect = async (redo, who = '') => {
   if (!await ready('voice')) return;
   const uncast = !isCast(chapter);
   return work(uncast ? 'Finding your characters' : redo === 'performance' ? STEPS[2] : redo || chapter.words ? STEPS[1] : STEPS[0], async job => {
-    const cast = uncast ? (await castNow(job)).notes : [], notes = await directNow(job, redo, who);
+    const cast = uncast ? (await castNow(job))?.notes || [] : [], notes = job.stopped ? [] : await directNow(job, redo, who);
     return job.stopped ? 'Stopped. Finished parts are saved.' : {text: who ? `New directions for ${who}.` : 'Script ready.', notes: [...cast, ...notes], act: redo && ['Undo', () => swapScript(job.book, job.chapter)]};
   }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], redo !== 'performance' && voiceChoices().length && (uncast || book.roles.some(r => !r.voice_id)) && VOICES, STEPS[2], secondPass()], resume: {kind: 'direct', redo: redo || '', who}});
 };
@@ -1714,7 +1854,7 @@ const abilities = () => { const t = tagSet(); return JSON.stringify([!!t.told, !
 const writtenFor = c => { c.voiceModel = {name: tagSet().name, can: abilities()}; };
 const otherVoice = c => c.voiceModel && settings.voice.model && c.voiceModel.can !== abilities();
 function fitScript() {
-  if (locked(true)) return;
+  if (locked()) return;
   const now = tagSet();
   brief('direct', `Direct for ${now.name}`, `This script was directed for ${chapter.voiceModel.name}. ${now.name} ${now.told ? now.size ? 'follows directions and performs tags' : 'follows directions but performs no tags' : now.size ? 'hears only words and tags' : 'hears only the words'}, so directing it again will suit it better. Who says what stays.` + redoNote(), () => autoDirect('performance'));
 }
@@ -1855,7 +1995,7 @@ const chapterMenu = () => menu(chapter.name, [
   ['Rename chapter', '', async () => { const t = await askText('Chapter name', chapter.name); if (t) { chapter.name = t; await saveBook(); draw(); } }],
   ['Settings', 'AI services, API keys and backups', openSettings],
   ['Delete chapter', '', async () => {
-    if (await busy()) return;
+    if (await busy(jobOn(chapter))) return;
     if (!await ask(`Delete “${chapter.name}”?`, 'Delete chapter', 'Its script and recordings will be gone for good.')) return;
     const b = book, c = chapter, gone = await allLocks(scenesIn(b, c).map(x => x.slot), async () => {
       await dropAudio(b, c);
@@ -1913,7 +2053,7 @@ function castView() {
   const silent = book.roles.filter(r => !r.voice_id).length, said = new Map();
   for (const r of lines()) said.set(r.role, (said.get(r.role) || 0) + 1);
   return {action: silent && voiceChoices().length ? ['Choose missing voices with AI', briefCast, 'spark'] : ['See the script', () => go('script')], body: [
-    h('div', {className: 'head'}, h('h1', {}, 'Meet your cast'), h('p', {className: 'soft'}, silent ? working?.book === book ? 'Voices are chosen once it is clear who says what.' : `${silent} still need${silent > 1 ? '' : 's'} a voice.` : 'Tap a face to hear them, a voice to change it, or the frame to picture them.'), checkChip() && h('div', {className: 'tools'}, checkChip())),
+    h('div', {className: 'head'}, h('h1', {}, 'Meet your cast'), h('p', {className: 'soft'}, silent ? jobIn(book, j => j.casting || j.chapter === chapter && ['prepare', 'cast', 'direct'].includes(j.kind)) ? 'Voices are chosen once it is clear who says what.' : `${silent} still need${silent > 1 ? '' : 's'} a voice.` : 'Tap a face to hear them, a voice to change it, or the frame to picture them.'), checkChip() && h('div', {className: 'tools'}, checkChip())),
     h('div', {className: 'stack'}, book.roles.map(r => {
       const d = r.voice_id && (settings.voice.model || demo(r.voice_id)), who = personOf(r.name), n = said.get(r.name);
       return h('div', {className: 'role'},
@@ -1933,7 +2073,7 @@ function wordList() {
   return [...wide, ...here.flatMap(row => Object.entries(row.say || {}).map(([word, say]) => ({word, say, why: row.why?.[word], row, rows: [row], all: [row]})))];
 }
 function editWords() {
-  if (locked()) return;
+  if (wordsLocked()) return;
   const d = sheet('Pronunciation'), inChapter = route.view === 'chapter';
   function fill() {
     const list = wordList();
@@ -1994,7 +2134,7 @@ function editWord(x, done) {
   }
 }
 function editRole(r) {
-  if (locked()) return;
+  if (roleLocked(r)) return;
   const name = h('input', {value: r?.name || '', autocomplete: 'off'}), notes = h('textarea', {rows: 4, value: r?.notes || ''}), msg = h('p', {className: 'bad', role: 'alert'});
   const typed = keepTyping(['role', book.id, r?.name.replace(/\s+/g, '_') || ''].join(' '), r?.name || 'A new character', name, notes);
   const mine = r && chapter ? directed().find(([name]) => name === r.name)?.[1] : 0;
@@ -2025,7 +2165,7 @@ function editRole(r) {
       if (!gone) { msg.textContent = `A picture of ${r.name} is being made. Remove them once that is done.`; return; }
       d.shut(); draw();
       say(`${r.name} removed.`, false, ['Undo', async () => {
-        if (locked(true) || b.roles.some(x => x.name === r.name)) return;
+        if (blocked(jobIn(b)) || b.roles.some(x => x.name === r.name)) return;
         b.roles.splice(at, 0, r);
         for (const x of theirs) x.role ??= r.name;
         await S.put('books', b.id, b); draw();
@@ -2180,7 +2320,7 @@ function voiceSheet(id, x = null) {
   });
 }
 async function pickVoice(role) {
-  if (locked() || !await ready('voice')) return;
+  if (voiceLocked(role) || !await ready('voice')) return;
   await Promise.race([freshVoice(), new Promise(r => setTimeout(r, 2000))]);
   const listAll = () => { const all = voiceChoices(), named = new Set(all.map(v => v.id)); return [...all, ...(settings.voice.voices || []).filter(id => !named.has(id)).map(voiceInfo)]; };
   let items = listAll(), added = null;
@@ -2197,7 +2337,7 @@ async function pickVoice(role) {
     settled(b);
     voice.pause();
     await saveBook(); d.shut(); draw();
-    if (n) say(`${role.name} has a new voice.`, false, ['Undo', async () => { if (locked(true)) return; role.voice_id = was; await S.put('books', b.id, b); draw(); }]);
+    if (n) say(`${role.name} has a new voice.`, false, ['Undo', async () => { if (blocked(jobIn(b, j => plays(j, role)))) return; role.voice_id = was; await S.put('books', b.id, b); draw(); }]);
   };
   // Voices with a free preview can read the line too. The others always do.
   const tell = text => { note.textContent = text; }, read = btn('', () => hearVoice(pick, read, tell, role, true), 'even');
@@ -2521,7 +2661,8 @@ const record = async (rows, after, sample) => await ready('voice') && work('Reco
   const v = settings.voice, b = job.book, bad = C.problems(b, rows);
   if (bad.length) throw Object.assign(Error(bad.length > 1 ? 'Some things are needed before recording.' : bad[0].text + ' before recording.'), {notes: bad});
   const key = await needKey(v.base);
-  const todo = [], seen = new Set();
+  job.rows = new Set(rows);
+  const todo = [], seen = new Set(), flying = async () => (await navigator.locks.query()).held.map(x => x.name), before = await flying();
   // What another tab recorded or deleted in the meantime is not bought here.
   for (const r of rows.filter(r => !r.cut && job.chapter.rows.includes(r))) {
     const k = P.takeKey(v, b, r);
@@ -2529,21 +2670,29 @@ const record = async (rows, after, sample) => await ready('voice') && work('Reco
   }
   if (!todo.length) { if (settled(b)) await S.put('books', b.id, b); return after ? await after(job) : 'These lines are already recorded.'; }
   const store = t => j => S.put('jobs', t.k, j);
+  // A line another chapter or an audition is waiting for right now is not lost. Its turn comes once the answer is there.
+  const waiting = new Set([...before, ...await flying()]);
+  for (const t of todo) if (waiting.has('take ' + t.k)) t.job = {};
   const again = unsure(todo.map(t => t.job), v);
   if (again && !await ask(todo.length > 1 ? 'Record these lines again?' : 'Record this line again?', 'Record', '', [again])) { job.stopped = true; return 'Nothing was bought.'; }
   let done = 0, failed = 0, fatal = null;
   const cost = t => addCost(b, job.chapter, {voice: voiceCost(v, t.job, t.req), takes: 1});
-  stage('Recording', `${todo[0].r.role}: ${todo[0].r.source}`, 0, todo.length);
-  await each(todo, 3, async t => {
+  stage(job, 'Recording', `${todo[0].r.role}: ${todo[0].r.source}`, 0, todo.length);
+  // The same words in the same voice may be in another chapter that is being recorded, or in an audition. They are bought once.
+  await each(todo, 3, t => navigator.locks.request('take ' + t.k, async () => {
     if (job.stopped || fatal) return;
     try {
-      const get = () => P.render(v, key, t.req, t.job, store(t));
-      // SpicyAPI picks a dropped line up again without a second charge. Others might bill it twice, so you are asked first.
-      const buf = await (v.type === 'spicy' ? steady(get) : get());
-      await A.decode(buf.slice(0));
-      await keep(t.r, t.k, buf);
-      await settle(t.k, t.job);
-      await cost(t);
+      if (await S.get('audio', t.k)) { have.add(t.k); delete t.r.error; delete t.r.link; }
+      else {
+        const now = await S.get('jobs', t.k) || {};
+        if (lost(now) && !lost(t.job)) throw Error('This line was sent and the answer never arrived. Tap record to decide whether to send it again.');
+        t.job = now;
+        const buf = await paying(v, () => P.render(v, key, t.req, t.job, store(t)), job);
+        await A.decode(buf.slice(0));
+        await keep(t.r, t.k, buf);
+        await settle(t.k, t.job);
+        await cost(t);
+      }
       done++;
     } catch (e) {
       failed++;
@@ -2551,8 +2700,8 @@ const record = async (rows, after, sample) => await ready('voice') && work('Reco
       if (e.link) t.r.link = e.link;
       if (e.fatal) fatal = e;
     }
-    if (!job.stopped) stage('Recording', `${t.r.role}: ${t.r.source}`, done + failed, todo.length);
-  });
+    if (!job.stopped) stage(job, 'Recording', `${t.r.role}: ${t.r.source}`, done + failed, todo.length);
+  }));
   await S.put('books', b.id, b);
   if (fatal) throw fatal;
   if (job.stopped) return `Stopped with ${done} recorded. Tap record to continue.`;
@@ -2646,7 +2795,8 @@ function shelfView() {
   };
   async function remove(x) {
     const at = usedIn(x.file);
-    if (locked(true) || !await ask(`Delete “${x.name}”?`, 'Delete sound', at.length ? `It is used in ${count(at.length, 'chapter')} and will be taken out there. The audio is put together again for free.` : 'No chapter uses it.')) return;
+    // Chapters that use it, and ones where it is about to be added.
+    if ([...at.map(y => y.c), ...[...jobs].map(j => j.chapter).filter(c => c?.ideas?.some(y => y.file === x.file))].some(c => locked(c)) || !await ask(`Delete “${x.name}”?`, 'Delete sound', at.length ? `It is used in ${count(at.length, 'chapter')} and will be taken out there. The audio is put together again for free.` : 'No chapter uses it.')) return;
     const is = y => y?.file === x.file;
     for (const {b, c} of at) {
       if (is(c.bed)) delete c.bed;
@@ -2727,7 +2877,7 @@ async function soundBuying({s, key}, {text, name, effect, seconds, follow = .3},
     const again = unsure([job], s);
     if (again && !await ask('Make this sound again?', 'Make it again', '', [again])) throw Error('Nothing was bought.');
     const get = () => P.render(s, key, req, job, save);
-    buf = await (s.type === 'spicy' ? steady(get, on) : get());
+    buf = await paying(s, get, on);
     await A.decode(buf.slice(0));
   } catch (e) {
     const dead = ['failed', 'expired', 'cancelled', 'canceled'].includes(job.state);
@@ -2793,16 +2943,18 @@ function makePanel(d, effect, near, use) {
 }
 // AI reads the chapter and suggests sounds. The list is kept with the chapter until you add or dismiss it.
 const briefSounds = () => brief('sounds', 'Let AI choose', 'AI reads the chapter and suggests backgrounds and a few effects. It looks through the sounds you have before suggesting new ones. You pick which ones to add.', chooseSounds);
-const suggestSounds = () => chapter.ideas?.length ? !locked(true) && ideaSheet() : briefSounds();
+const suggestSounds = () => chapter.ideas?.length ? !locked() && ideaSheet() : briefSounds();
 async function chooseSounds() {
-  const job = await work('Choosing sounds', async ({book: b, chapter: c, guide}) => {
-    stage('Choosing sounds', `Reading ${c.name}`);
-    const list = scenes(c), own = ownSounds(), got = C.readSounds(await askWriter(C.guided(C.soundPrompt(list, B.BEDS, B.EFFECTS, own), guide)), list, B.BEDS, B.EFFECTS, own);
+  const job = await work('Choosing sounds', async job => {
+    const {book: b, chapter: c, guide} = job;
+    stage(job, 'Choosing sounds', `Reading ${c.name}`);
+    const list = scenes(c), own = ownSounds(), got = C.readSounds(await askWriter(C.guided(C.soundPrompt(list, B.BEDS, B.EFFECTS, own), guide), job), list, B.BEDS, B.EFFECTS, own);
     if (!got.length) return 'AI would leave this chapter quiet.';
     c.ideas = got;
     await S.put('books', b.id, b);
+    if (!watching(job)) return {text: `${count(got.length, 'sound')} suggested.`, act: ['See', async () => { await visit(job, 'sounds'); if (chapter === c && c.ideas?.length) ideaSheet(); }]};
   }, {resume: {kind: 'sounds'}});
-  if (job && chapter === job.chapter && chapter.ideas?.length) ideaSheet();
+  if (job && watching(job) && chapter.ideas?.length) ideaSheet();
 }
 async function ideaSheet() {
   const c = chapter, list = scenes(c), at = new Map(c.rows.map(r => [r.id, r])), ideas = c.ideas.filter(x => at.has(x.id) && !at.get(x.id).cut && (!x.file || have.has(x.file))), on = new Set(ideas), d = sheet('Suggested sounds');
@@ -2848,11 +3000,11 @@ const addIdeas = (chosen, terms) => work('Adding sounds', async job => {
       c.ideas = c.ideas.filter(y => y !== x);
       if (!c.ideas.length) delete c.ideas;
       await S.put('books', b.id, b);
-      stage('Adding sounds', x.name, ++done, chosen.length, 'sound');
+      stage(job, 'Adding sounds', x.name, ++done, chosen.length, 'sound');
     } catch (e) { bad = e; }
   });
   if (bad) throw Error(`${done ? `${count(done, 'sound')} added. ` : ''}${bad.message}`);
-  return job.stopped ? `Stopped with ${done} added. The rest are kept in the Sounds tab.` : {text: `${count(done, 'sound')} added.`, act: route.tab === 'sounds' ? null : ['See', () => { if (chapter === c) go('sounds'); }]};
+  return job.stopped ? `Stopped with ${done} added. The rest are kept in the Sounds tab.` : {text: `${count(done, 'sound')} added.`, act: chapter === c && route.tab === 'sounds' ? null : ['See', () => visit(job, 'sounds')]};
 });
 // One sheet for one sound: pick what you have, or make something new. `trial` gets the choice and returns something to listen to.
 // `same` names the chapter's sound where a scene can simply follow it. That choice is undefined, and silence is null.
@@ -2975,8 +3127,8 @@ const performed = c => !!c.script && c.script === scriptOf(C.speeches(c.rows));
 const sampleOf = () => C.sampleRows(lines());
 // The lines a mix was made of.
 const mixRows = mix => { const ids = new Set(mix.cues.map(x => x.id)); return lines().filter(r => ids.has(r.id)); };
-async function mixTakes({book: b, chapter: c}, rows, title, wantWav, at = (n, of) => stage(title, c.name, n, of)) {
-  const v = settings.voice, takes = [], silence = C.pauses(c.rows), beds = bedsOf(c), whispers = tagSet().has('[whispering]');
+async function mixTakes(job, rows, title, wantWav, at = (n, of) => stage(job, title, job.chapter.name, n, of)) {
+  const {book: b, chapter: c} = job, v = settings.voice, takes = [], silence = C.pauses(c.rows), beds = bedsOf(c), whispers = tagSet().has('[whispering]');
   for (const r of c.rows) {
     if (r.break || !rows.includes(r)) continue;
     const k = P.takeKey(v, b, r);
@@ -3021,7 +3173,7 @@ let joining = null;
 const stuck = new Map(), joinSig = c => performed(c) ? laidOver(c) : mixOf(C.speeches(c.rows), books.find(b => b.chapters.includes(c)), c);
 async function join(show) {
   const b = book, c = chapter, sig = joinSig(c);
-  if (working) return;
+  if (jobOn(c)) return;
   if (joining) { joining.show = show; if (joining.chapter !== c || joining.sig !== sig) joining.stopped = true; return; }
   const job = joining = {book: b, chapter: c, sig, show, stopped: false};
   try {
@@ -3029,7 +3181,7 @@ async function join(show) {
     stuck.delete(c.id);
   } catch (e) { if (!job.stopped) stuck.set(c.id, [sig, e.message]); }
   joining = null;
-  if (chapter !== c && route.view !== 'chapter' || working) return;
+  if (chapter !== c && route.view !== 'chapter' || jobOn(chapter)) return;
   if (!['listen', 'sounds'].includes(route.tab) && route.view !== 'read') return;
   const on = chapter === c && !player.paused && playing?.chapter === c;
   draw();
@@ -3040,7 +3192,7 @@ function joinView(small = '') {
   const c = chapter, bad = stuck.get(c.id);
   if (bad && bad[0] === joinSig(c)) return null;
   const bar = h('progress', {max: 1, ariaLabel: 'Progress'}), text = h('p', {className: 'soft', role: 'status'}, small || 'It will be ready in a moment. You can keep using the app.');
-  if (!working) setTimeout(() => { if (chapter === c && bar.isConnected) join((n, of) => { bar.value = n / of; }); });
+  if (!jobOn(c)) setTimeout(() => { if (chapter === c && bar.isConnected) join((n, of) => { bar.value = n / of; }); });
   return h('div', {className: 'player'}, cover(book), h('div', {className: 'head'}, h('h1', {}, 'Putting it together'), text), bar);
 }
 const makeMix = async rows => playIfWaiting(await work('Putting it together', async job => { await buildMix(job, rows); if (!watching(job)) return 'Ready to listen.'; }, {resume: {kind: 'record', sample: rows.length < lines().length}}));
@@ -3115,7 +3267,7 @@ async function following(b, c) {
   let mix = await wholeMix(b, next);
   // Joining what is recorded is free, so the story goes on without a tap.
   const rows = C.speeches(next.rows);
-  if (!mix && !working && !joining && rows.length && (performed(next) || rows.every(r => recordedIn(b, r)))) {
+  if (!mix && !jobOn(next) && !joining && rows.length && (performed(next) || rows.every(r => recordedIn(b, r)))) {
     const job = joining = {book: b, chapter: next, sig: joinSig(next), stopped: false, show: () => {}};
     try { await buildMix(job, rows, (n, of) => { if (job.stopped) throw Error('Stopped'); job.show(n, of); }); } catch { /* It is tried again, and explained, when the chapter is opened. */ }
     joining = null;
@@ -3330,7 +3482,9 @@ async function exportBook() {
   const b = book, parts = [], loose = [];
   // Chapters with every line recorded only need joining, which is free.
   for (const c of b.chapters) { const rows = C.speeches(c.rows); if (rows.length && rows.every(r => recordedIn(b, r)) && !await wholeMix(b, c)) loose.push(c); }
-  if (loose.length && !await work('Putting it together', async job => { for (const c of loose) { if (job.stopped) return 'Stopped.'; await buildMix({book: b, chapter: c}, C.speeches(c.rows)); } })) return;
+  if (loose.length && !await work('Putting it together', async job => {
+    for (const c of loose) { if (job.stopped) return 'Stopped.'; await buildMix({book: b, chapter: c}, C.speeches(c.rows), (n, of) => stage(job, 'Putting it together', c.name, n, of)); }
+  }, {book: b, chapter: null, on: loose})) return;
   for (const c of b.chapters) { const mix = await wholeMix(b, c); if (mix) parts.push({name: c.name, mp3: mix.mp3, seconds: mix.seconds}); }
   if (!parts.length) return say('No chapter is finished yet. Record one first.', true);
   const missing = b.chapters.length - parts.length, file = new File([X.bookFile(parts, {...await infoOf(b), title: b.title})], fileName(b.title) + '.mp3', {type: 'audio/mpeg'}), mins = Math.max(1, Math.round(parts.reduce((n, p) => n + p.seconds, 0) / 60));
@@ -3389,7 +3543,7 @@ async function openSettings() {
         canLock && h('label', {className: 'item switch'}, lock, h('span', {className: 'grow'}, 'Ask for my fingerprint', h('small', {}, 'Or your screen lock, before keys are used')))),
       spare.length > 0 && h('details', {className: 'fold'}, h('summary', {}, used.length ? `Add another service · ${spare.length}` : 'Add a key'), spare.map(row)),
       h('p', {className: 'soft'}, 'Keys are encrypted on this phone and never included in backups.'),
-      Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (!locked(true) && await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); fill(); } }, 'quiet wide bad'),
+      Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (!blocked(anyJob()) && await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); fill(); } }, 'quiet wide bad'),
       h('h2', {}, 'Your books'), h('div', {className: 'group'}, listRow(icon('folder'), K.state.mode ? `Automatic saving is ${K.state.paused && K.state.asked ? 'paused' : 'on'}` : K.canFolder() ? 'Save to a folder automatically' : 'Save to Downloads automatically', keepLine(), () => { d.shut(); keepMenu(); }),
         listRow(icon('save'), 'Save a full backup', 'Everything in one file, recordings included', () => { d.shut(); backup(); }), listRow(icon('file'), 'Restore a backup', 'From a folder or a file', () => { d.shut(); restoreMenu(); }),
         listRow(icon('bin'), 'Storage', 'See what recordings take up, and clear old ones', () => { d.shut(); storageSheet(); })),
@@ -3406,7 +3560,7 @@ function updateRow(d) {
     try {
       tell('Checking');
       if (!U.state.ready && !await U.check()) tell('You have the newest version');
-      else if (working || holds) tell('A new version is ready. It can install once the current job is finished.');
+      else if (jobs.size || holds) tell('A new version is ready. It can install once the current job is finished.');
       else { d.shut(); await update(); }
     } catch { tell(navigator.onLine ? 'Could not check just now. Try again in a minute.' : 'You are offline. Try again once you are connected.'); }
     row.ariaBusy = 'false';
@@ -3435,7 +3589,7 @@ async function storageSheet() {
   const mb = n => n < 1e9 ? `${Math.ceil(n / 1e6)} MB` : `${(n / 1e9).toFixed(1)} GB`;
   const clear = (all, what, detail = 'Getting them back would mean paying to record again.') => async () => {
     d.shut();
-    if (await busy(true) || !await ask(`Delete ${what}?`, 'Delete', detail)) return;
+    if (await busy(anyJob()) || !await ask(`Delete ${what}?`, 'Delete', detail)) return;
     await navigator.locks.request('covers', () => clearing(all));
   };
   const clearing = async all => {
@@ -3503,8 +3657,11 @@ function offerService(base, done) {
   if (rows.length) menu(`Use ${name} for`, [...rows, ['Done', 'You can change this any time in Settings', () => {}]]);
 }
 async function useService(kind, {type, base, model, name}) {
-  if (await elsewhere()) throw Error('The app is working in another tab. Switch once that is done.');
-  if (working) throw Error('Wait for the current job to finish before switching.');
+  // Every job goes by the voices in use. Other models can change at any time.
+  if (kind === 'voice') {
+    if (await elsewhere()) throw Error('The app is working in another tab. Switch once that is done.');
+    if (jobs.size) throw Error(`You can change the voice model once “${nameOf(anyJob())}” is finished.`);
+  }
   const cfg = {type, base, model, name}, key = type === 'custom' ? keyFor(base) : await needKey(base);
   if (kind === 'voice') {
     Object.assign(cfg, await lookup(() => P.describe(cfg, key)), {seen: Date.now(), listed: P.LISTED});
@@ -3788,7 +3945,7 @@ function draw() {
   document.body.dataset.view = v.view || route.view;
   document.querySelector('meta[name=theme-color]').content = v.view === 'welcome' ? '#2b2350' : dark ? '#15131c' : '#ffffff';
   $('title').textContent = v.title || '';
-  if (!working) document.title = book ? `${book.title} · Audiobook Studio` : 'Audiobook Studio';
+  if (!jobs.size) document.title = book ? `${book.title} · Audiobook Studio` : 'Audiobook Studio';
   $('more').replaceChildren(icon(v.more ? 'more' : 'gear'));
   $('more').ariaLabel = v.more ? 'More' : 'Settings';
   $('more').onclick = v.more || openSettings;
@@ -3800,7 +3957,8 @@ function draw() {
   }
   const here = v.tabs === HOME ? route.view : route.tab;
   for (const b of $('tabs').children) if (b.dataset.tab === here) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
-  const y = scrollY, [label, fn, ic] = v.action || [];
+  // A chapter that is being worked on leads to its progress.
+  const job = route.view === 'chapter' && jobOn(chapter), y = scrollY, [label, fn, ic] = (job ? ['See progress', () => { if (jobs.has(job)) shrink(job, false); else draw(); }] : v.action) || [];
   $('action').hidden = !label;
   $('view').replaceChildren(...v.body.flat().filter(Boolean));
   $('action').replaceChildren(...(ic ? [icon(ic)] : []), label || '');
@@ -3812,12 +3970,12 @@ function draw() {
 new ResizeObserver(([e]) => document.documentElement.style.setProperty('--dock', Math.ceil(e.borderBoxSize?.[0]?.blockSize ?? $('dock').offsetHeight) + 'px')).observe($('dock'));
 $('back').append(icon('back'));
 $('dismiss').append(icon('close'));
-$('stop').onclick = () => { if (working) { working.stopped = true; $('stop').hidden = true; tell(working); } };
+$('stop').onclick = () => { if (front) stopJob(front); };
 $('dismiss').onclick = () => say('');
-$('shrink').onclick = () => { if (working) shrink(working, true); };
-$('job').onclick = () => { if (working) shrink(working, false); };
+$('shrink').onclick = () => { if (front) shrink(front, true); };
+$('job').onclick = () => { if (jobs.size > 1) jobsSheet(); else if (jobs.size) shrink(anyJob(), false); };
 $('tell').onclick = async () => { await Notification.requestPermission(); $('tell').hidden = Notification.permission !== 'default'; };
-addEventListener('beforeunload', e => { if (working) e.preventDefault(); });
+addEventListener('beforeunload', e => { if (jobs.size) e.preventDefault(); });
 
 try {
   [demos, tags] = await Promise.all([fetch('voices.json').then(r => r.json()), fetch('tags-seed.md').then(r => r.text()).then(C.parseTags).then(C.knowTags)]);
@@ -3844,26 +4002,35 @@ try {
   const at = await U.start({calm, flush: K.flush, changed: offer});
   if (at !== null) { scrollTo(0, at); say('Updated to the newest version.'); }
   // The phone closed the app in the middle of something.
-  // Another tab may still be busy with it, so this only counts when nothing is running.
-  const idle = await navigator.locks.request('studio-work', {ifAvailable: true}, x => !!x);
-  const cut = idle && await S.get('kv', 'unfinished'), b = cut && books.find(x => x.id === cut.book), c = b?.chapters.find(x => x.id === cut.chapter);
-  if (cut && !c) await S.del('kv', 'unfinished');
-  const again = c && ask('Pick up where you left off?', 'Continue', `“${c.name}” was interrupted. Everything finished so far is saved.`);
+  // Another tab may still be busy with it, so this only counts when nobody works on that book.
+  const {held} = await navigator.locks.query(), cuts = [];
+  for (const k of (await S.keysOf('kv')).filter(k => String(k).startsWith('unfinished'))) {
+    const cut = await S.get('kv', k), b = books.find(x => x.id === cut?.book), c = b?.chapters.find(x => x.id === cut.chapter);
+    if (!c) { await S.del('kv', k); continue; }
+    if (held.some(x => x.name === 'work ' + b.id || x.name === 'studio-work' && x.mode === 'exclusive')) continue;
+    // Earlier versions ran one job at a time and had a single note.
+    if (k === 'unfinished') { await S.put('kv', noteAt(c.id), cut); await S.del('kv', k); }
+    if (!cuts.some(x => x.c === c)) cuts.push({cut, b, c});
+  }
+  const which = cuts.length > 3 ? count(cuts.length, 'chapter') : cuts.map(x => `“${x.c.name}”`).join(', ').replace(/, ([^,]*)$/, ' and $1');
+  const again = cuts.length && ask('Pick up where you left off?', 'Continue', `${which} ${cuts.length > 1 ? 'were' : 'was'} interrupted. Everything finished so far is saved.`);
   holds--;
-  if (!cut && at === null) typedBefore();
+  if (!cuts.length && at === null) typedBefore();
   // The note stays until the job has run again, or you say no to it.
-  if (c && !await again) await settleUp(cut.owner);
-  else if (c) {
+  if (cuts.length && !await again) for (const {cut} of cuts) await settleUp(cut);
+  else for (const {cut, b, c} of cuts) {
     book = b;
     await openChapter(c, true);
-    const rows = id => lines().filter(r => id.includes(r.id));
+    const rows = id => lines().filter(r => id.includes(r.id)), several = cuts.length > 1;
     if (['tags', 'line'].includes(cut.kind)) await go('script');
-    picking = cut;
-    await ({cast: autoCast, words: autoWords, sounds: chooseSounds, scenes: findScenes, tags: () => tagPass(rows(cut.ids), cut.fresh), record: () => recordAndMix(cut.sample ? sampleOf() : lines()), line: () => record(rows([cut.id])),
+    // The next one starts as soon as this one is under way.
+    const started = new Promise(begun => { picking = {cut, begun, ...several && {small: true}}; });
+    const ran = ({cast: autoCast, words: autoWords, sounds: chooseSounds, scenes: findScenes, tags: () => tagPass(rows(cut.ids), cut.fresh), record: () => recordAndMix(cut.sample ? sampleOf() : lines()), line: () => record(rows([cut.id])),
       direct: () => autoDirect(cut.redo, cut.who), prepare: () => isCast(c) ? autoDirect() : prepare()})[cut.kind]();
+    await (several ? Promise.race([ran, started]) : ran);
   }
 } catch (e) {
   say('The app could not start: ' + e.message, true);
   // A version that will not open must still let the next one in.
-  U.start({calm: () => !working, flush: () => {}, changed: () => {}});
+  U.start({calm: () => !jobs.size, flush: () => {}, changed: () => {}});
 }

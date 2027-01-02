@@ -131,7 +131,7 @@ async function request(url, {key, body, headers = {}, timeout = 60000}) {
   }
   if (!r.ok) {
     const x = await r.json().catch(() => ({}));
-    throw new HttpError(r.status, Number(x.code) || 0, x.error?.message || x.detail?.message || x.msg || x.message || '');
+    throw Object.assign(new HttpError(r.status, Number(x.code) || 0, x.error?.message || x.detail?.message || x.msg || x.message || ''), {wait: Number(r.headers.get('retry-after')) || 0});
   }
   return r;
 }

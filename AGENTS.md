@@ -13,6 +13,7 @@ This repository is a phone app, Audiobook Studio, in `app/`. Everything else sup
 - **The author's words reach the voice.** AI replies only point at places in a line and never supply its words. Brackets in the manuscript are words, unless they hold a cue voices know. Use `plainWords`, `cutTags` and `tagCount` for lines, and give `stripTags` the manuscript line.
 - **Messages are true.** Never say something is saved, finished or free unless the code has checked it.
 - **Two tabs never undo each other.** Books, settings and sounds are saved with `put` or `putAll` in `store.js`, which bring in what another tab saved. Before anything is paid for, `catchUp` looks at what is there now.
+- **Jobs run side by side.** Each keeps the chapters in its `on` as they are, and nothing else waits (`locked`, `voiceLocked`, `roleLocked`, `wordsLocked`). Pass `job` to `stage` and `askWriter`. Recording counts on the voices and pronunciations it began with, so whatever changes those asks `taken` first. One tab at a time works on a book (`atDesk`), and a line is bought under its `take` lock.
 - **Old data keeps working.** Books, settings and backups from every earlier version must open. New fields are optional.
 
 ## Where things live
@@ -68,6 +69,7 @@ Do not reopen these or undo them as a side effect. Add to the list when the owne
 
 - Nothing stops for a price: not AI writing, covers, character pictures, recording, auditions or made sounds. It was added several times and taken out each time. What everything cost is shown afterwards under “What it cost”. The one question left is about a request that may have been charged already.
 - No service, model or voice is preferred or preselected.
+- Jobs about different things run at the same time. The app is never held up for an unrelated one.
 - Work is saved automatically. There are no reminders to make a backup by hand.
 - The app is used on a phone. Nothing may need a computer or a terminal.
 - If something asked for already exists, say so and point to it. Do not build it again.

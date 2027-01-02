@@ -17,7 +17,8 @@ WRITER = {"type": "spicy", "base": "https://api.spicyapi.ai/v1", "model": "x/wri
 NONE = {"type": "", "base": "", "model": ""}
 FOLDER = """window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('Audiobooks', {create: true});
   FileSystemHandle.prototype.queryPermission = async () => 'granted'; FileSystemHandle.prototype.requestPermission = async () => 'granted';"""
-TREE = """async () => { const o = [], walk = async (d, p) => { for await (const f of d.values()) if (f.kind === 'file') o.push(p + f.name + ' ' + (await f.getFile()).size); else await walk(f, p + f.name + '/'); };
+# A file the app takes away while the folder is being listed is simply gone.
+TREE = """async () => { const o = [], walk = async (d, p) => { for await (const f of d.values()) if (f.kind === 'file') { const x = await f.getFile().catch(e => { if (e.name !== 'NotFoundError') throw e; }); if (x) o.push(p + f.name + ' ' + x.size); } else await walk(f, p + f.name + '/'); };
   await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle('Audiobooks', {create: true}), ''); return o.sort(); }"""
 
 
@@ -456,9 +457,9 @@ def a_second_tab_leaves_unfinished_work_alone():
     q.bring_to_front()
     enter(q)
     tap(q, "Prepare with AI")
-    message(q, "already working in another tab")
-    assert a.db("return !!(await get('kv', 'unfinished'))"), "The note about the first tab's work is gone"
-    got = q.evaluate("async () => { const S = await import('./store.js'), now = (await S.get('kv', 'unfinished')).owner; await S.delIf('kv', 'unfinished', x => x.owner === 'someone else'); return [!!now, !!await S.get('kv', 'unfinished')]; }")
+    message(q, "“Signal” is being worked on in another tab.")
+    assert a.db("return !!(await get('kv', 'unfinished c'))"), "The note about the first tab's work is gone"
+    got = q.evaluate("async () => { const S = await import('./store.js'), now = (await S.get('kv', 'unfinished c')).owner; await S.delIf('kv', 'unfinished c', x => x.owner === 'someone else'); return [!!now, !!await S.get('kv', 'unfinished c')]; }")
     assert got == [True, True], got
     # Opening the app asks first. Closing it again without an answer asks again next time.
     a.ctx.close()
@@ -468,6 +469,216 @@ def a_second_tab_leaves_unfinished_work_alone():
         b.reload()
         b.p.get_by_role("heading", name="Pick up where you left off?").wait_for()
     b.p.locator("dialog").last.get_by_role("button").last.click() if b.p.get_by_role("button", name="Not now").count() == 0 else tap(b.p, "Not now")
+
+
+def trio(**more):
+    b = posed("Mara", "Tom")
+    say = lambda i, who, text: row(i, text, role=who)
+    b["chapters"] = [chap("c1", "One", [say(1, "Mara", "Siobhan waits."), say(2, "Mara", "Yes.")]), chap("c2", "Two", [say(1, "Mara", "Yes."), say(2, "Mara", "No.")]),
+                     chap("c3", "Three", [say(1, "Tom", "Siobhan left."), say(2, "Tom", "Good.")], **more)]
+    return b
+
+
+def record_chapter(p, name):
+    press(p, "^" + name)
+    p.locator('[data-tab="script"]').click()
+    press(p, "^Record the chapter$")
+
+
+@check
+def jobs_run_side_by_side():
+    a = App([trio(words=False)])
+    p = a.p
+    a.fake.stuck = []
+    p.locator(".shelf button").first.click()
+    record_chapter(p, "One")
+    until(p, lambda: len(a.fake.stuck) == 2)
+    tap(p, "Keep using the app")
+    p.get_by_role("button", name="See progress").wait_for()
+    tap(p, "Back")
+    record_chapter(p, "Two")
+    # Both are under way. The line they share is asked for once.
+    until(p, lambda: len(a.fake.stuck) == 3)
+    p.wait_for_timeout(300)
+    asked = sorted(r.request.post_data_json["input"] for r in a.fake.stuck)
+    assert asked == ["No.", "Siobhan waits.", "Yes."], asked
+    assert p.locator("#stage").is_hidden()
+    p.locator("#job", has_text="2 jobs running").wait_for()
+    snap(p, "two-jobs")
+    p.locator("#job").click()
+    p.get_by_role("heading", name="Running now").wait_for()
+    assert p.locator("dialog .pair b").all_text_contents() == ["One", "Two"]
+    snap(p, "jobs-list")
+    tap(p, "Close")
+    # What the jobs work with stays as it is.
+    p.locator(".line").first.click()
+    message(p, "You can change this once “Two” is finished.")
+    # Everything else can be changed, also who plays someone they do not read.
+    tap(p, "Back")
+    press(p, "^Three")
+    p.locator('[data-tab="cast"]').click()
+    tap(p, "Edit Mara")
+    message(p, "You can change this once “One” is finished.")
+    tap(p, "Edit Tom")
+    p.get_by_role("heading", name="Edit character").wait_for()
+    tap(p, "Close")
+    p.locator('[data-tab="script"]').click()
+    p.locator(".line").last.click()
+    p.get_by_label("How to say it").fill("Brightly.")
+    tap(p, "Close")
+    until(p, lambda: a.books()[0]["chapters"][2]["rows"][1]["instructions"] == "Brightly.")
+    # One can be stopped without the other.
+    p.locator("#job").click()
+    tap(p, "Stop Two")
+    tap(p, "Close")
+    held, a.fake.stuck = a.fake.stuck, None
+    for r in held:
+        a.fake(r)
+    until(p, lambda: p.locator("#job").is_hidden())
+    until(p, lambda: a.db("return (await keys('audio')).filter(k => !k.startsWith('mix ')).length") == 3, "A recording is missing")
+    # What each has to say is heard, one after the other.
+    heard = []
+    for _ in range(2):
+        p.locator("#message", has_text=re.compile("One:|Stopped")).wait_for()
+        heard.append(p.locator("#message").text_content())
+        tap(p, "Dismiss")
+    assert len(set(heard)) == 2 and any("One: Ready to listen." in x for x in heard), heard
+    assert sum(t["input"] == "Yes." for t in a.fake.nano_takes) == 1, a.fake.nano_takes
+    assert a.books()[0]["spent"]["takes"] == 3, a.books()[0]["spent"]
+    assert a.db("return (await keys('kv')).filter(k => k.startsWith('unfinished'))") == []
+
+
+@check
+def ai_leaves_words_alone_that_are_being_read():
+    class Words(Fake):
+        def __call__(self, route):
+            body = route.request.post_data or ""
+            if "Siobhan left" in body and "chat/completions" in route.request.url:
+                return route.fulfill(headers=HEADERS, json={"choices": [{"message": {"content": '{"word":"Siobhan","say":"shivawn","why":"Name"}'}}]})
+            return super().__call__(route)
+    # Nothing else is going on, so the word gets its respelling.
+    a = App([trio(words=False)], fake=Words)
+    p = a.p
+    p.locator(".shelf button").first.click()
+    press(p, "^Three")
+    tap(p, "More")
+    press(p, "^Pronunciation")
+    press(p, "^Find tricky words")
+    tap(p, "Start")
+    until(p, lambda: a.books()[0]["pronunciation"].get("Siobhan") == "shivawn", "The word was not respelled")
+    a.ctx.close()
+    # The same step as part of directing a chapter, while another one is recorded.
+    b = trio(words=False)
+    for r in b["chapters"][2]["rows"]:
+        r["instructions"] = ""
+    a = App([b], fake=Words)
+    p = a.p
+    a.fake.stuck = []
+    p.locator(".shelf button").first.click()
+    record_chapter(p, "One")
+    until(p, lambda: len(a.fake.stuck) == 2)
+    tap(p, "Keep using the app")
+    tap(p, "Back")
+    press(p, "^Three")
+    p.locator('[data-tab="script"]').click()
+    tap(p, "Direct with AI")
+    tap(p, "Start")
+    until(p, lambda: a.books()[0]["chapters"][2].get("words"), "The words were not checked")
+    tap(p, "Back")
+    tap(p, "More")
+    press(p, "^Pronunciation")
+    message(p, "You can change this once “One” is finished.")
+    assert "Siobhan" not in a.books()[0]["pronunciation"], "What is being read would no longer fit its line"
+    held, a.fake.stuck = a.fake.stuck, None
+    for r in held:
+        a.fake(r)
+    until(p, lambda: p.locator("#job").is_hidden())
+    p.get_by_role("button", name=re.compile("^One.*Ready to listen")).wait_for()
+
+
+@check
+def chapters_of_a_book_are_cast_in_turn_and_picked_up_together():
+    text = ["“Ann speaks line number 1, clearly.”", "“Then comes line number 1.”", "They waited."]
+    raw = lambda id, name: {"id": id, "name": name, "source": "\n\n".join(text), "rows": [row(i + 1, x, instructions="", role=None) for i, x in enumerate(text)]}
+    a = App([book("b", "Signal", [raw("c1", "One"), raw("c2", "Two")])])
+    p = a.p
+    a.fake.hold = a.fake.chapter = True
+    p.locator(".shelf button").first.click()
+    press(p, "^One")
+    tap(p, "Prepare with AI")
+    until(p, lambda: len(a.fake.held) == 1)
+    tap(p, "Keep using the app")
+    tap(p, "Back")
+    press(p, "^Two")
+    tap(p, "Prepare with AI")
+    p.locator("#job", has_text="2 jobs running").wait_for()
+    tap(p, "See progress")
+    p.locator("#stage-note", has_text="Waiting until One has its characters").wait_for()
+    snap(p, "waiting-its-turn")
+    p.wait_for_timeout(300)
+    assert len(a.fake.held) == 1, "Both look for the same characters at once"
+    # Waiting can be stopped at once.
+    tap(p, "Stop")
+    until(p, lambda: p.locator("#stage").is_hidden())
+    message(p, "Stopped")
+    until(p, lambda: a.db("return (await keys('kv')).filter(k => k.startsWith('unfinished'))") == ["unfinished c1"])
+    tap(p, "Prepare with AI")
+    until(p, lambda: len(a.db("return (await keys('kv')).filter(k => k.startsWith('unfinished'))")) == 2)
+    # The phone closes the app. Both are picked up with one tap.
+    a.fake.held.clear()
+    a.reload()
+    p.get_by_role("heading", name="Pick up where you left off?").wait_for()
+    p.get_by_text("“One” and “Two” were interrupted.").wait_for()
+    snap(p, "pick-up-both")
+    a.fake.hold = False
+    tap(p, "Continue")
+    until(p, lambda: all(c.get("cast") and all(r["instructions"] for r in c["rows"]) for c in a.books()[0]["chapters"]), "Not both were finished")
+    until(p, lambda: p.locator("#job").is_hidden())
+    names = [r["name"] for r in a.books()[0]["roles"]]
+    assert len(names) == len(set(names)), names
+    assert a.db("return (await keys('kv')).filter(k => k.startsWith('unfinished'))") == []
+
+
+@check
+def a_service_that_is_full_is_asked_again():
+    class Full(Fake):
+        refused = 0
+
+        def nano(self, route, path):
+            if path == "/audio/speech" and self.refused < 2:
+                self.refused += 1
+                return route.fulfill(status=429, headers={**HEADERS, "retry-after": "1", "access-control-expose-headers": "retry-after"}, json={"error": {"message": "Too many"}})
+            return super().nano(route, path)
+    a = App([simple()], fake=Full)
+    p = a.p
+    enter(p, tab="script")
+    press(p, "^Record")
+    until(p, lambda: a.db("return (await keys('audio')).length") > 0, "It gave up")
+    assert a.fake.refused == 2 and len(a.fake.nano_takes) == 1
+
+
+@check
+def two_tabs_paint_a_moment_once():
+    a = App([harbor()])
+    p = a.p
+    q = a.ctx.new_page()
+    q.errors = []
+    # This tab does not hear what the other one saves.
+    q.add_init_script("delete window.BroadcastChannel")
+    q.set_default_timeout(6000)
+    q.goto(a.site)
+    for t in (p, q):
+        t.bring_to_front()
+        enter(t, tab="script")
+        t.locator(".line").nth(1).click()
+    for t in (p, q):
+        t.bring_to_front()
+        press(t, "^Picture of this moment")
+        t.get_by_role("heading", name="Paint a scene").wait_for()
+    assert len(a.books()[0]["chapters"][0]["views"]) == 1, "Each tab would paint the moment for itself"
+    # Closing one without doing anything leaves nothing behind.
+    tap(p, "Close")
+    until(p, lambda: "views" not in a.books()[0]["chapters"][0], "An empty scene stays behind")
 
 
 @check
