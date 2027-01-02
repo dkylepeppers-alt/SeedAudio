@@ -1622,12 +1622,14 @@ function librarySheet() {
     }
     async function play(x, button) {
       if (voiceBtn === button && !voice.paused) return voice.pause();
-      button.disabled = true;
+      const kept = seen.get(x.id);
+      if (kept.loading) return;
+      kept.loading = true;
       try {
-        if (!seen.get(x.id).clip) seen.get(x.id).clip = new Blob([await P.previewClip(x.preview)], {type: 'audio/mpeg'});
-        if (d.open && pick === x) { note.textContent = ''; hear(clip(seen.get(x.id).clip), button); }
-      } catch (e) { note.textContent = `The preview could not be loaded. ${e.message}`; }
-      finally { button.disabled = false; }
+        kept.clip ||= new Blob([await P.previewClip(x.preview)], {type: 'audio/mpeg'});
+        if (d.open && pick === x) { note.textContent = ''; hear(clip(kept.clip), button); }
+      } catch (e) { if (d.open && pick === x) note.textContent = `The preview could not be loaded. ${e.message}`; }
+      finally { kept.loading = false; }
     }
     const inList = id => voiceChoices().find(y => y.id === id);
     const row = x => {

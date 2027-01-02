@@ -757,7 +757,7 @@ class Library(Fake):
     """ElevenLabs, as far as its Voice Library goes."""
     def __init__(self):
         super().__init__()
-        self.searches, self.clips, self.broken = [], 0, False
+        self.searches, self.clips, self.broken, self.held = [], 0, False, None
 
     def __call__(self, route):
         req, url = route.request, urllib.parse.urlsplit(route.request.url)
@@ -766,6 +766,8 @@ class Library(Fake):
         if url.netloc == "clips.example":
             assert "xi-api-key" not in req.headers and "authorization" not in req.headers
             self.clips += 1
+            if self.held is not None:
+                return self.held.append(route)
             return route.fulfill(headers=HEADERS, body=tone(), content_type="audio/wav")
         assert url.path == "/v1/shared-voices", url.path
         if req.headers.get("xi-api-key") != "el-key":
@@ -817,9 +819,20 @@ def voices_are_found_in_the_library():
     p.get_by_text("Out for lunch").wait_for()
     a.fake.broken = False
     tap(p, "Try again")
+    # Tapping again while a preview loads fetches it once, and its failure says nothing about the voice tapped since.
+    a.fake.held = []
+    row("Maeve").click()
+    row("Maeve").click()
+    until(p, lambda: a.fake.held)
+    p.wait_for_timeout(200)
+    assert a.fake.clips == 1, a.fake.clips
+    late, a.fake.held = a.fake.held, None
     row("Harcourt").click()
     p.locator("dialog .playing").wait_for()
-    assert a.fake.clips == 1 and not a.fake.nano_takes
+    late[0].abort()
+    p.wait_for_timeout(300)
+    assert p.get_by_text("The preview could not be loaded").count() == 0
+    assert a.fake.clips == 2 and not a.fake.nano_takes
     snap(p, "library-picked")
     tap(p, "Save Harcourt")
     p.get_by_text("Harcourt is saved, and AI can suggest it").wait_for()
