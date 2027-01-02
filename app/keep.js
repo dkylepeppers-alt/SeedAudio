@@ -121,7 +121,7 @@ async function toFolder() {
     if (!(++fresh % 10)) { await write(root, [DIR, 'recordings.json'], json(map)); await remember(); }
   }
   const old = [...had].filter(n => !now.has(n));
-  if (old.length) for (const n of old) { for (const end of ['.wav', '.mp3', '.audio', ...new Set(Object.values(TYPES))]) await erase(root, [DIR, 'Recordings', n + end]); had.delete(n); }
+  if (old.length) for (const n of old) { for (const end of ['.wav', '.mp3', '.audio', '.jpg', ...new Set(Object.values(TYPES))]) await erase(root, [DIR, 'Recordings', n + end]); had.delete(n); }
   state.takes = [...had];
   if (fresh || old.length || state.index !== keys.length) { await write(root, [DIR, 'recordings.json'], json(map)); state.index = keys.length; }
   await soundFiles(root);

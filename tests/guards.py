@@ -975,10 +975,84 @@ def an_interrupted_cover_is_picked_up():
     # Closed in the middle: the order is on the phone, and opening the maker again fetches it without asking or paying.
     idem = next(iter(a.fake.tasks))
     a.db(f"""const P = await import('./providers.js'), s = await P.describePicture({json.dumps(PAINT)}, '{KEY}');
-        await put('jobs', 'cover b', {{order: {{s, text: 'A red door.', req: P.pictureRequest(s, 'A red door.')}}, job: {{taskId: 'job_{idem}', max: 1}}}});""")
+        await put('jobs', 'cover b', {{order: {{s, text: 'A red door.', req: P.pictureRequest(s, 'A red door.'), file: 'cover two'}}, job: {{taskId: 'job_{idem}', max: 1}}}});""")
     studio(a, PAINT)
     p.locator(".strip button").nth(1).wait_for()
     assert len(a.fake.tasks) == 1 and len(a.books()[0]["covers"]) == 2
+    # Closed after the picture was stored and before its receipt was cleared: it is neither stored nor counted again.
+    spent = a.books()[0]["spent"]
+    assert spent["pictures"] == 2
+    until(p, lambda: not a.db("return await get('jobs', 'cover b')"))
+    a.db(f"await put('jobs', 'cover b', {{order: {{s: {json.dumps(PAINT)}, text: 'A red door.', req: {{}}, file: 'cover two'}}, job: {{taskId: 'job_{idem}', max: 1}}}});")
+    studio(a, PAINT)
+    until(p, lambda: not a.db("return await get('jobs', 'cover b')"))
+    assert len(a.books()[0]["covers"]) == 2 and a.books()[0]["spent"] == spent
+
+
+@check
+def a_lost_cover_is_asked_about_after_a_day():
+    a = App([simple()])
+    p = a.p
+    a.db(f"await put('jobs', 'cover b', {{order: {{s: {json.dumps(PAINT)}, text: 'A red door.', req: {{}}, file: 'cover one'}}, job: {{pending: true, at: Date.now() - 25 * 3600e3, max: 1}}}});")
+    studio(a, BRUSH)
+    p.get_by_label("Description", exact=True).fill("A red door.")
+    for _ in range(2):
+        tap(p, "Make a cover")
+        # It names the service it was sent to, not the one chosen now, and saying no keeps the warning.
+        p.get_by_text("SpicyAPI may have charged").wait_for()
+        tap(p, "Cancel")
+        p.get_by_text("Nothing was bought.").wait_for()
+    assert not a.fake.painted and not a.fake.tasks
+
+
+@check
+def covers_in_another_tab_are_safe():
+    a = App([simple()])
+    p = a.p
+    studio(a, BRUSH)
+    p.get_by_label("Description", exact=True).fill("A red door.")
+    tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for()
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(1).wait_for()
+    tap(p, "Close")
+    # A book is not deleted while a cover for it is being paid for.
+    q = a.tab()
+    q.evaluate("() => new Promise(ok => { navigator.locks.request('cover b', () => { ok(); return new Promise(free => { window.free = free; }); }); })")
+    p.bring_to_front()
+    tap(p, "More")
+    press(p, "^Delete book")
+    message(p, "is being made")
+    assert a.books()
+    q.evaluate("() => window.free()")
+    # A cover put on the book after Storage made its list stays.
+    tap(p, "Back")
+    tap(p, "Settings")
+    press(p, "^Storage")
+    p.get_by_text("2 made covers").wait_for()
+    first = a.books()[0]["covers"][0]["file"]
+    q.evaluate("async file => { const S = await import('./store.js'), b = (await S.all('books'))[0]; b.made = file; await S.put('books', 'b', b); }", first)
+    press(p, "^Clear unused covers")
+    tap(p, "Delete")
+    message(p, "Space cleared")
+    assert p.evaluate("async () => (await (await import('./store.js')).keysOf('audio')).filter(k => k.startsWith('cover '))") == [first]
+    assert [x["file"] for x in a.books()[0]["covers"]] == [first]
+
+
+@check
+def the_lock_screen_shows_the_new_cover():
+    a = App([simple()])
+    p = a.p
+    a.record(3)
+    enter(p)
+    press(p, "^(Finish|Put|Make|Play)")
+    until(p, lambda: p.evaluate("(navigator.mediaSession.metadata?.artwork[0].src || '').startsWith('blob:')"), "Nothing plays")
+    was = p.evaluate("navigator.mediaSession.metadata.artwork[0].src")
+    tap(p, "Back")
+    tap(p, "More")
+    press(p, "^Change the cover")
+    tap(p, "Cover 3")
+    until(p, lambda: p.evaluate("navigator.mediaSession.metadata.artwork[0].src") != was, "The old cover stays")
 
 
 @check
@@ -987,12 +1061,24 @@ def made_covers_come_back_from_a_backup():
     p = a.p
     studio(a, BRUSH)
     tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for()
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(1).wait_for()
     tap(p, "Use this cover")
     until(p, lambda: a.books()[0].get("made"))
     tap(p, "Back")
     tap(p, "Settings")
     press(p, "^Save to a folder")
-    until(p, lambda: any(x.split(" ")[-2].endswith(".jpg") for x in p.evaluate(TREE)), "The cover is not in the folder")
+    pictures = lambda: sum(x.split(" ")[-2].endswith(".jpg") for x in p.evaluate(TREE))
+    until(p, lambda: pictures() == 2, "The covers are not in the folder")
+    # A cleared cover leaves the folder too.
+    a.reload()
+    tap(p, "Settings")
+    press(p, "^Storage")
+    press(p, "^Clear unused covers")
+    tap(p, "Delete")
+    until(p, lambda: pictures() == 1, "The cleared cover is still in the folder")
+    a.reload()
     made = a.books()[0]["made"]
     p.evaluate("""async file => { const S = await import('./store.js'); await S.del('audio', file); await S.del('books', 'b'); }""", made)
     a.reload()

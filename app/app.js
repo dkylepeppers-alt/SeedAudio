@@ -630,7 +630,7 @@ function arrange() {
   };
 }
 async function coverSheet() {
-  const b = book, d = sheet('Choose a cover'), done = async () => { await S.put('books', b.id, b); d.shut(); draw(); }, msg = h('p', {className: 'bad', role: 'alert'}), made = coversOf(b);
+  const b = book, d = sheet('Choose a cover'), done = async () => { await S.put('books', b.id, b); freshArt(b); d.shut(); draw(); }, msg = h('p', {className: 'bad', role: 'alert'}), made = coversOf(b);
   const shots = await Promise.all(made.map(x => madeCover(x.file)));
   d.fill('Choose a cover', btn(made.length ? 'Make another with AI' : 'Make one with AI', () => { d.shut(); coverStudio(b); }, 'wide strong', 'wand'),
     filePick('Use my own picture', 'image/*', async f => { try { const x = await ownPicture(f); wearCover(b, x); await done(); } catch (e) { msg.textContent = whyNot(e); } }, 'button wide', 'file'), msg,
@@ -672,7 +672,14 @@ function makeCover(b, idea, terms) {
 async function coverBuying(b, job, terms) {
   const slot = 'cover ' + b.id, idea = job.idea;
   await catchUp(b);
-  const old = await S.get('jobs', slot), resumed = openCover(old);
+  let old = await S.get('jobs', slot);
+  // It was stored and counted, and the app closed before its receipt was cleared.
+  if (old?.order.file && b.covers?.some(x => x.file === old.order.file)) {
+    await S.del('jobs', slot);
+    if (!terms) return old.order.file;
+    old = null;
+  }
+  const resumed = openCover(old);
   let order = old?.order, key, deal = old?.job || {};
   if (resumed) key = await needKey(order.s.base);
   else {
@@ -691,20 +698,21 @@ async function coverBuying(b, job, terms) {
     }
     const text = idea.text.trim();
     if (text.length > s.chars) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, and the description has ${text.length.toLocaleString()}. Shorten it, or choose another model.`);
-    const again = unsure([deal], s);
+    // After a day SpicyAPI can no longer say what became of it, so it counts as lost.
+    const again = unsure([deal.pending ? {lost: deal.at} : deal], order?.s || s);
     if (again && !await ask('Make a cover again?', 'Make it again', '', [again])) throw Error('Nothing was bought.');
-    order = {s, text, req: P.pictureRequest(s, text)}; deal = {};
+    order = {s, text, req: P.pictureRequest(s, text), file: 'cover ' + crypto.randomUUID()}; deal = {};
   }
-  const {s, req, text} = order, save = j => S.put('jobs', slot, {order, job: j});
+  const {s, req, text, file} = order, save = j => S.put('jobs', slot, {order, job: j});
   job.note = resumed ? 'Picking up your cover' : 'Painting your cover';
-  let file;
   try {
     // Covers start without a price, like AI writing. What they cost is in the book's total.
     const get = () => P.render(s, key, req, deal, save, Infinity), blob = await keptPicture(new Blob([await (s.type === 'spicy' ? steady(get, null) : get())]));
-    file = 'cover ' + crypto.randomUUID();
-    const had = b.covers;
+    const had = b.covers, cost = {picture: s.type === 'spicy' ? paidFor(deal) : deal.cost ?? s.price};
+    // The picture and what it cost are stored in one step, so neither can be there without the other.
     b.covers = [...had || [], {file, text, model: s.name}];
-    try { await S.putAll([['audio', file, blob], ['books', b.id, b]]); } catch (e) { if (had) b.covers = had; else delete b.covers; throw e; }
+    countCost(b, cost);
+    try { await S.putAll([['audio', file, blob], ['books', b.id, b]]); } catch (e) { if (had) b.covers = had; else delete b.covers; countCost(b, cost, -1); throw e; }
     have.add(file);
   } catch (e) {
     const dead = ['failed', 'expired', 'cancelled', 'canceled'].includes(deal.state);
@@ -713,7 +721,6 @@ async function coverBuying(b, job, terms) {
     throw dead ? Error('This cover could not be made. Try again, or describe it another way.') : e;
   }
   await S.del('jobs', slot);
-  await addCost(b, null, {picture: s.type === 'spicy' ? paidFor(deal) : deal.cost ?? s.price});
   K.finished();
   return file;
 }
@@ -760,8 +767,14 @@ async function coverStudio(b, pick = '') {
   async function use() {
     try {
       const file = pick;
-      wearCover(b, {...await ownPicture(await S.get('audio', file)), made: file, ...titled.checked && {titled: true}});
-      await S.put('books', b.id, b);
+      // Storage in another tab may be clearing covers no book wears.
+      await navigator.locks.request('covers', async () => {
+        const blob = await S.get('audio', file);
+        if (!blob) { have.delete(file); paint(); throw Error('This cover was deleted in another tab. Choose another one.'); }
+        wearCover(b, {...await ownPicture(blob), made: file, ...titled.checked && {titled: true}});
+        await S.put('books', b.id, b);
+      });
+      freshArt(b);
     } catch (e) { msg.textContent = whyNot(e); return; }
     d.shut(); draw();
   }
@@ -802,7 +815,7 @@ async function coverStudio(b, pick = '') {
 }
 function titleSheet() {
   const b = book, title = h('input', {value: b.title, autocomplete: 'off'}), author = h('input', {value: b.author || '', autocomplete: 'off', placeholder: 'Shown in audiobook players'});
-  const d = sheet('Title and author', field('Title', title), field('Author', author), btn('Save', async () => { b.title = title.value.trim() || b.title; b.author = author.value.trim(); await S.put('books', b.id, b); d.shut(); draw(); mini(); }, 'main'));
+  const d = sheet('Title and author', field('Title', title), field('Author', author), btn('Save', async () => { b.title = title.value.trim() || b.title; b.author = author.value.trim(); await S.put('books', b.id, b); freshArt(b); d.shut(); draw(); mini(); }, 'main'));
 }
 const faces = () => h('div', {className: 'faces'}, book.roles.slice(0, 7).map(r => face(r.name, true)));
 const bookMenu = () => menu(book.title, [
@@ -815,13 +828,21 @@ const bookMenu = () => menu(book.title, [
   ['Settings', 'AI services, API keys and backups', openSettings],
   ['Delete book', '', async () => {
     if (await busy()) return;
+    // A cover being paid for would lose its receipt, here or in another tab.
+    const b = book, painted = () => say('A cover for this book is being made. Delete the book once that is done.');
+    if ((await navigator.locks.query()).held.some(x => x.name === 'cover ' + b.id)) return painted();
     if (!await ask(`Delete “${book.title}”?`, 'Delete book', 'Its chapters, script and recordings will be gone for good.' + (K.state.mode ? ' Finished MP3s you already saved stay on your phone.' : ''), null, 'main')) return;
-    if (playing?.book === book) unload();
-    for (const c of book.chapters) await dropAudio(book, c);
-    for (const x of book.covers || []) if (have.delete(x.file)) await S.del('audio', x.file);
-    await S.del('kv', 'cover idea ' + book.id); await S.del('jobs', 'cover ' + book.id);
-    await S.del('books', book.id);
-    books = books.filter(b => b !== book);
+    const gone = await navigator.locks.request('cover ' + b.id, {ifAvailable: true}, async got => {
+      if (!got) return false;
+      if (playing?.book === b) unload();
+      for (const c of b.chapters) await dropAudio(b, c);
+      for (const x of b.covers || []) if (have.delete(x.file)) await S.del('audio', x.file);
+      await S.del('kv', 'cover idea ' + b.id); await S.del('jobs', 'cover ' + b.id);
+      await S.del('books', b.id);
+      return true;
+    });
+    if (!gone) return painted();
+    books = books.filter(x => x !== b);
     await nav({view: 'library'}, true);
   }, 'bad']]);
 // Every recording a script can still use: the take in use, and earlier ones kept for comparing.
@@ -1088,14 +1109,15 @@ function newView() {
 
 // ---------- what a book has cost ----------
 // Kept per book and per chapter. `loose` counts requests a service gives no price for.
-function addCost(b, c, {voice, writer, sound, picture, takes = 0, words = 0, plan = false}) {
-  for (const x of b ? [b, c].filter(Boolean) : [loose]) {
-    const s = x.spent ||= {voice: 0, writer: 0, takes: 0, words: 0, loose: 0, plan: 0};
-    s.voice += voice || 0; s.writer += writer || 0; s.takes += takes; s.words += words; s.plan += plan ? 1 : 0;
-    if (sound !== undefined) { s.sound = (s.sound || 0) + (sound || 0); s.sounds = (s.sounds || 0) + 1; }
-    if (picture !== undefined) { s.picture = (s.picture || 0) + (picture || 0); s.pictures = (s.pictures || 0) + 1; }
-    if (voice === null || writer === null || sound === null || picture === null) s.loose++;
-  }
+function countCost(x, {voice, writer, sound, picture, takes = 0, words = 0, plan = false}, by = 1) {
+  const s = x.spent ||= {voice: 0, writer: 0, takes: 0, words: 0, loose: 0, plan: 0};
+  s.voice += by * (voice || 0); s.writer += by * (writer || 0); s.takes += by * takes; s.words += by * words; s.plan += plan ? by : 0;
+  if (sound !== undefined) { s.sound = (s.sound || 0) + by * (sound || 0); s.sounds = (s.sounds || 0) + by; }
+  if (picture !== undefined) { s.picture = (s.picture || 0) + by * (picture || 0); s.pictures = (s.pictures || 0) + by; }
+  if (voice === null || writer === null || sound === null || picture === null) s.loose += by;
+}
+function addCost(b, c, cost) {
+  for (const x of b ? [b, c].filter(Boolean) : [loose]) countCost(x, cost);
   return b ? S.put('books', b.id, b) : S.put('kv', 'spent', loose);
 }
 // What a SpicyAPI receipt says. Without one the request counts as having no price, never as the most it could have been.
@@ -2823,7 +2845,13 @@ function loadPlayer(b = book, c = chapter, mix = mixed) {
   player.src = playing.url;
   const spot = !mix.sample && places[c.id]?.t;
   if (spot && !nearEnd(spot, mix)) player.currentTime = spot;
-  coverFile(b, 512).then(blob => { if (playing === now) { now.art = URL.createObjectURL(blob); if (!player.paused) showPlayer(); } }).catch(() => {});
+  freshArt(b);
+}
+// The lock screen shows the cover as it was when playing began, so a new one is drawn for it.
+function freshArt(b) {
+  const now = playing;
+  if (now?.book !== b) return;
+  coverFile(b, 512).then(blob => { if (playing !== now) return; if (now.art) URL.revokeObjectURL(now.art); now.art = URL.createObjectURL(blob); if (navigator.mediaSession?.metadata || !player.paused) showPlayer(); }).catch(() => {});
 }
 function unload() {
   player.pause(); keepSpot(true);
@@ -3160,9 +3188,14 @@ async function storageSheet() {
   const demoSize = (await Promise.all([...samples].map(k => S.get('kv', k)))).reduce((n, x) => n + (x?.size || 0), 0);
   all += demoSize;
   const mb = n => n < 1e9 ? `${Math.ceil(n / 1e6)} MB` : `${(n / 1e9).toFixed(1)} GB`;
-  const clear = (list, what, detail = 'Getting them back would mean paying to record again.') => async () => {
+  const clear = (all, what, detail = 'Getting them back would mean paying to record again.') => async () => {
     d.shut();
     if (await busy(true) || !await ask(`Delete ${what}?`, 'Delete', detail)) return;
+    await navigator.locks.request('covers', () => clearing(all));
+  };
+  const clearing = async all => {
+    // Another tab may have put one of these covers on a book since the list was made.
+    const now = new Set((await Promise.all(books.map(async b => { await S.pull('books', b.id, b); return b.made; }))).filter(Boolean)), list = all.filter(k => !now.has(k));
     const gone = new Set(list);
     for (const k of list) { await S.del('audio', k); have.delete(k); }
     for (const b of books) {
