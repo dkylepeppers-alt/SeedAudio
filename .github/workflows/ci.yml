@@ -18,6 +18,7 @@ jobs:
   seen:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    continue-on-error: true
     permissions:
       actions: read
       contents: read
@@ -58,10 +59,12 @@ jobs:
       - run: uv run pytest
 
   # Notes exactly which files passed. On a pull request these are the files as they will be once merged.
+  # It only saves time later, so a problem here never holds back an update that passed.
   passed:
     needs: test
     if: ${{ !cancelled() && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
       - id: tree
         env:
