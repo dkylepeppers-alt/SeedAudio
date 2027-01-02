@@ -25,6 +25,7 @@ If a recording is interrupted, record again. Finished lines are kept. With Spicy
 - **More tags:** **Tools > Tags** on the Script tab runs an optional second pass over the tags only. It adds more, or chooses them all again.
 - **The wand** beside a box improves what you wrote, or writes it for you.
 - **Favorites:** star the voices you like and they come first, in the list and in AI casting.
+- **Your own voices:** in a character’s voice list, tap **Add a voice by its ID** to keep a voice the list does not have, such as one from ElevenLabs’ Voice Library or a clone your service made. Give it a name and say how it sounds. It stays in the list, and AI can suggest it. The service decides which IDs it accepts.
 - **Going back:** lines you delete can be brought back, and a script that was directed again can be switched to the version before.
 
 ## Sounds

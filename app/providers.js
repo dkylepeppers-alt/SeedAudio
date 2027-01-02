@@ -278,6 +278,13 @@ const ELEVEN_VOICES = {
   roger: ['Male', 'American', 'Middle-aged', 'Laid-back, casual and resonant'], sarah: ['Female', 'American', 'Young', 'Mature, reassuring and confident'],
   will: ['Male', 'American', 'Young', 'Relaxed, laid-back optimist'],
 };
+// Only where NanoGPT says any ElevenLabs voice ID will do.
+const takesAny = m => /eleven/i.test(m.id) && /custom (elevenlabs )?voice id/i.test(m.description || '');
+// Where a voice you saved can speak. One voice ID works in several models of its maker only where the service says so, and otherwise in its own model.
+export const voiceHome = v => v.base + ' ' + (v.any ? 'elevenlabs' : v.type !== 'nano' ? v.model : /^minimax/i.test(v.model) ? 'minimax' : /^inworld-tts-1\.5/i.test(v.model) ? 'inworld-tts-1.5' : v.model);
+export const voiceFits = (x, v) => x.home === voiceHome(v) || x.home === v.base + ' ' + v.model || x.made === v.base + ' ' + v.model;
+// Services that name every voice a model knows are likely to turn down any other.
+export const ownVoicesOnly = v => !!v.voices?.length && (['spicy', 'openrouter', 'openai'].includes(v.type) || v.type === 'nano' && /eleven/i.test(v.model) && !v.any);
 // The voices ElevenLabs offers in place of its old default ones, which it retired at the end of 2026. They go by ID.
 // Callum's is left out: the ID ElevenLabs published for it does not exist.
 const ELEVEN_NEW = {
@@ -292,7 +299,7 @@ const ELEVEN_NEW = {
   QtY3JBOUKEB5xzrRfOKc: ['Maisie', 'Female', 'American', 'Young', 'Friendly, casual neighbor'], g7LVvkPWALzPxOQbF6OE: ['Jade', 'Female', 'American', 'Young', 'Upbeat and natural'],
 };
 // Raised when voices are added here, so phones look at the list again at once instead of the next day.
-export const LISTED = 2;
+export const LISTED = 3;
 export function voiceInfo(id, label, model = '') {
   const own = /eleven/i.test(model) && ELEVEN_NEW[id];
   if (own) return {id, name: own[0], sex: own[1], accent: own[2], age: own[3], note: own[4]};
@@ -318,9 +325,8 @@ export async function describe(v, key) {
     const m = (await nanoVoices(v, key)).find(x => x.id === v.model), p = m?.supported_parameters;
     if (!m) throw Error('NanoGPT has no voice model with that name.');
     const formats = [p.response_format?.values, p.output_formats].flat();
-    // Only where NanoGPT says any ElevenLabs voice ID will do.
-    const more = /eleven/i.test(m.id) && /custom (elevenlabs )?voice id/i.test(m.description || '') ? Object.keys(ELEVEN_NEW).filter(id => !p.voices.includes(id)) : [];
-    return {voices: [...p.voices, ...more], names: null, fields: null, rate: perThousand(m.pricing), flat: m.pricing?.per_generation || null, directs: 'instructions' in p || /\binstructions?\b|via prompt/i.test(m.description || '') || FOLLOWS.test(v.model), wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
+    const any = takesAny(m), more = any ? Object.keys(ELEVEN_NEW).filter(id => !p.voices.includes(id)) : [];
+    return {voices: [...p.voices, ...more], any, names: null, fields: null, rate: perThousand(m.pricing), flat: m.pricing?.per_generation || null, directs: 'instructions' in p || /\binstructions?\b|via prompt/i.test(m.description || '') || FOLLOWS.test(v.model), wav: formats.includes('wav') || /^(tts-1|gpt-4o-mini-tts)/.test(m.id)};
   }
   const x = await (await request(`${v.base}/models/${v.model}`, {key})).json(), p = x.data.inputSchema.properties;
   return {voices: p.voice_id?.enum || [], names: p.voice_id?.['x-ui']?.enum_labels || null, rate: null, flat: null, fields: {voice_id: !!p.voice_id, instructions: !!p.instructions, wav: !!p.output_format?.enum?.includes('wav')}};

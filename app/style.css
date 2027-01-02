@@ -30,7 +30,7 @@ input::placeholder,textarea::placeholder{color:var(--soft);opacity:1}
 input:focus,select:focus,textarea:focus{outline:0;border-color:var(--act)}
 select{padding-right:46px;background:linear-gradient(45deg,transparent 50%,var(--soft) 50%) right 23px center/7px 7px no-repeat,linear-gradient(-45deg,transparent 50%,var(--soft) 50%) right 17px center/7px 7px no-repeat,var(--fill);text-overflow:ellipsis;cursor:pointer}
 textarea{resize:none;display:block;field-sizing:content;min-height:96px}
-label:not(.button,.switch){display:grid;gap:6px;font-size:.875rem;font-weight:600;color:var(--soft)}
+label:not(.button,.switch),.named{display:grid;gap:6px;font-size:.875rem;font-weight:600;color:var(--soft)}
 .file{position:absolute;width:1px;height:1px;min-height:0;opacity:0;padding:0}
 .switch{display:flex;align-items:center;gap:14px;min-height:56px;font-weight:600}
 input[type=checkbox]{width:52px;height:32px;min-height:0;padding:0;border-radius:16px;background:var(--line);flex:none;position:relative;transition:background-color .2s;order:2}
