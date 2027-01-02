@@ -174,7 +174,7 @@ function tellAll() {
   }
 }
 let shownJob = '';
-const stopJob = job => { job.stopped = true; job.waiting?.abort(); if (front === job) $('stop').hidden = true; tell(job); };
+const stopJob = job => { job.stopped = true; job.halt?.abort(); if (front === job) $('stop').hidden = true; tell(job); };
 // Everything that is running, each with its own progress. Tap one to see it in full.
 function jobsSheet() {
   const d = sheet('Running now'), group = h('div', {className: 'group'});
@@ -285,10 +285,11 @@ function typedBefore() {
   } catch { return; }
   if (last) say(`${last.name} has changes that were not saved.`, false, ['See', last.open]);
 }
-// Waits for the connection to come back, or for a moment, whichever is first.
-const pause = ms => new Promise(ok => {
-  const go = () => { clearTimeout(t); removeEventListener('online', go); document.removeEventListener('visibilitychange', go); ok(); }, t = setTimeout(go, ms);
-  addEventListener('online', go); document.addEventListener('visibilitychange', go);
+// Waits for a moment, or until the job is stopped. A lost connection may come back sooner, but a busy service gets all the time it asked for.
+const pause = (ms, early, halt) => new Promise(ok => {
+  const go = () => { clearTimeout(t); removeEventListener('online', go); document.removeEventListener('visibilitychange', go); halt?.removeEventListener('abort', go); ok(); }, t = setTimeout(go, ms);
+  halt?.addEventListener('abort', go);
+  if (early) { addEventListener('online', go); document.addEventListener('visibilitychange', go); }
 });
 async function steady(fn, job = null, most = 5) {
   for (let tries = 1; ; tries++) {
@@ -298,7 +299,9 @@ async function steady(fn, job = null, most = 5) {
       const full = e.status === 429 && !(e.wait > 60), lost = P.dropped(e), busy = e.busy || full;
       if (job?.stopped || e.final || e.wait > 60 || !lost && !busy || tries > (e.link || busy && !full ? 2 : most)) { if (job) job.hint = ''; throw e; }
       if (job) { job.hint = lost ? 'Connection lost. Trying again.' : 'The service is busy. Trying again.'; tell(job); }
-      await pause(full && e.wait ? e.wait * 1000 : busy ? tries * 4000 : Math.min(1000 * 2 ** (tries - 1), 10000));
+      await pause(full && e.wait ? e.wait * 1000 : busy ? tries * 4000 : Math.min(1000 * 2 ** (tries - 1), 10000), lost, job?.halt?.signal);
+      // Nothing more is sent once you tapped Stop.
+      if (job?.stopped) { job.hint = ''; throw Object.assign(e, {halted: true}); }
     }
   }
 }
@@ -380,10 +383,8 @@ async function atDesk(b, fn) {
 async function inTurn(job, title, fn) {
   const other = jobIn(job.book, j => j.casting);
   if (other) stage(job, title, `Waiting until ${nameOf(other)} has its characters`);
-  job.waiting = new AbortController();
   try {
-    return await navigator.locks.request('cast ' + job.book.id, {signal: job.waiting.signal}, async () => {
-      job.waiting = null;
+    return await navigator.locks.request('cast ' + job.book.id, {signal: job.halt.signal}, async () => {
       if (job.stopped) return null;
       job.casting = true;
       try { return await fn(); } finally { job.casting = false; }
@@ -396,7 +397,7 @@ async function work(title, fn, {steps = [title], resume = null, book: b = book, 
   picking = null;
   if (blocked([...jobs].find(j => j.on.some(x => on.includes(x))))) return false;
   if (joining && on.includes(joining.chapter)) joining.stopped = true;
-  const job = {stopped: false, steps: steps.filter(Boolean), book: b, chapter: c, on, kind: resume?.kind, began: Date.now()};
+  const job = {stopped: false, halt: new AbortController(), steps: steps.filter(Boolean), book: b, chapter: c, on, kind: resume?.kind, began: Date.now()};
   // Enough to carry on if the phone closes the app: what was running, and which lines are done.
   job.guide = from ? from.guide || '' : resume?.kind in HINTS ? guideFor(c, resume.kind, resume.who) : '';
   job.saved = resume && {done: {}, ...from, ...resume, owner: crypto.randomUUID(), guide: job.guide, book: b.id, chapter: c.id};
@@ -426,7 +427,7 @@ async function work(title, fn, {steps = [title], resume = null, book: b = book, 
         fine = !job.stopped;
       });
     });
-  } catch (e) { end = [e.name === 'NotAllowedError' ? 'Unlock was cancelled.' : whyNot(e), true, e.notes]; if (e.gone) setTimeout(() => dropBook(e.gone)); }
+  } catch (e) { end = e.halted ? ['Stopped. Everything finished so far is saved.', false] : [e.name === 'NotAllowedError' ? 'Unlock was cancelled.' : whyNot(e), true, e.notes]; if (e.gone) setTimeout(() => dropBook(e.gone)); }
   clearInterval(tick);
   document.removeEventListener('visibilitychange', awake);
   // Only whoever wrote the note takes it away. It may belong to a job in another tab.
@@ -564,15 +565,20 @@ let unsaved = false;
 const auditioned = () => { if (unsaved && !document.querySelector('dialog')) { unsaved = false; K.finished(); } };
 async function hearing(id, button, tell = text => say(text, !!text && !/^Making/.test(text)), role = null, story = !demo(id)) {
   if (!story) return hear(demoSrc(id), button);
-  const v = settings.voice, b = book, c = chapter, part = role && audition(role, id), k = part ? part.key : sampleKey(id), shelf = part ? 'audio' : 'kv';
-  let blob = await S.get(shelf, k);
+  const v = settings.voice, b = book, c = chapter, shelf = role && auditionLine(role) ? 'audio' : 'kv';
+  let part = shelf === 'audio' && audition(role, id), k = part ? part.key : sampleKey(id), blob = await S.get(shelf, k);
   if (!blob) {
     button.disabled = true;
-    if (part) reads.set(button, part.row);
-    try {
-      const bought = await alone(k, async () => {
-        // Another tab may have made it in the meantime.
-        if (b) await catchUp(b);
+    const buy = async () => {
+      if (b) await catchUp(b);
+      // Another tab may have changed the line or how it is said. What is there now is read.
+      if (part) {
+        part = audition(b.roles.find(r => r.name === role.name) || role, id, b);
+        if (!part) throw Error('This line was removed in another tab.');
+        k = part.key; reads.set(button, part.row);
+      }
+      return alone(k, async () => {
+        // Another job or tab may have made it in the meantime.
         if (blob = await S.get(shelf, k)) { if (part) have.add(k); else samples.add(k); return true; }
         const key = await needKey(v.base), job = await S.get('jobs', k) || {}, save = j => S.put('jobs', k, j);
         const req = part ? part.req : P.takeRequest(v, {roles: [{name: 'x', voice_id: id}], pronunciation: {}}, {role: 'x', source: SAMPLE, text: SAMPLE, instructions: 'Read naturally.', version: 1});
@@ -589,6 +595,10 @@ async function hearing(id, button, tell = text => say(text, !!text && !/^Making/
         if (part) unsaved = true;
         return true;
       });
+    };
+    try {
+      // While a line of the book is read, no other tab may change what it says. A preview belongs to no book.
+      const bought = await (part ? atDesk(b, buy) : buy());
       if (!bought) return;
       if (part && settled(b)) await S.put('books', b.id, b);
       tell('');
@@ -2679,13 +2689,13 @@ const record = async (rows, after, sample) => await ready('voice') && work('Reco
   const cost = t => addCost(b, job.chapter, {voice: voiceCost(v, t.job, t.req), takes: 1});
   stage(job, 'Recording', `${todo[0].r.role}: ${todo[0].r.source}`, 0, todo.length);
   // The same words in the same voice may be in another chapter that is being recorded, or in an audition. They are bought once.
-  await each(todo, 3, t => navigator.locks.request('take ' + t.k, async () => {
+  await each(todo, 3, t => navigator.locks.request('take ' + t.k, {signal: job.halt.signal}, async () => {
     if (job.stopped || fatal) return;
     try {
       if (await S.get('audio', t.k)) { have.add(t.k); delete t.r.error; delete t.r.link; }
       else {
         const now = await S.get('jobs', t.k) || {};
-        if (lost(now) && !lost(t.job)) throw Error('This line was sent and the answer never arrived. Tap record to decide whether to send it again.');
+        if (lost(now) && !now.link && !lost(t.job)) throw Error('This line was sent and the answer never arrived. Tap record to decide whether to send it again.');
         t.job = now;
         const buf = await paying(v, () => P.render(v, key, t.req, t.job, store(t)), job);
         await A.decode(buf.slice(0));
@@ -2695,13 +2705,14 @@ const record = async (rows, after, sample) => await ready('voice') && work('Reco
       }
       done++;
     } catch (e) {
+      if (e.halted) return;
       failed++;
       t.r.error = e.message;
       if (e.link) t.r.link = e.link;
       if (e.fatal) fatal = e;
     }
     if (!job.stopped) stage(job, 'Recording', `${t.r.role}: ${t.r.source}`, done + failed, todo.length);
-  }));
+  }).catch(e => { if (!job.stopped || e.name !== 'AbortError') throw e; }));
   await S.put('books', b.id, b);
   if (fatal) throw fatal;
   if (job.stopped) return `Stopped with ${done} recorded. Tap record to continue.`;
@@ -3001,7 +3012,7 @@ const addIdeas = (chosen, terms) => work('Adding sounds', async job => {
       if (!c.ideas.length) delete c.ideas;
       await S.put('books', b.id, b);
       stage(job, 'Adding sounds', x.name, ++done, chosen.length, 'sound');
-    } catch (e) { bad = e; }
+    } catch (e) { if (!e.halted) bad = e; }
   });
   if (bad) throw Error(`${done ? `${count(done, 'sound')} added. ` : ''}${bad.message}`);
   return job.stopped ? `Stopped with ${done} added. The rest are kept in the Sounds tab.` : {text: `${count(done, 'sound')} added.`, act: chapter === c && route.tab === 'sounds' ? null : ['See', () => visit(job, 'sounds')]};

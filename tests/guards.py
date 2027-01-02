@@ -1,6 +1,7 @@
 """What protects your work, time and money, one check for each thing that once went wrong, in Chromium. Every provider is simulated.
 Run: python tests/guards.py [name of a check ...]. Set SHOTS to a folder for screenshots, and SCHEME=dark for dark mode."""
-import base64, functools, http.server, json, os, re, subprocess, sys, tempfile, threading, traceback, urllib.parse, zipfile
+import base64, functools, http.server, json, os, re, subprocess, sys, tempfile, threading, time, traceback, urllib.parse, zipfile
+from email.utils import formatdate
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -655,6 +656,112 @@ def a_service_that_is_full_is_asked_again():
     press(p, "^Record")
     until(p, lambda: a.db("return (await keys('audio')).length") > 0, "It gave up")
     assert a.fake.refused == 2 and len(a.fake.nano_takes) == 1
+
+
+@check
+def a_full_service_gets_the_time_it_asked_for_and_stop_is_final():
+    class Full(Fake):
+        sent, wait = 0, lambda self: "3"
+
+        def nano(self, route, path):
+            if path == "/audio/speech":
+                self.sent += 1
+                if self.sent == 1:
+                    return route.fulfill(status=429, headers={**HEADERS, "retry-after": self.wait(), "access-control-expose-headers": "retry-after"}, json={"error": {"message": "Too many"}})
+            return super().nano(route, path)
+
+    def start(wait):
+        a = App([simple()], fake=Full)
+        a.fake.wait = wait
+        enter(a.p, tab="script")
+        press(a.p, "^Record")
+        until(a.p, lambda: a.fake.sent == 1)
+        a.p.locator("#stage").get_by_text("The service is busy. Trying again.").first.wait_for()
+        return a
+    # Switching to another app and back does not cut the wait short. It may be given as a date.
+    for wait, quiet in ((lambda: "3", 1500), (lambda: formatdate(time.time() + 9, usegmt=True), 5500)):
+        a = start(wait)
+        a.p.evaluate("document.dispatchEvent(new Event('visibilitychange')); dispatchEvent(new Event('online'))")
+        a.p.wait_for_timeout(quiet)
+        assert a.fake.sent == 1, "It asked again too early"
+        until(a.p, lambda: a.db("return (await keys('audio')).length") > 0, "It gave up")
+        a.ctx.close()
+    # After Stop nothing more is sent, and the line has no problem.
+    a = start(lambda: "3")
+    tap(a.p, "Stop")
+    message(a.p, "Stopped with 0 recorded")
+    a.p.wait_for_timeout(3300)
+    assert a.fake.sent == 1, "It bought a line after Stop"
+    assert "error" not in a.books()[0]["chapters"][0]["rows"][0]
+
+
+@check
+def a_line_waiting_for_another_chapter_can_be_stopped_or_downloaded():
+    b = trio(words=False)
+    b["chapters"][0]["rows"] = b["chapters"][0]["rows"][1:]
+    b["chapters"][1]["rows"] = b["chapters"][1]["rows"][:1]
+
+    def both():
+        a = App([b])
+        p = a.p
+        a.fake.stuck = []
+        p.locator(".shelf button").first.click()
+        record_chapter(p, "One")
+        until(p, lambda: len(a.fake.stuck) == 1)
+        tap(p, "Keep using the app")
+        tap(p, "Back")
+        record_chapter(p, "Two")
+        p.locator("#job", has_text="2 jobs running").wait_for()
+        return a, p
+    # Two only waits for the line One is recording, so Stop ends it at once.
+    a, p = both()
+    p.locator("#job").click()
+    tap(p, "Stop Two")
+    until(p, lambda: p.locator("#job", has_text="2 jobs").is_hidden(), "Stop waits for the other chapter")
+    assert len(a.fake.stuck) == 1
+    a.ctx.close()
+    # One has paid and could not download. Two fetches what was paid for.
+    a, p = both()
+    tries = []
+
+    def paid(route):
+        tries.append(1)
+        if len(tries) == 1:
+            return route.fulfill(status=500, headers=HEADERS, json={})
+        route.fulfill(headers=HEADERS, body=tone(), content_type="audio/wav")
+    a.ctx.route("https://files.test/**", paid)
+    held, a.fake.stuck = a.fake.stuck, None
+    held[0].fulfill(headers=HEADERS, json={"audioUrl": "https://files.test/paid.wav"})
+    until(p, lambda: p.locator("#job").is_hidden())
+    rows = a.books()[0]["chapters"][1]["rows"]
+    assert "error" not in rows[0], rows
+    assert a.db("return (await keys('audio')).filter(k => !k.startsWith('mix ')).length") == 1
+    assert len(tries) == 2 and not a.fake.nano_takes, "It was bought again"
+
+
+@check
+def another_tab_leaves_a_book_alone_during_an_audition():
+    line = "Hello there, this is quite a long line for reading aloud."
+    a = App([book("b", "Signal", [chap("c", "One", [row(1, line)])])])
+    p = a.p
+    q = a.ctx.new_page()
+    q.errors = []
+    q.set_default_timeout(6000)
+    q.goto(a.site)
+    enter(q, tab="script")
+    p.bring_to_front()
+    enter(p, tab="cast")
+    a.fake.stuck = []
+    p.locator("main").get_by_role("button", name=re.compile("Dean")).last.click()
+    p.locator("dialog").last.locator(".pair .item").nth(1).click()
+    press(p, "read the line$")
+    until(p, lambda: len(a.fake.stuck) == 1)
+    q.bring_to_front()
+    press(q, "^Record")
+    message(q, "“Signal” is being worked on in another tab.")
+    held, a.fake.stuck = a.fake.stuck, None
+    a.fake(held[0])
+    until(p, lambda: a.db("return (await keys('audio')).length") == 1)
 
 
 @check

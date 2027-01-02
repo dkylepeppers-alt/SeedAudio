@@ -117,6 +117,8 @@ let slept = 0;
 document.addEventListener('visibilitychange', () => { slept = Date.now(); });
 export const dropped = e => !!e.network || e instanceof TypeError || e.name === 'AbortError';
 
+// How many seconds a service asks to wait. It may send a number or a date.
+const waitOf = x => { const n = x && (Number(x) || Math.ceil((Date.parse(x) - Date.now()) / 1000)); return n > 0 ? n : 0; };
 async function request(url, {key, body, headers = {}, timeout = 60000}) {
   const host = new URL(url).host, began = Date.now();
   let r;
@@ -131,7 +133,7 @@ async function request(url, {key, body, headers = {}, timeout = 60000}) {
   }
   if (!r.ok) {
     const x = await r.json().catch(() => ({}));
-    throw Object.assign(new HttpError(r.status, Number(x.code) || 0, x.error?.message || x.detail?.message || x.msg || x.message || ''), {wait: Number(r.headers.get('retry-after')) || 0});
+    throw Object.assign(new HttpError(r.status, Number(x.code) || 0, x.error?.message || x.detail?.message || x.msg || x.message || ''), {wait: waitOf(r.headers.get('retry-after'))});
   }
   return r;
 }
