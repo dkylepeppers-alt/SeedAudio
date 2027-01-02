@@ -188,3 +188,4 @@ header:has(#job:not([hidden])) #title{display:none}
 .row.full>.even{padding-inline:12px;font-size:.9375rem}.keep .quiet{flex:none;padding-inline:10px}
 .chip.note{color:var(--soft)}.soft .link{color:var(--act)}.even2:empty{display:none}
 .item small.why{display:flex;gap:6px;align-items:baseline;color:var(--act);margin-top:3px}.why svg{width:14px;height:14px;flex:none;align-self:flex-start;margin-top:3px}
+.item small.brief{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}

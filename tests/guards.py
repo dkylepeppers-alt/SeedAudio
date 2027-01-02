@@ -1,6 +1,6 @@
 """What protects your work, time and money, one check for each thing that once went wrong, in Chromium. Every provider is simulated.
 Run: python tests/guards.py [name of a check ...]. Set SHOTS to a folder for screenshots, and SCHEME=dark for dark mode."""
-import base64, functools, http.server, json, os, re, subprocess, sys, tempfile, threading, traceback, zipfile
+import base64, functools, http.server, json, os, re, subprocess, sys, tempfile, threading, traceback, urllib.parse, zipfile
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -751,6 +751,101 @@ def saved_voices_come_back_from_a_backup():
         message(p, "Backup restored")
     assert a.db("return (await get('kv', 'settings')).mine") == [one]
     assert next(b for b in a.books() if b["id"] == "b")["roles"][0]["voice_id"] == "AbC"
+
+
+class Library(Fake):
+    """ElevenLabs, as far as its Voice Library goes."""
+    def __init__(self):
+        super().__init__()
+        self.searches, self.clips, self.broken = [], 0, False
+
+    def __call__(self, route):
+        req, url = route.request, urllib.parse.urlsplit(route.request.url)
+        if req.method == "OPTIONS" or url.netloc not in ("api.elevenlabs.io", "clips.example"):
+            return super().__call__(route)
+        if url.netloc == "clips.example":
+            assert "xi-api-key" not in req.headers and "authorization" not in req.headers
+            self.clips += 1
+            return route.fulfill(headers=HEADERS, body=tone(), content_type="audio/wav")
+        assert url.path == "/v1/shared-voices", url.path
+        if req.headers.get("xi-api-key") != "el-key":
+            return route.fulfill(status=401, headers=HEADERS, json={"detail": {"message": "Invalid API key"}})
+        if self.broken:
+            return route.fulfill(status=500, headers=HEADERS, json={"detail": {"message": "Out for lunch."}})
+        q = dict(urllib.parse.parse_qsl(url.query))
+        self.searches.append(q)
+        voice = lambda i, name, sex: {"voice_id": f"Lib{i}", "name": name, "gender": sex, "age": "old", "accent": "irish", "use_case": "narrative_story", "descriptive": "husky",  # noqa: E731
+                                      "description": "A weathered  storyteller. " + "Slow and grave. " * 20, "preview_url": f"https://clips.example/{i}.mp3"}
+        found = [] if q.get("search") == "nobody" else [voice(3, "Third", "male")] if q["page"] == "1" else [voice(1, "Harcourt - Distinguished Sailor", "male"), voice(2, "Maeve", "female")]
+        route.fulfill(headers=HEADERS, json={"voices": found, "has_more": q["page"] == "0" and bool(found), "total_count": 1234 if found else 0})
+
+
+@check
+def voices_are_found_in_the_library():
+    a = App([simple(voice="Brian")], voice={**NANO, "model": "elevenlabs/eleven-v4", "voices": ["Brian", "Sarah", "Will", "Lily"], "any": True, "listed": 3}, fake=Library, big=bool(os.getenv("BIG")))
+    p, asked = a.p, a.fake.searches
+    enter(p, tab="cast")
+    p.locator(".role .voice").first.click()
+    snap(p, "library-door")
+    # Without a key nothing opens, and with one it goes to ElevenLabs alone.
+    tap(p, "Search ElevenLabs voices")
+    tap(p, "Close")
+    p.get_by_text("An ElevenLabs key is needed").wait_for()
+    tap(p, "Search ElevenLabs voices")
+    p.get_by_label("Your ElevenLabs key").fill("el-key")
+    tap(p, "Save")
+    p.get_by_text("1,234 voices").wait_for()
+    row = lambda name: p.locator("dialog").last.locator(".item", has_text=name)  # noqa: E731
+    assert "Male · Irish · Older" in row("Harcourt").text_content() and "Distinguished Sailor. Husky. A weathered storyteller." in row("Harcourt").text_content()
+    snap(p, "library")
+    tap(p, "Show more")
+    row("Third").wait_for()
+    assert asked[-1]["page"] == "1" and p.locator("dialog").last.locator(".item").count() == 3
+    tap(p, "Male")
+    until(p, lambda: asked[-1].get("gender") == "male" and asked[-1]["page"] == "0")
+    press(p, "^Filters")
+    tap(p, "Older")
+    tap(p, "Irish")
+    snap(p, "library-filters")
+    tap(p, "Show voices")
+    until(p, lambda: (asked[-1].get("age"), asked[-1].get("accent")) == ("old", "irish"))
+    p.get_by_label("Search the Voice Library").fill("nobody")
+    p.get_by_text("No voice matches").wait_for()
+    # Trouble says so, and the search can be repeated.
+    a.fake.broken = True
+    p.get_by_label("Search the Voice Library").fill("sailor")
+    p.get_by_text("Out for lunch").wait_for()
+    a.fake.broken = False
+    tap(p, "Try again")
+    row("Harcourt").click()
+    p.locator("dialog .playing").wait_for()
+    assert a.fake.clips == 1 and not a.fake.nano_takes
+    snap(p, "library-picked")
+    tap(p, "Save Harcourt")
+    p.get_by_text("Harcourt is saved, and AI can suggest it").wait_for()
+    snap(p, "library-saved")
+    mine = a.db("return (await get('kv', 'settings')).mine")
+    assert len(mine) == 1 and mine[0]["voice"] == "Lib1" and len(mine[0]["note"]) <= 200 and a.books()[0]["roles"][0]["voice_id"] == "Brian"
+    tap(p, "Suggest voices")
+    p.get_by_text("Suits Narrator, reason 1").wait_for()
+    assert "Lib1 | Harcourt | Male | Older | Irish | Distinguished Sailor. Husky." in a.fake.voices_prompt, a.fake.voices_prompt
+    # The filters are still there next time, and a saved voice is not saved twice.
+    tap(p, "Search ElevenLabs voices")
+    row("In your list").click()
+    assert asked[-1]["accent"] == "irish"
+    tap(p, "Use Harcourt from your list")
+    tap(p, "Use Harcourt")
+    until(p, lambda: a.books()[0]["roles"][0]["voice_id"] == "Lib1")
+    assert len(a.db("return (await get('kv', 'settings')).mine")) == 1
+
+
+@check
+def the_library_is_offered_only_where_its_voices_speak():
+    a = App([simple()], voice=NANO)
+    enter(a.p, tab="cast")
+    a.p.locator(".role .voice").first.click()
+    a.p.get_by_role("button", name="Add a voice by its ID").wait_for()
+    assert a.p.get_by_role("button", name="Search ElevenLabs voices").count() == 0
 
 
 def main(names):

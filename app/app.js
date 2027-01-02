@@ -333,7 +333,7 @@ async function work(title, fn, {steps = [title], resume = null} = {}) {
 const saveBook = () => S.put('books', book.id, book);
 const keyFor = base => S.vault.keys[P.hostOf(base)] || '';
 const serviceName = base => ({'api.spicyapi.ai': 'SpicyAPI', 'nano-gpt.com': 'NanoGPT', 'openrouter.ai': 'OpenRouter', 'api.openai.com': 'OpenAI',
-  'generativelanguage.googleapis.com': 'Google Gemini'})[P.hostOf(base)] || P.hostOf(base);
+  'generativelanguage.googleapis.com': 'Google Gemini', 'api.elevenlabs.io': 'ElevenLabs'})[P.hostOf(base)] || P.hostOf(base);
 // "google/gemini-3.8-flash/chat" reads as "Gemini 3.8 Flash".
 const modelName = m => (m.replace(/\/(chat|text-to-[a-z]+)$/, '').replace(/\/(v[\d.]+)$/, '-$1').split('/').pop() || m).split('-').map(w => /^(gpt|tts|ai|hd)$/i.test(w) ? w.toUpperCase() : w[0]?.toUpperCase() + w.slice(1)).join(' ').replace(/^Elevenlabs/, 'ElevenLabs');
 const pasteInto = input => btn('Paste', async () => {
@@ -357,7 +357,7 @@ async function askKey(base) {
 const allowed = new Map();
 async function needKey(base) {
   if (S.vault.locked) await S.vault.unlock();
-  if (!keyFor(base) && !await askKey(base)) throw Error(`A ${serviceName(base)} key is needed for this step.`);
+  if (!keyFor(base) && !await askKey(base)) throw Error(`${/^[AEIO]/.test(serviceName(base)) ? 'An' : 'A'} ${serviceName(base)} key is needed for this step.`);
   return keyFor(base);
 }
 function saveFile(blob, name) {
@@ -482,7 +482,7 @@ async function hearing(id, button, tell = text => say(text, !!text && !/^Making/
   if (button.isConnected) hear(clip(blob), button);
 }
 // Voices you added by their ID, as the lists show them. A name you gave one stays with its ID at that service, whichever model is chosen.
-const asVoice = x => ({id: x.voice, name: x.name, sex: x.sex || undefined, note: x.note || undefined, saved: x.key});
+const asVoice = x => ({id: x.voice, name: x.name, sex: x.sex || undefined, age: x.age || undefined, accent: x.accent || undefined, note: x.note || undefined, saved: x.key});
 const savedVoices = () => (settings.mine || []).filter(x => P.voiceFits(x, settings.voice)).map(asVoice);
 const savedAs = id => { const all = (settings.mine || []).filter(x => x.voice === id && x.home.startsWith(settings.voice.base + ' ')), x = all.find(y => P.voiceFits(y, settings.voice)) || all[0]; return x && asVoice(x); };
 const voiceInfo = id => demo(id) || savedAs(id) || P.voiceInfo(id, settings.voice.names?.[id], settings.voice.model), voiceName = id => voiceInfo(id).name;
@@ -786,7 +786,7 @@ async function bringBack(from, onlyMissing) {
   if (Array.isArray(x.mine)) {
     const had = new Set((settings.mine || []).map(y => y.key)), text = y => typeof y === 'string' ? y : '';
     settings.mine = [...settings.mine || [], ...x.mine.filter(y => y && [y.key, y.voice, y.home, y.name].every(z => typeof z === 'string' && z) && !had.has(y.key) && had.add(y.key))
-      .map(y => ({key: y.key, voice: y.voice, home: y.home, made: text(y.made), name: y.name, sex: text(y.sex), note: text(y.note)}))];
+      .map(y => ({key: y.key, voice: y.voice, home: y.home, made: text(y.made), name: y.name, sex: text(y.sex), ...y.age && {age: text(y.age)}, ...y.accent && {accent: text(y.accent)}, note: text(y.note)}))];
     await S.put('kv', 'settings', settings);
   }
   for (const b of x.books) {
@@ -1582,6 +1582,100 @@ function editRole(r) {
       }]);
     }, 'quiet wide bad'));
 }
+// Puts a voice in the list, or changes one that is there.
+async function keepVoice(v, x) {
+  const home = P.voiceHome(v), one = {key: `${home} ${x.voice}`, home, made: v.base + ' ' + v.model, ...x}, was = settings.mine || [];
+  settings.mine = was.some(y => y.key === one.key) ? was.map(y => y.key === one.key ? one : y) : [...was, one];
+  try { await S.put('kv', 'settings', settings); } catch (e) { settings.mine = was; throw e; }
+  return asVoice(one);
+}
+// Searches ElevenLabs' own library. Hearing a voice there plays its free clip. Resolves with the voice you saved, or null.
+function librarySheet() {
+  return new Promise(ok => {
+    const v = settings.voice, d = sheet('Voice Library'), on = {...settings.library?.filters}, seen = new Map();
+    let sort = P.LIBRARY_SORTS[settings.library?.sort] ? settings.library.sort : Object.keys(P.LIBRARY_SORTS)[0], done = null, pick = null, turn = 0, page = 0, wait;
+    const find = h('input', {type: 'search', placeholder: 'One word, such as gravelly', ariaLabel: 'Search the Voice Library', autocapitalize: 'none', enterKeyHint: 'search', oninput: () => { clearTimeout(wait); wait = setTimeout(load, 600); }, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(wait); find.blur(); load(); } }});
+    const chips = h('div', {className: 'chips'}), info = h('p', {className: 'soft', role: 'status'}), list = h('div', {className: 'group long', hidden: true}), more = btn('Show more', () => load(true), 'even wide'), retry = btn('Try again', () => load(), 'even wide');
+    const note = h('p', {className: 'soft', role: 'status'}), save = btn('', keep, 'main'), foot = h('div', {className: 'foot', hidden: true}, note, save);
+    const named = (k, x) => P.LIBRARY_FILTERS[k][1].find(y => y[0] === x)?.[1] || x, toggle = (k, x) => { if (on[k] === x) delete on[k]; else on[k] = x; };
+    const remember = () => { settings.library = {sort, filters: {...on}}; S.put('kv', 'settings', settings).catch(() => {}); };
+    const changed = () => { remember(); bar(); load(); };
+    function bar() {
+      const chip = (k, x) => { const b = btn(named(k, x), () => { toggle(k, x); changed(); }, 'chip'); b.setAttribute('aria-pressed', on[k] === x); return b; }, n = Object.keys(on).length;
+      const by = btn(P.LIBRARY_SORTS[sort], () => menu('Sort by', Object.entries(P.LIBRARY_SORTS).map(([k, name]) => [name, '', () => { sort = k; changed(); }, k === sort ? 'on' : ''])), 'chip drop');
+      by.ariaLabel = `Sort by: ${P.LIBRARY_SORTS[sort]}`;
+      chips.replaceChildren(by, btn(n ? `Filters · ${n}` : 'Filters', filters, 'chip', 'gear'), chip('gender', 'female'), chip('gender', 'male'), ...Object.entries(on).filter(([k, x]) => k !== 'gender' || x === 'neutral').map(([k, x]) => chip(k, x)));
+    }
+    function filters() {
+      const f = sheet('Filters'), parts = h('div', {className: 'stack'}), was = JSON.stringify(on), clear = btn('Clear filters', () => { for (const k of Object.keys(on)) delete on[k]; paint(); }, 'quiet wide');
+      const paint = () => {
+        parts.replaceChildren(...Object.entries(P.LIBRARY_FILTERS).map(([k, [title, values]]) => h('section', {className: 'facet'}, h('h2', {}, title), h('div', {className: 'tools'}, values.map(([x, name]) => {
+          const b = btn(name, () => { toggle(k, x); paint(); }, 'chip');
+          b.setAttribute('aria-pressed', on[k] === x);
+          return b;
+        })))));
+        clear.disabled = !Object.keys(on).length;
+      };
+      f.fill('Filters', parts, h('div', {className: 'foot'}, btn('Show voices', () => f.shut(), 'main'), clear));
+      f.done = () => { if (JSON.stringify(on) !== was) changed(); };
+      paint();
+    }
+    async function play(x, button) {
+      if (voiceBtn === button && !voice.paused) return voice.pause();
+      button.disabled = true;
+      try {
+        if (!seen.get(x.id).clip) seen.get(x.id).clip = new Blob([await P.previewClip(x.preview)], {type: 'audio/mpeg'});
+        if (d.open && pick === x) { note.textContent = ''; hear(clip(seen.get(x.id).clip), button); }
+      } catch (e) { note.textContent = `The preview could not be loaded. ${e.message}`; }
+      finally { button.disabled = false; }
+    }
+    const inList = id => voiceChoices().find(y => y.id === id);
+    const row = x => {
+      const has = inList(x.id), tone = x.sex === 'Female' ? 'p3' : x.sex === 'Male' ? 'p2' : 'p7';
+      const own = h('span', {className: 'face ' + tone}, x.name[0].toUpperCase(), x.preview && badge());
+      return h('button', {type: 'button', className: 'item', onclick: e => {
+        const el = e.currentTarget;
+        for (const o of list.querySelectorAll('.on')) { o.classList.remove('on'); o.removeAttribute('aria-current'); }
+        el.classList.add('on'); el.setAttribute('aria-current', 'true');
+        if (pick !== x) voice.pause();
+        pick = x; foot.hidden = false; save.disabled = false; note.textContent = x.preview ? '' : 'This voice has no preview.';
+        save.textContent = has ? `Use ${has.name} from your list` : `Save ${x.name}`;
+        if (x.preview) play(x, own);
+      }}, own, h('span', {className: 'grow'}, h('b', {}, x.name), h('small', {}, [x.sex, x.accent, x.age].filter(Boolean).join(' · ')), x.note && h('small', {className: 'brief'}, x.note), has && h('small', {className: 'why'}, icon('check'), 'In your list')));
+    };
+    async function keep() {
+      const has = inList(pick.id);
+      if (has) { done = has; return d.shut(); }
+      save.disabled = true;
+      try { done = await keepVoice(v, {voice: pick.id, name: pick.name, sex: pick.sex, age: pick.age, accent: pick.accent, note: pick.note}); d.shut(); }
+      catch (e) { save.disabled = false; note.textContent = `The voice was not saved. ${whyNot(e)}`; }
+    }
+    // A slow answer to an earlier search is dropped.
+    async function load(next = false) {
+      const now = ++turn, at = next === true ? page + 1 : 0;
+      retry.hidden = true; more.disabled = true;
+      info.textContent = at ? 'Loading more voices' : 'Searching';
+      try {
+        const got = await P.searchLibrary(await needKey(P.LIBRARY), {search: find.value.trim(), sort, filters: on, page: at});
+        if (now !== turn || !d.open) return;
+        page = at;
+        if (!at) { voice.pause(); seen.clear(); list.replaceChildren(); pick = null; foot.hidden = true; d.scrollTop = 0; }
+        const fresh = got.voices.filter(x => !seen.has(x.id));
+        for (const x of fresh) seen.set(x.id, {});
+        list.append(...fresh.map(row));
+        list.hidden = !seen.size;
+        more.hidden = !got.more;
+        info.textContent = seen.size ? `${count(Math.max(got.total, seen.size), 'voice').replace(/\d{4,}/, n => Number(n).toLocaleString('en'))}. Tap one to hear it for free.` : 'No voice matches. Use one word, or fewer filters.';
+      } catch (e) { if (now === turn && d.open) { info.textContent = e.message; retry.hidden = false; more.hidden = true; } }
+      finally { if (now === turn) more.disabled = false; }
+    }
+    more.hidden = retry.hidden = true;
+    d.fill('Voice Library', h('p', {className: 'soft'}, 'Voices from ElevenLabs. Save one to cast it and let AI suggest it.'), find, chips, info, retry, list, more, foot);
+    d.done = () => { clearTimeout(wait); turn++; voice.pause(); ok(done); };
+    bar();
+    load();
+  });
+}
 // Adds a voice by its ID, or changes what you said about one. AI casting goes by these words, as it cannot hear. Resolves with the voice, or null.
 function voiceSheet(id, x = null) {
   return new Promise(ok => {
@@ -1598,11 +1692,9 @@ function voiceSheet(id, x = null) {
       const voiceId = x ? x.voice : code.value.trim(), called = name.value.trim(), listed = !x && voiceChoices().find(y => y.id === voiceId);
       if (!voiceId || !called) { msg.textContent = voiceId ? 'Give the voice a name.' : 'Paste the voice ID first.'; (voiceId ? name : code).focus(); return; }
       if (listed) { msg.textContent = `That voice is already in the list, as ${listed.name}.`; return; }
-      const home = P.voiceHome(v), one = {key: `${home} ${voiceId}`, voice: voiceId, home, made: v.base + ' ' + v.model, ...x, name: called, sex, note: note.value.trim().replace(/\s+/g, ' ')}, was = settings.mine || [];
       save.disabled = true;
-      settings.mine = was.some(y => y.key === one.key) ? was.map(y => y.key === one.key ? one : y) : [...was, one];
-      try { await S.put('kv', 'settings', settings); } catch (e) { settings.mine = was; save.disabled = false; msg.textContent = `The voice was not saved. ${whyNot(e)}`; return; }
-      done = asVoice(one); d.shut();
+      try { done = await keepVoice(v, {...x, voice: voiceId, name: called, sex, note: note.value.trim().replace(/\s+/g, ' ')}); } catch (e) { save.disabled = false; msg.textContent = `The voice was not saved. ${whyNot(e)}`; return; }
+      d.shut();
     }, 'main');
     const gone = x && btn('Remove voice', async () => {
       if (!await ask(`Remove ${x.name}?`, 'Remove', 'It leaves the list and AI casting. Characters who have it keep it, under its ID, and recordings stay.')) return;
@@ -1664,12 +1756,18 @@ async function pickVoice(role) {
   showLine();
   // A voice ID someone typed before voices could be saved is filled in, so it only needs a name.
   const again = text => { items = listAll(); accents = accentsOf(); paint(); label(); tell(text); draw(); };
-  const own = btn('Add a voice by its ID', async () => {
-    const x = await voiceSheet(role.voice_id && !items.some(v => v.id === role.voice_id) ? role.voice_id : '');
+  const gained = x => {
     if (!x) return;
     pick = added = x.id;
-    again(`${x.name} is saved, and AI can suggest it. Hear it once to check that the ID works.`);
-  }, items.length ? 'quiet wide' : 'main');
+    again(x.saved ? `${x.name} is saved, and AI can suggest it. Hear it once to check that ${serviceName(settings.voice.base)} can use it.` : '');
+  };
+  const own = btn('Add a voice by its ID', async () => gained(await voiceSheet(role.voice_id && !items.some(v => v.id === role.voice_id) ? role.voice_id : '')), items.length ? 'quiet wide' : 'main');
+  // Only where the model takes any ElevenLabs voice.
+  const seek = settings.voice.any && btn('Search ElevenLabs voices', async () => {
+    voice.pause();
+    try { await needKey(P.LIBRARY); } catch (e) { return tell(e.message); }
+    gained(await librarySheet());
+  }, 'even wide', 'search');
   const edit = async v => {
     const x = await voiceSheet(v.id, settings.mine.find(y => y.key === v.saved));
     if (!x) return;
@@ -1690,7 +1788,7 @@ async function pickVoice(role) {
       pick = v.id; label();
       if (heard(v.id)) hearVoice(v.id, own || el.querySelector('.face'), tell, role, true); else if (demo(v.id)) hear(demoSrc(v.id), el.querySelector('.face'));
     }}, demo(v.id) && h('span', {className: 'face ' + tone}, v.name[0].toUpperCase(), badge()),
-    h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent, v.age].filter(Boolean).join(' · ')), v.note && h('small', {}, v.note), price, why(v.id) && h('small', {className: 'why'}, icon('spark'), why(v.id).why || 'Suggested by AI'), other && h('small', {}, `Used by ${other.name}`))), v.saved && iconBtn('more', `Edit ${v.name}`, () => edit(v), 'icon'), star);
+    h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent, v.age].filter(Boolean).join(' · ')), v.note && h('small', {className: 'brief'}, v.note), price, why(v.id) && h('small', {className: 'why'}, icon('spark'), why(v.id).why || 'Suggested by AI'), other && h('small', {}, `Used by ${other.name}`))), v.saved && iconBtn('more', `Edit ${v.name}`, () => edit(v), 'icon'), star);
   };
   const accentsOf = () => [...new Set(items.map(v => v.accent).filter(Boolean))];
   let accents = accentsOf();
@@ -1712,7 +1810,7 @@ async function pickVoice(role) {
     } catch (e) { tell(e.message); } finally { ask3.disabled = false; ask3.replaceChildren(icon('spark'), picksOf(role).length ? 'Suggest others' : 'Suggest voices'); }
   }), 'even wide');
   ask3.replaceChildren(icon('spark'), picksOf(role).length ? 'Suggest others' : 'Suggest voices');
-  const paint = () => { items.sort((a, b) => rank(a) - rank(b)); d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft'}, role.notes), items.length > 0 && script, items.length > 3 && ask3,
+  const paint = () => { items.sort((a, b) => rank(a) - rank(b)); d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft'}, role.notes), items.length > 0 && script, items.length > 3 && ask3, seek,
     items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.age, v.kind, v.note, v.saved && 'Saved', starred(v.id) && 'Starred', why(v.id) && 'Suggested'].filter(Boolean).join(' '), row, 'Search voices', [...picksOf(role).length ? ['Suggested'] : [], 'Starred', ...items.some(v => v.saved) ? ['Saved'] : [], ...items.some(v => v.sex) ? ['Female', 'Male', ...accents] : []]),
     own, items.length > 0 && h('div', {className: 'foot'}, note, read, yes)); };
   paint();
@@ -2834,7 +2932,7 @@ async function openSettings() {
   function fill() {
     const msg = h('p', {className: 'bad', role: 'alert'});
     // Every service has a place for its key, in use or not.
-    const hosts = [...[P.VOICES, P.WRITERS, P.SOUNDS].flatMap(x => Object.values(x).map(p => p[1])), ...Object.keys(KINDS).map(k => settings[k].base)]
+    const hosts = [...[P.VOICES, P.WRITERS, P.SOUNDS].flatMap(x => Object.values(x).map(p => p[1])), ...Object.keys(KINDS).map(k => settings[k].base), P.LIBRARY]
       .filter((b, i, a) => P.hostOf(b) && a.findIndex(x => P.hostOf(x) === P.hostOf(b)) === i);
     const inUse = Object.keys(KINDS).map(k => P.hostOf(settings[k].base)), used = hosts.filter(b => keyFor(b) || inUse.includes(P.hostOf(b))), spare = hosts.filter(b => !used.includes(b));
     const row = b => keyRow(b, guard(msg, async () => { const had = keyFor(b); if (!await askKey(b)) return; fill(); if (!had) offerService(b, fill); }));

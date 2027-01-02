@@ -28,7 +28,7 @@ export const FIRST = {
 const MAKERS_BEFORE = {eleven: {spicy: 'elevenlabs/sound-effects-v3/text-to-audio', nano: 'elevenlabs/sound-effects/v3'}, seed: {spicy: 'bytedance/seed-audio-1.5/text-to-audio', nano: 'bytedance/seed-audio-1.0'}};
 export const soundBefore = (maker, type) => ({type, base: SOUNDS[type][1], model: (MAKERS_BEFORE[maker] || MAKERS_BEFORE.eleven)[type], name: maker !== 'seed' ? 'ElevenLabs Sound Effects v3' : type === 'nano' ? 'Seed Audio 1.0' : 'Seed Audio 1.5'});
 // Where each service lets you make a key.
-export const KEYS = {'api.spicyapi.ai': 'https://spicyapi.ai', 'nano-gpt.com': 'https://nano-gpt.com/api', 'openrouter.ai': 'https://openrouter.ai/settings/keys', 'api.openai.com': 'https://platform.openai.com/api-keys', 'generativelanguage.googleapis.com': 'https://aistudio.google.com/apikey'};
+export const KEYS = {'api.spicyapi.ai': 'https://spicyapi.ai', 'nano-gpt.com': 'https://nano-gpt.com/api', 'openrouter.ai': 'https://openrouter.ai/settings/keys', 'api.openai.com': 'https://platform.openai.com/api-keys', 'generativelanguage.googleapis.com': 'https://aistudio.google.com/apikey', 'api.elevenlabs.io': 'https://elevenlabs.io/app/settings/api-keys'};
 export const hostOf = base => { try { return new URL(base).host; } catch { return ''; } };
 // The voice demos, under the IDs this service uses. `clip` names the demo file. NanoGPT calls Joanne "joanne_en".
 export function demosFor(v, demos) {
@@ -130,7 +130,7 @@ async function request(url, {key, body, headers = {}, timeout = 60000}) {
   }
   if (!r.ok) {
     const x = await r.json().catch(() => ({}));
-    throw new HttpError(r.status, Number(x.code) || 0, x.error?.message || x.msg || x.message || '');
+    throw new HttpError(r.status, Number(x.code) || 0, x.error?.message || x.detail?.message || x.msg || x.message || '');
   }
   return r;
 }
@@ -285,6 +285,36 @@ export const voiceHome = v => v.base + ' ' + (v.any ? 'elevenlabs' : v.type !== 
 export const voiceFits = (x, v) => x.home === voiceHome(v) || x.home === v.base + ' ' + v.model || x.made === v.base + ' ' + v.model;
 // Services that name every voice a model knows are likely to turn down any other.
 export const ownVoicesOnly = v => !!v.voices?.length && (['spicy', 'openrouter', 'openai'].includes(v.type) || v.type === 'nano' && /eleven/i.test(v.model) && !v.any);
+// ElevenLabs' Voice Library, which its own API searches. Voices found there speak wherever a service takes any ElevenLabs voice ID.
+export const LIBRARY = 'https://api.elevenlabs.io/v1';
+// What it can be filtered by, as [value it knows, name to show]. One of each, as it takes no more.
+export const LIBRARY_FILTERS = {
+  gender: ['Voice', [['female', 'Female'], ['male', 'Male'], ['neutral', 'Neutral']]],
+  age: ['Age', [['young', 'Young'], ['middle_aged', 'Middle-aged'], ['old', 'Older']]],
+  use_cases: ['Made for', [['narrative_story', 'Storytelling'], ['characters_animation', 'Characters'], ['conversational', 'Conversation'], ['informative_educational', 'Teaching'], ['entertainment_tv', 'Entertainment'], ['social_media', 'Social media'], ['advertisement', 'Advertising']]],
+  descriptives: ['Character', ['calm', 'casual', 'confident', 'deep', 'gentle', 'husky', 'intense', 'mature', 'pleasant', 'raspy', 'relaxed', 'soft', 'upbeat'].map(x => [x, x[0].toUpperCase() + x.slice(1)])],
+  accent: ['Accent', [['american', 'American'], ['british', 'British'], ['australian', 'Australian'], ['irish', 'Irish'], ['scottish', 'Scottish'], ['canadian', 'Canadian'], ['indian', 'Indian'], ['south african', 'South African'], ['nigerian', 'Nigerian'], ['jamaican', 'Jamaican'], ['us southern', 'US Southern'], ['us midwest', 'US Midwest'], ['african american', 'African American']]],
+  language: ['Language', ['en', 'es', 'fr', 'de', 'it', 'pt', 'nl', 'pl', 'sv', 'tr', 'ru', 'uk', 'ar', 'hi', 'ja', 'ko', 'zh'].map(x => [x, new Intl.DisplayNames('en', {type: 'language'}).of(x)])],
+};
+export const LIBRARY_SORTS = {usage_character_count_1y: 'Most used', trending: 'Trending', created_date: 'Newest'};
+const titled = x => String(x || '').replace(/_/g, ' ').trim().split(/\s+/).filter(Boolean).map(w => w === 'us' ? 'US' : w[0].toUpperCase() + w.slice(1)).join(' ');
+// One page of voices. Those with a price of their own or a live check are left out, as other services may not be able to use them.
+export async function searchLibrary(key, {search = '', sort = 'usage_character_count_1y', filters = {}, page = 0}) {
+  const q = new URLSearchParams({page_size: 30, page, sort, include_custom_rates: false, include_live_moderated: false});
+  if (search) q.set('search', search);
+  for (const [k, v] of Object.entries(filters)) if (v && Object.hasOwn(LIBRARY_FILTERS, k)) q.set(k, v);
+  const x = await (await request(`${LIBRARY}/shared-voices?${q}`, {headers: {'xi-api-key': key}})).json();
+  return {total: x.total_count || 0, more: !!x.has_more, voices: (x.voices || []).filter(v => v.voice_id && v.name).map(v => {
+    const about = (v.description || '').replace(/\s+/g, ' ').trim(), age = LIBRARY_FILTERS.age[1].find(a => a[0] === v.age)?.[1];
+    // "Harcourt - Distinguished British" is a name and a few words about it.
+    const [, name, tail] = v.name.trim().match(/^(.+?)(?:\s+[-–—|:]\s*(.*))?$/);
+    const known = new Set([age, titled(v.age)]), words = [tail, titled(v.descriptive)].filter(w => w && !known.has(w) && known.add(w)).join('. '), all = [words, about].filter(Boolean).join('. ');
+    return {id: v.voice_id, name: name.slice(0, 40), sex: /^(female|male|neutral)$/i.test(v.gender || '') ? titled(v.gender.toLowerCase()) : '', age: age || titled(v.age), accent: /^standard$/i.test(v.accent || '') ? '' : titled(v.accent),
+      note: all.length > 200 ? all.slice(0, 199).replace(/[\s.,;:]+[^\s]*$/, '') + '…' : all, preview: /^https:\/\//.test(v.preview_url || '') ? v.preview_url : ''};
+  })};
+}
+// Never with a key: the clips lie on another server.
+export const previewClip = async url => (await request(url, {})).arrayBuffer();
 // The voices ElevenLabs offers in place of its old default ones, which it retired at the end of 2026. They go by ID.
 // Callum's is left out: the ID ElevenLabs published for it does not exist.
 const ELEVEN_NEW = {
