@@ -20,6 +20,7 @@ If a recording is interrupted, record again. Finished lines are kept. With Spicy
 ## More about preparing
 
 - **While it works** you can browse the app or switch to another. It reconnects after a dropped connection, asks again for parts of a reply that are missing, and offers to continue if the phone closes it. Nothing stops to ask about a price. The book menu shows what everything cost.
+- **Several things at once:** record one chapter while AI prepares another, or work on two books. Only the chapter a job is about waits until it is done. Tap the top of the screen to see everything that is running, or to stop one of them.
 - **Dividers and figures:** “* * *” and “-----” become pauses, and “$1,000” is read as “one thousand dollars”. Every reading can be changed under **Tools > Pronunciation**.
 - **Made for your voices:** directions and tags are written for the voice model you chose. Each voice gets tags from its own maker’s list. ElevenLabs, Fish Audio and Inworld take tags in plain language, ElevenLabs can make a sound as it speaks, such as “[door slams]”, and Eleven v4 reads exact sounds in IPA.
 - **Words in brackets** in your manuscript, such as a sign that says “[keep out]”, are read aloud. Only cues that voices know, such as “[sighs]”, are performed.

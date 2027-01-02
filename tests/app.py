@@ -1024,8 +1024,9 @@ def main():
         pg.get_by_role("button", name=re.compile("^Chapter 1")).click()
         tab("script")
         pg.locator(".line", has_text="Do you see the light?").click()
-        message("You can change this once “Chapter 2” is finished.")
+        pg.locator("dialog h1", has_text=" of 5").wait_for()
         snap("busy")
+        tap("Close")
         fake.hold = False
         until(lambda: fake.held)
         fake(fake.held.pop())
@@ -1065,7 +1066,7 @@ def main():
         # Closing the app halfway through a tag pass loses nothing: finished lines are not redone, and undo covers both halves.
         stored_rows = """async () => { const d = await new Promise(r => { const q = indexedDB.open('seed-audiobook'); q.onsuccess = () => r(q.result); });
             const b = await new Promise(r => { const q = d.transaction('books').objectStore('books').getAll(); q.onsuccess = () => r(q.result); });
-            const cut = await new Promise(r => { const q = d.transaction('kv').objectStore('kv').get('unfinished'); q.onsuccess = () => r(q.result); });
+            const cut = await new Promise(r => { const q = d.transaction('kv').objectStore('kv').get('unfinished ' + b[0].chapters[1].id); q.onsuccess = () => r(q.result); });
             return [b[0].chapters[1].rows.map(r => r.text), Object.values(cut?.done || {}).flat()]; }"""
         texts = pg.evaluate(stored_rows)[0]
 
