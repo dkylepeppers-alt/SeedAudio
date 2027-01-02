@@ -35,7 +35,7 @@ const ICONS = {
   spark: 'M12 3.500l1.9 5.6 5.6 1.9-5.6 1.900L12 18.500l-1.9-5.600L4.5 11l5.6-1.900zM19 16.500v4M17 18.500h4',
   paste: 'M9 5H6v15.500h12V5h-3M9 3.500h6v3.500H9z', file: 'M7 3.500h7l4 4v13H7zM13.5 3.500v4.500H18',
   share: 'M12 15V4M8 7.500L12 3.500l4 4M5 12.500v7.500h14v-7.5', save: 'M12 4v11M8 11.500l4 4 4-4M5 19.500h14',
-  moon: 'M19.500 14.500A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z', lines: 'M5 6.500h14M5 11h14M5 15.500h9M5 20h5', folder: 'M3.500 6.500h6l2 2.500h9v10.500h-17z', grip: 'M5 9h14M5 15h14', note: 'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z', alert: 'M12 4L2.500 20h19zM12 10v5M12 17.500v.1',
+  image: 'M4 5h16v14H4zM4.500 17l5-5.500 4 4 2.500-2.500 3.500 3.500M15.500 10a1.2 1.2 0 1 0 0-2.400 1.2 1.2 0 0 0 0 2.400z', moon: 'M19.500 14.500A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z', lines: 'M5 6.500h14M5 11h14M5 15.500h9M5 20h5', folder: 'M3.500 6.500h6l2 2.500h9v10.500h-17z', grip: 'M5 9h14M5 15h14', note: 'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z', alert: 'M12 4L2.500 20h19zM12 10v5M12 17.500v.1',
   back15: 'M4.5 12a7.5 7.5 0 1 0 2.7-5.800M7.5 2.500v4h4', fwd15: 'M19.5 12a7.5 7.5 0 1 1-2.7-5.800M16.5 2.500v4h-4',
 };
 export function icon(name) {
@@ -75,6 +75,12 @@ async function squared(file, size) {
 }
 // A made cover as it is kept: square, and large enough to save or share.
 export const keptPicture = async file => { const c = await squared(file, 1024); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(Error('That picture could not be saved.')), 'image/jpeg', .9)); };
+// The head of a made character, small enough to stay with the book. It sits in the upper middle of the picture.
+export async function facePicture(file) {
+  const c = await squared(file, 1024), f = Object.assign(document.createElement('canvas'), {width: 192, height: 192});
+  f.getContext('2d').drawImage(c, 152, 40, 720, 720, 0, 0, 192, 192);
+  return f.toDataURL('image/jpeg', .85);
+}
 // A picture of your own: cropped square, small enough to travel inside a backup. Its main color tints the app.
 export async function ownPicture(file) {
   const size = 640, c = await squared(file, size), g = c.getContext('2d');

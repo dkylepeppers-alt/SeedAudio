@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from app import HEADERS, KEY, NANO_KEY, Fake, Quiet, build_app, tone
+from app import HEADERS, KEY, NANO_KEY, Fake, Quiet, build_app, painting, tone
 from promises import DB
 
 SHOTS = Path(os.environ["SHOTS"]) if os.getenv("SHOTS") else None
@@ -929,7 +929,7 @@ def covers_are_described_painted_and_kept():
     tap(p, "Back")
     tap(p, "Settings")
     press(p, "^Storage")
-    press(p, "^Clear unused covers")
+    press(p, "^Clear unused pictures")
     tap(p, "Delete")
     until(p, lambda: len(a.books()[0]["covers"]) == 1)
     keys = lambda: p.evaluate("async () => { const S = await import('./store.js'); return (await S.keysOf('audio')).filter(k => k.startsWith('cover ')); }")
@@ -1033,10 +1033,10 @@ def covers_in_another_tab_are_safe():
     tap(p, "Back")
     tap(p, "Settings")
     press(p, "^Storage")
-    p.get_by_text("2 made covers").wait_for()
+    p.get_by_text("2 made pictures").wait_for()
     first = a.books()[0]["covers"][0]["file"]
     q.evaluate("async file => { const S = await import('./store.js'), b = (await S.all('books'))[0]; b.made = file; await S.put('books', 'b', b); }", first)
-    press(p, "^Clear unused covers")
+    press(p, "^Clear unused pictures")
     tap(p, "Delete")
     message(p, "Space cleared")
     assert p.evaluate("async () => (await (await import('./store.js')).keysOf('audio')).filter(k => k.startsWith('cover '))") == [first]
@@ -1059,6 +1059,154 @@ def the_lock_screen_shows_the_new_cover():
     until(p, lambda: p.evaluate("navigator.mediaSession.metadata.artwork[0].src") != was, "The old cover stays")
 
 
+def cast_of(*names, **more):
+    """A book with some characters, each with a line."""
+    rows = [row(1, "The lamp went out.")] + [{**row(i + 2, f"“I am {n},” said {n}."), "role": n} for i, n in enumerate(names)]
+    b = book("b", "Signal", [chap("c", "One", rows)], **more)
+    b["roles"] += [{"name": n, "notes": "Dry and stubborn.", "voice_id": "joanne_en"} for n in names]
+    return b
+
+
+def brushed(a, picture=BRUSH):
+    a.db(f"const s = await get('kv', 'settings'); s.picture = {json.dumps(picture)}; await put('kv', 'settings', s);")
+    a.reload()
+
+
+@check
+def characters_get_pictures():
+    a = App([cast_of("Mara", "Tom")])
+    p = a.p
+    brushed(a)
+    enter(p)
+    snap(p, "person-cast-before")
+    tap(p, "Make a picture of Mara")
+    p.get_by_label("Guidance for the AI (optional)").wait_for()
+    snap(p, "person-start")
+    assert "$" not in p.locator("dialog[open]").last.inner_text()
+    tap(p, "Make a picture")
+    p.get_by_role("button", name="Use this picture").wait_for()
+    assert '"Mara"' in a.fake.people[0] and "I am Mara" in a.fake.people[0] and "Dry and stubborn." in a.fake.people[0]
+    assert a.fake.painted[0]["prompt"] == "A weathered woman in a yellow raincoat, look 1. Watercolor."
+    snap(p, "person-made")
+    tap(p, "New idea")
+    p.locator(".strip button").nth(1).wait_for()
+    assert "look 1" in a.fake.people[1]
+    tap(p, "Use this picture")
+    p.locator(".role .face img").wait_for()
+    snap(p, "person-cast")
+    b = a.books()[0]
+    look = b["roles"][1]["look"]
+    assert look["file"] == look["made"][1]["file"] and look["picture"].startswith("data:image/jpeg") and len(look["picture"]) < 40000
+    assert b["spent"]["pictures"] == 2 and abs(b["spent"]["picture"] - .06) < 1e-9 and "covers" not in b
+    # The next character is painted in the same style, and a cover shows Mara as she was pictured.
+    tap(p, "Make a picture of Tom")
+    tap(p, "Make a picture")
+    p.get_by_role("button", name="Use this picture").wait_for()
+    assert "same art style" in a.fake.people[2] and "look 2" in a.fake.people[2] and "look 1" not in a.fake.people[2]
+    tap(p, "Close")
+    # A new name keeps the picture, and the picture can be changed from the character too.
+    tap(p, "Edit Mara")
+    p.get_by_label("Name").fill("Mara Venn")
+    tap(p, "Save")
+    tap(p, "Edit Mara Venn")
+    snap(p, "person-edit")
+    press(p, "^Change the picture")
+    p.get_by_role("button", name="In use").wait_for()
+    tap(p, "Show initials instead")
+    until(p, lambda: "picture" not in a.books()[0]["roles"][1]["look"] and len(a.books()[0]["roles"][1]["look"]["made"]) == 2)
+    p.locator("dialog[open] .group .face", has_text="MV").wait_for()
+    press(p, "^Make a picture")
+    tap(p, "Use this picture")
+    tap(p, "Close")
+    tap(p, "Back")
+    studio(a, BRUSH)
+    tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for()
+    assert "- Mara Venn: " in a.fake.covers[0] and "look 2" in a.fake.covers[0] and "Tom: \"" not in a.fake.covers[0]
+    tap(p, "Close")
+    # Clearing storage keeps what is in use. Deleting the book takes the rest along.
+    kept = lambda: p.evaluate("async () => { const S = await import('./store.js'); return (await S.keysOf('audio')).filter(k => /^(person|cover) /.test(k)); }")
+    tap(p, "Back")
+    tap(p, "Settings")
+    press(p, "^Storage")
+    press(p, "^Clear unused pictures")
+    tap(p, "Delete")
+    until(p, lambda: kept() == [a.books()[0]["roles"][1]["look"]["file"]])
+    message(p, "Space cleared")
+    assert [len(r.get("look", {}).get("made", [])) for r in a.books()[0]["roles"]] == [0, 1, 0]
+    p.locator(".shelf button").first.click()
+    tap(p, "More")
+    press(p, "^Delete book")
+    tap(p, "Delete book")
+    until(p, lambda: not kept())
+
+
+@check
+def your_own_picture_of_a_character():
+    a = App([cast_of("Mara")])
+    p = a.p
+    enter(p)
+    tap(p, "Make a picture of Mara")
+    p.locator("dialog[open] input[type=file]").set_input_files({"name": "m.png", "mimeType": "image/png", "buffer": painting(2)})
+    p.locator(".role .face img").wait_for()
+    look = a.books()[0]["roles"][1]["look"]
+    assert look["file"] == look["made"][0]["file"] and not a.books()[0].get("spent")
+
+
+@check
+def a_picture_of_a_character_is_never_bought_twice():
+    a = App([cast_of("Mara")])
+    p = a.p
+    brushed(a)
+    enter(p)
+    tap(p, "Make a picture of Mara")
+    p.get_by_label("Description", exact=True).fill("An old sailor.")
+    a.fake.cut = True
+    tap(p, "Make a picture")
+    p.locator("dialog [role=status]", has_text="Could not reach").wait_for()
+    a.reload()
+    enter(p) if p.locator(".shelf button").count() else None
+    tap(p, "Make a picture of Mara")
+    p.wait_for_function("() => document.querySelectorAll('dialog textarea')[1]?.value === 'An old sailor.'")
+    tap(p, "Make a picture")
+    p.get_by_text("may have charged").wait_for()
+    assert len(a.fake.painted) == 1
+    tap(p, "Make it again")
+    p.get_by_role("button", name="Use this picture").wait_for()
+    assert len(a.fake.painted) == 2 and not a.fake.people
+
+
+@check
+def a_character_being_painted_stays():
+    a = App([cast_of("Mara")])
+    p, q = a.p, a.tab()
+    brushed(a)
+    enter(p)
+    tap(p, "Make a picture of Mara")
+    tap(p, "Close")
+    role = a.books()[0]["roles"][1]["look"]["id"]
+    # Another tab is paying for the picture.
+    q.evaluate("name => { navigator.locks.request(name, () => new Promise(ok => { window.free = ok; })); }", f"person b {role}")
+    tap(p, "Edit Mara")
+    tap(p, "Remove character")
+    p.get_by_text("is being made. Remove them").wait_for()
+    tap(p, "Close")
+    tap(p, "Back")
+    tap(p, "More")
+    press(p, "^Delete book")
+    message(p, "is being made")
+    assert len(a.books()[0]["roles"]) == 2
+
+
+@check
+def a_long_book_is_searched_for_the_character():
+    a = App([simple()])
+    text = a.p.evaluate("""async () => { const C = await import('./core.js'), dull = Array.from({length: 2000}, () => 'The sea was grey and nothing moved.').join('\\n\\n');
+      const b = {title: 'Signal', roles: [], chapters: [{name: 'One', source: dull + '\\n\\nMrs Venn wore a yellow raincoat.\\n\\n' + dull}]};
+      return [C.passages(b, 'Mrs Venn'), C.passages(b, 'Nobody').length]; }""")
+    assert "yellow raincoat" in text[0] and len(text[0]) < 400 and 40000 < text[1] <= 50000
+
+
 @check
 def made_covers_come_back_from_a_backup():
     a = App([simple()], init=FOLDER)
@@ -1079,7 +1227,7 @@ def made_covers_come_back_from_a_backup():
     a.reload()
     tap(p, "Settings")
     press(p, "^Storage")
-    press(p, "^Clear unused covers")
+    press(p, "^Clear unused pictures")
     tap(p, "Delete")
     until(p, lambda: pictures() == 1, "The cleared cover is still in the folder")
     a.reload()
