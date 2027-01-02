@@ -2285,7 +2285,7 @@ def the_narration_changes_hands_at_once():
     press(p, "^Who tells the story")
     person("Ann")
     tap(p, "Change and direct")
-    message(p, "Script ready.")
+    message(p, "Ann now tells the story.")
     assert "".join(who()) == "ABAAAA" and how() == ["Read this calmly.", "Calm.", "Read this calmly.", "Calm.", "Read this calmly.", "Read this calmly."], how()
     assert takes() == paid, takes()
     # That can be undone as well, and the other way around.
@@ -2299,6 +2299,87 @@ def the_narration_changes_hands_at_once():
     p.get_by_label("Name", exact=True).fill("Anna")
     tap(p, "Save")
     until(p, lambda: a.books()[0]["chapters"][0]["told"] == ["Anna"], "The teller kept the old name")
+
+
+class Plain(Fake):
+    """Tells narration from speech in a book without quotation marks, then directs."""
+    def long(self, ids, prompt, say):
+        if "tell narration from speech" in prompt:
+            self.sorted = getattr(self, "sorted", 0) + 1
+            return say("\n".join(json.dumps({"id": x["id"], "kind": "speech" if "Stay" in x["line"] or "Please" in x["line"] else "narration"}) for x in ids))
+        return say("\n".join(json.dumps({"id": x["id"], "instructions": "Close and quiet.", "gap_ms": 200, "tags": []}) for x in ids))
+
+
+def unmarked():
+    """Ann tells it, but the lines went to three people and nothing marks speech."""
+    some = lambda: [row(1, "I came home.", who=True), row(2, "Stay, he said.", role="Bo", who=True), row(3, "I laughed.", role="Bo", who=True), row(4, "Please.", role="Ann", who=True), row(5, "Night fell.", role="Cy", who=True)]
+    b = book("b", "Signal", [chap("c", "One", some()), chap("d", "Two", some())])
+    b["roles"] += [{"name": n, "notes": "Dry.", "voice_id": v} for n, v in (("Ann", "joanne_en"), ("Bo", "adrian_en"), ("Cy", "dean_en"))]
+    return b
+
+
+@check
+def a_book_without_quotation_marks_changes_teller_at_once():
+    a = App([unmarked()], fake=Plain)
+    a.fake.chapter = True
+    p = a.p
+    who = lambda n=0: "".join(r["role"][0] for r in a.books()[0]["chapters"][n]["rows"])
+    person = lambda name: p.locator("dialog .item").filter(has=p.locator("b", has_text=re.compile(f"^{name}$"))).click()
+    enter(p, tab="cast")
+    press(p, "^Told by|^.?Who tells the story")
+    p.get_by_label("Where").select_option("book")
+    person("Ann")
+    p.get_by_text("AI reads it, tells narration from speech, and gives the narration to Ann.").wait_for()
+    snap(p, "told-unmarked")
+    tap(p, "Change with AI")
+    message(p, "Ann now tells the story.")
+    # Bo keeps what he says, in both chapters, and only the lines that moved have new directions.
+    assert (who(), who(1)) == ("ABAAA", "ABAAA") and a.fake.sorted == 2
+    for c in a.books()[0]["chapters"]:
+        assert [r["instructions"] for r in c["rows"]] == ["Close and quiet.", "Calm.", "Close and quiet.", "Calm.", "Close and quiet."]
+    tap(p, "Undo")
+    until(p, lambda: (who(), who(1)) == ("NBBAC", "NBBAC"), "The book did not go back")
+    # What AI found out is kept, so the next change needs no AI.
+    press(p, "^Told by|^.?Who tells the story")
+    person("Ann")
+    tap(p, "Change and keep the directions")
+    message(p, "Ann now reads 3 more lines.")
+    assert who() == "ABAAA" and a.fake.sorted == 2
+    a.ctx.close()
+    # The same by way of a chat app, without a writer key.
+    a = App([unmarked()], init=CLIP)
+    p = a.p
+    enter(p, tab="cast")
+    press(p, "^Told by|^.?Who tells the story")
+    person("Ann")
+    tap(p, "Sort the lines in a chat app")
+    tap(p, "Copy the request")
+    asked = p.evaluate("navigator.clipboard.readText()")
+    ids = re.findall(r'^\{"id":"(t\d+)","line"', asked, re.M)
+    assert ids == ["t0002", "t0003", "t0005"], ids
+    p.get_by_placeholder("Paste the whole reply here").fill("\n".join('{"id":"%s","kind":"%s"}' % (i, "speech" if i == "t0002" else "narration") for i in ids))
+    tap(p, "Use reply")
+    p.get_by_text("3 lines will go to Ann.").wait_for()
+    tap(p, "Change and keep the directions")
+    message(p, "Ann now reads 3 more lines.")
+    assert who() == "ABAAA" and who(1) == "NBBAC"
+
+
+@check
+def a_change_of_teller_is_picked_up_again():
+    a = App([unmarked()], fake=Plain)
+    a.fake.chapter = a.fake.hold = True
+    p = a.p
+    enter(p, tab="cast")
+    press(p, "^Told by|^.?Who tells the story")
+    p.locator("dialog .item").filter(has_text=re.compile("^AAnn")).click()
+    tap(p, "Change with AI")
+    until(p, lambda: a.fake.held, "Nothing was asked")
+    a.fake.hold = False
+    a.reload()
+    tap(p, "Continue")
+    message(p, "Ann now tells the story.")
+    assert "".join(r["role"][0] for r in a.books()[0]["chapters"][0]["rows"]) == "ABAAA"
 
 
 def main(names):

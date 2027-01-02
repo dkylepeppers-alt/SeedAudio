@@ -136,9 +136,15 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   for (const rows of [inner, [{...inner[0], cut: true}, ...inner.slice(1)]]) same(C.narration(rows).map(r => r.source).join('|'), 'He left.');
   same(C.narration(inner, [inner[1]]).length, 0);
   // Without marks, whoever talks most is not taken for the teller, unless they are known to be.
+  const me0 = [{id: 't0001', role: null, source: '“Hi.”'}];
   const plain = [['Bo', 'Go now.'], ['Bo', 'Go.'], ['Narrator', 'It rained.']].map(([role, source]) => ({role, source}));
   same(C.retold(plain, plain, 'Ann').map(r => r.source).join('|'), 'It rained.');
-  same(C.retold(plain, plain, 'Ann', ['Bo']).length, 3);
+  // Once it is known which lines are spoken, the rest moves too.
+  same(C.unsorted(plain, plain, 'Ann').length + ',' + C.unsorted(plain, plain, 'Bo').length, '2,0');
+  const sorted = plain.map((r, i) => ({...r, id: 't000' + (i + 1)}));
+  same(C.applyKinds(sorted, C.readLines('{"id":"t1","kind":"narration"}\n{"id":"t2","kind":"speech"}')).missing.map(r => r.id).join(), 't0003');
+  same(C.retold(sorted, sorted, 'Ann').map(r => r.id).join(), 't0001,t0003');
+  if (!C.speakerPrompt({roles: []}, sorted, sorted).includes('"kind":"narration"}') || C.speakerPrompt({roles: []}, me0, me0).includes('"kind"')) throw Error('The kind is asked for where nothing marks speech');
   // A Narrator who speaks aloud is the “I” of the story, so their words go to the name they get.
   const me = [['Narrator', 'I waited.'], ['Narrator', '“Come in,”'], ['Bo', '“No.”']].map(([role, source]) => ({role, source}));
   same(C.retold(me, me, 'Ann').length, 2);

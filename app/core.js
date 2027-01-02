@@ -48,11 +48,12 @@ function pieces(s) {
 // Double quotes, guillemets, then single quotes. A single quote only closes after punctuation, so apostrophes are safe.
 const SPEECH = /("[^"]+"|“[^”]+”|«[^»]+»|(?<![^\s—(])[‘'](?=\S).*?[.,!?…—][’'](?=$|[\s—);]))/;
 export const isSpeech = r => /^["“‘'«]/.test(r.source);
-// The narration in `part` of a chapter: everything outside quotation marks, or in a book without any, what opens with no dash.
+// The narration in `part` of a chapter: everything outside quotation marks. In a book without any, AI notes in `said` whether a line
+// is spoken aloud, and until then it is what opens with no dash.
 // A long speech was cut into pieces and only the first opens with a mark, so the whole chapter is read, deleted lines too.
 const CLOSES = {'“': /["”]/, '"': /"/, '«': /»/, '‘': /[’'][.,!?…]*$/, "'": /[’'][.,!?…]*$/};
 export function narration(rows, part = rows) {
-  const marked = speeches(rows).some(isSpeech), mine = new Set(speeches(part)), out = [];
+  const marks = marked(rows), mine = new Set(speeches(part)), out = [];
   let mark = '', size = 0;
   for (const r of rows) {
     if (r.break) { mark = ''; continue; }
@@ -60,23 +61,24 @@ export function narration(rows, part = rows) {
     if (first) mark = r.source[0]; else if (!on) mark = '';
     if (mark && CLOSES[mark].test(r.source.slice(first ? 1 : 0))) mark = '';
     size = r.source.length;
-    if (!first && !on && (marked || !/^[-–—]/.test(r.source)) && mine.has(r)) out.push(r);
+    if (!first && !on && (marks || (r.said != null ? !r.said : !/^[-–—]/.test(r.source))) && mine.has(r)) out.push(r);
   }
   return out;
 }
+export const marked = rows => speeches(rows).some(isSpeech);
+// The lines nobody can tell to be narration or speech yet, in a book that marks no speech. What the Narrator reads is narration.
+export const unsorted = (rows, part = rows, name = '') => marked(rows) ? [] : narration(rows, part).filter(r => r.said == null && r.role !== 'Narrator' && r.role !== name);
 // Who reads the narration in `part` now, most lines first, as [name, lines]. `known` names who is known to tell the chapter.
-// Where a book marks no speech, a character's line may be something they say, so only those known to tell it count beside the Narrator.
 export function tellers(rows, part = rows, known = []) {
-  const n = new Map();
-  for (const r of narration(rows, part)) if (r.role) n.set(r.role, (n.get(r.role) || 0) + 1);
-  const all = [...n].sort((a, b) => b[1] - a[1]);
-  return speeches(rows).some(isSpeech) ? all : all.filter(([name]) => name === 'Narrator' || known.includes(name));
+  const n = new Map(), open = new Set(unsorted(rows, part));
+  for (const r of narration(rows, part)) if (r.role && (!open.has(r) || known.includes(r.role))) n.set(r.role, (n.get(r.role) || 0) + 1);
+  return [...n].sort((a, b) => b[1] - a[1]);
 }
-// The lines in `part` that change hands when `name` tells the story there. What characters say stays theirs.
+// The lines in `part` that change hands when `name` tells the story there. What characters say stays theirs, and so does what is unsorted.
 // A Narrator only speaks aloud as the “I” of the story. That is the person being named here, so those lines come along.
-export function retold(rows, part, name, known = []) {
-  const told = new Set(narration(rows, part)), by = new Set(tellers(rows, rows, known).map(x => x[0])), marked = speeches(rows).some(isSpeech);
-  return speeches(part).filter(r => r.role !== name && (r.role === 'Narrator' || told.has(r) && (r.role ? by.has(r.role) : marked)));
+export function retold(rows, part, name) {
+  const told = new Set(narration(rows, part)), open = new Set(unsorted(rows, part));
+  return speeches(part).filter(r => r.role !== name && (r.role === 'Narrator' || told.has(r) && !open.has(r)));
 }
 // Gives lines to whoever tells the story. Directions fit the voice they were written for, so they go too, unless you keep them.
 export function retell(rows, name, keep) {
@@ -218,7 +220,7 @@ function firstObject(s) {
   }
   return null;
 }
-const KEYS = 'id|word|say|why|name|role|notes|voices|voice_id|instructions|gap_ms|tags|text';
+const KEYS = 'kind|id|word|say|why|name|role|notes|voices|voice_id|instructions|gap_ms|tags|text';
 // Reads the fields one by one when quote marks or line breaks inside the text have broken the JSON.
 function looseObject(s) {
   const out = {};
@@ -429,6 +431,27 @@ function around(rows, batch, before, after) {
   return [wrap('previous_lines', all.slice(Math.max(0, from - before), from)), wrap('next_lines', all.slice(to, to + after))];
 }
 
+// Without quotation marks only the sense of a line tells narration from speech.
+const KINDS = `- This text has no quotation marks. Give the "kind" of every line: "speech" if a character says it aloud in the scene, "narration" if it is told to the reader, also when a character tells it as "I". Where a line holds both, go by the larger part.
+`;
+const noteKind = (row, x) => { const k = String(x?.kind || '').trim().toLowerCase(); if (k === 'speech' || k === 'narration') row.said = k === 'speech'; return row.said != null; };
+// Asks for the kind alone, in a script whose speakers are settled.
+export function kindPrompt(book, rows, batch) {
+  const [before, after] = around(rows, batch, 12, 4);
+  return `You are marking up an audiobook script. For every line inside <lines>, tell narration from speech.
+
+${KINDS}
+Reply with one JSON object per line and nothing else. Include every id:
+{"id":"${batch[0].id}","kind":"narration"}
+
+${DATA}
+${before}<lines>
+${batch.map(r => JSON.stringify({id: r.id, line: r.source})).join('\n')}
+</lines>
+${after}`;
+}
+export const applyKinds = (batch, got) => ({notes: [], missing: batch.filter(r => !noteKind(r, got.get(r.id)))});
+
 // Step 1: who says each line.
 // `told` names who tells this chapter, if that is known.
 export function speakerPrompt(book, rows, batch, told = []) {
@@ -442,9 +465,9 @@ ${told.length === 1 ? `- ${told[0]} tells this chapter. All narration and attrib
     : `- Narration and attributions such as "she said" belong to whoever tells the story at that point.${told.length ? ` In this chapter that is ${told.join(' or ')}.` : ''} Where a character tells it as "I", that is this character, for the narration as well as for what they say aloud. Where nobody in the story tells it, or the "I" has no name, it is Narrator.`}
 - Work out unattributed dialogue from the turns of the conversation and the lines around it.
 - If a character who is not listed speaks, give their name.
-
+${marked(rows) ? '' : KINDS}
 Reply with one JSON object per line and nothing else. Include every id:
-{"id":"${batch[0].id}","role":"Narrator"}
+{"id":"${batch[0].id}","role":"Narrator"${marked(rows) ? '' : ',"kind":"narration"'}}
 
 ${DATA}
 ${before}<lines>
@@ -470,6 +493,7 @@ export function applySpeakers(book, batch, got, told = []) {
     if (row.role !== role.name && row.instructions) { row.instructions = ''; bare(row); }
     row.role = role.name;
     row.who = true;
+    noteKind(row, got.get(row.id));
   }
   return {notes, missing};
 }
