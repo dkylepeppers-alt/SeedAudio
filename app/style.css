@@ -190,6 +190,10 @@ header:has(#job:not([hidden])) #title{display:none}
 .item small.why{display:flex;gap:6px;align-items:baseline;color:var(--act);margin-top:3px}.why svg{width:14px;height:14px;flex:none;align-self:flex-start;margin-top:3px}
 .item small.brief{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 
+/* pictures of scenes */
+.party{display:grid;gap:8px}.party>b{font-size:.875rem;font-weight:600;color:var(--soft)}.party .chip{gap:8px}.party .chip:not([aria-pressed=true]){background:var(--fill)}.party .chip small{color:inherit;opacity:.75}.party .chip svg{width:18px;height:18px}
+.thumb{position:relative;flex:none;width:52px;height:52px;display:grid;place-items:center;overflow:hidden;border-radius:12px;background:var(--fill);color:var(--soft)}.thumb .art,.shot .art{width:100%;height:100%;display:block}
+.shot{display:block;width:100%;aspect-ratio:3/2;padding:0;margin:14px 0 8px;overflow:hidden;border-radius:16px;background:var(--fill)}.reading .shot{aspect-ratio:1}.front{display:contents}@media(prefers-reduced-motion:no-preference){.front>.scene .art{animation:fade .6s ease}}.cover.scene{display:grid;place-items:center;background:var(--fill);color:var(--soft)}.cover.scene>svg{width:30%;height:30%}
 /* making a cover */
 .cover.titled::before{background:linear-gradient(#000b,#0000 62%)}
 .canvas{display:grid;justify-items:center}.canvas .cover{width:min(72vw,300px,46dvh)}.canvas.busy .cover::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,#0006 35%,#fff6 50%,#0006 65%) 100%/300%}
