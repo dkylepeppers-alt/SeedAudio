@@ -955,7 +955,8 @@ async function dropMade(x) {
 // The line it begins with is known by its number and its words, as numbers can move. If that line was deleted, the next one takes its place.
 function rowOf(c, v) {
   const on = r => !r.break && !r.cut, same = r => !v.text || r.source === v.text, i = c.rows.findIndex(r => r.id === v.line && same(r));
-  if (i < 0) return v.text && c.rows.find(r => on(r) && same(r)) || null;
+  // The same words elsewhere count only if they are there once, as nothing tells two of them apart.
+  if (i < 0) { const all = v.text ? c.rows.filter(r => on(r) && same(r)) : []; return all.length === 1 ? all[0] : null; }
   return c.rows.slice(i).find(on) || c.rows.slice(0, i).findLast(on) || null;
 }
 const quoted = (r, n = 60) => { const t = C.unquote(r.source); return `“${t.length > n ? t.slice(0, n).trimEnd() + '…' : t}”`; };
@@ -1011,7 +1012,9 @@ async function findScenes() {
   let found = 0;
   const job = await work('Finding scenes', async ({book: b, chapter: c, guide}) => {
     stage('Finding scenes', `Reading ${c.name}`);
-    const rows = C.speeches(c.rows), had = c.views || [], got = C.readMoments(await askWriter(C.guided(C.momentsPrompt(b, rows, had), guide)), b, rows, had);
+    const rows = C.speeches(c.rows), had = c.views || [];
+    if (!rows.length) return 'There are no lines to paint. Add text or bring deleted lines back.';
+    const got = C.readMoments(await askWriter(C.guided(C.momentsPrompt(b, rows, had), guide)), b, rows, had);
     if (!got.length) return had.length ? 'AI found no other moments to paint.' : 'AI found no moment to paint. Choose one yourself.';
     found = got.length;
     c.views = [...c.views || [], ...got.map(x => ({id: crypto.randomUUID(), ...x, text: rows.find(r => r.id === x.line).source}))];
@@ -1021,13 +1024,13 @@ async function findScenes() {
   if (job && found && chapter === job.chapter && !document.querySelector('dialog')) scenesSheet();
 }
 function scenesSheet() {
-  const c = chapter, at = v => { const r = rowOf(c, v); return r ? c.rows.indexOf(r) : Infinity; }, list = [...c.views || []].sort((a, b) => at(a) - at(b)), d = sheet('Scene pictures');
+  const c = chapter, empty = !lines().length, at = v => { const r = rowOf(c, v); return r ? c.rows.indexOf(r) : Infinity; }, list = [...c.views || []].sort((a, b) => at(a) - at(b)), d = sheet('Scene pictures');
   const find = btn(list.length ? 'Find more with AI' : 'Find scenes with AI', () => { d.shut(); briefScenes(); }, list.length ? 'wide' : 'wide strong', 'spark');
-  d.fill('Scene pictures', h('p', {className: 'soft'}, list.length ? 'They show while you listen and read along, each from its own line on.' : 'Paint moments of this chapter. They show while you listen and read along, and your characters can look like their own pictures.'),
+  d.fill('Scene pictures', h('p', {className: 'soft'}, empty ? 'This chapter has no lines right now. Add text or bring deleted lines back to paint more.' : list.length ? 'They show while you listen and read along, each from its own line on.' : 'Paint moments of this chapter. They show while you listen and read along, and your characters can look like their own pictures.'),
     list.length > 0 && h('div', {className: 'group'}, list.map(v => {
       const made = still(v.made), file = have.has(v.file) ? v.file : made.at(-1)?.file, r = rowOf(c, v);
       return listRow(h('span', {className: 'thumb'}, file ? shot(file) : icon('image')), sceneName(c, v), [painting.has(`scene ${book.id} ${v.id}`) ? 'Being painted' : have.has(v.file) ? '' : made.length ? 'Not in use yet' : 'Not painted yet', r && v.name && quoted(r)].filter(Boolean).join(' · '), () => { d.shut(); openScene(v, scenesSheet); });
-    })), find, btn('Choose a moment yourself', () => { d.shut(); pickLine(r => paintLine(r, scenesSheet)); }, 'wide', 'plus'));
+    })), !empty && find, !empty && btn('Choose a moment yourself', () => { d.shut(); pickLine(r => paintLine(r, scenesSheet)); }, 'wide', 'plus'));
 }
 function titleSheet() {
   const b = book, title = h('input', {value: b.title, autocomplete: 'off'}), author = h('input', {value: b.author || '', autocomplete: 'off', placeholder: 'Shown in audiobook players'});
@@ -1888,9 +1891,14 @@ function textSheet() {
     let n = Math.max(0, ...gone.map(r => +r.id.slice(1) || 0));
     for (const r of fresh.rows) if (r.id) r.id = 't' + String(++n).padStart(4, '0');
     for (const k of ['cast', 'words', 'figures', 'figuresTold', 'notes', 'redone', 'retagged', 'chat', 'scenes', 'ideas', 'voiceModel']) delete c[k];
+    // Scene pictures stay with the words they were made for. Words that come more than once are matched in their order.
+    // Where it is not clear which one is meant, the picture waits until you place it.
+    const last = c.rows.slice(-C.split(c.source).length);
+    for (const v of c.views || []) {
+      const [was, now] = [last, fresh.rows].map(rows => rows.filter(r => !r.break && r.source === v.text)), n = was.findIndex(r => r.id === v.line);
+      v.line = (n < 0 ? now.length === 1 && now[0] : was.length === now.length && now[n])?.id || '';
+    }
     Object.assign(c, {source: fresh.source, rows: [...gone, ...fresh.rows]});
-    // Scene pictures stay with the words they were made for, and wait for a new place if those are gone.
-    for (const v of c.views || []) v.line = fresh.rows.find(r => r.source === v.text)?.id || '';
     await S.put('books', b.id, b); typed.done(); d.shut(); go('cast');
   }, 'main'));
 }

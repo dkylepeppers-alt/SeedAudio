@@ -1237,6 +1237,43 @@ def a_painted_scene_moves_with_whoever_is_there():
 
 
 @check
+def scenes_know_their_place_in_new_text():
+    b = posed("Mara", "Tom")
+    texts = ["Yes.", "Rain fell.", "Yes.", "Gone for good.", "Twice."]
+    b["chapters"] = [chap("c", "One", [row(i + 1, t) for i, t in enumerate(texts)], views=[{"id": f"v{i}", "line": f"t{i + 1:04}", "text": t, "name": f"Scene {i}", "who": []} for i, t in enumerate(texts)])]
+    b["chapters"][0]["source"] = "\n\n".join(texts)
+    a = App([b])
+    p = a.p
+    places = lambda: [v["line"] for v in a.books()[0]["chapters"][0]["views"]]
+    empty = """const b = (await get('books'))[0]; for (const r of b.chapters[0].rows) if (r.id) r.cut = true; await put('books', b.id, b);"""
+    def renew(text):
+        a.db(empty)
+        a.reload()
+        press(p, "^Write new text")
+        p.locator("dialog textarea").fill(text)
+        tap(p, "Save")
+        p.locator("dialog").wait_for(state="detached")
+    a.db(empty)
+    a.reload()
+    enter(p)
+    # Without a line there is nothing to look for, and nothing that could fail.
+    tap(p, "More")
+    press(p, "^Scene pictures")
+    p.get_by_text("This chapter has no lines right now").wait_for()
+    assert p.get_by_role("button", name=re.compile("^Find more with AI|^Choose a moment")).count() == 0
+    tap(p, "Close")
+    # Each of two equal lines keeps its own picture. Words that are gone, or there more often than before, wait for you.
+    renew("Yes.\n\nYes.\n\nRain fell.\n\nTwice.\n\nTwice.")
+    assert places() == ["t0006", "t0008", "t0007", "", ""], places()
+    # The next new text counts only the lines of the last one.
+    renew("Rain fell.\n\nYes.\n\nMore.\n\nYes.\n\n***\n\nTwice.\n\nTwice.")
+    assert places() == ["t0012", "t0011", "t0014", "", ""], places()
+    got = p.evaluate("""async () => { const C = await import('./core.js'), c = {name: 'One', source: 'Mara waits.', rows: [{id: 't0001', role: 'Mara', source: 'Mara waits.'}, {break: '***'}, {id: 't0002', role: 'Tom', source: 'Tom too.'}]};
+      return [C.sceneText(c, undefined), C.present({roles: [{name: 'Mara'}, {name: 'Tom'}]}, c, undefined)]; }""")
+    assert ">>>" not in got[0] and "Mara waits." in got[0] and got[1] == []
+
+
+@check
 def one_lookup_tells_what_a_spicy_model_takes():
     a = App([posed("Mara")])
     p = a.p

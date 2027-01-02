@@ -702,7 +702,7 @@ ${text || 'There is no text yet. Go by the title.'}
 
 // The text around one line, which is marked. Without the line, the chapter as far as it fits.
 export function sceneText(chapter, line, before = 7000, after = 4000) {
-  const rows = chapter.rows.filter(r => !r.cut || r.id === line), i = rows.findIndex(r => r.id === line), text = list => list.map(r => r.break ? '* * *' : r.source).join('\n');
+  const rows = chapter.rows.filter(r => !r.cut || r.id === line), i = line ? rows.findIndex(r => r.id === line) : -1, text = list => list.map(r => r.break ? '* * *' : r.source).join('\n');
   return i < 0 ? digest({chapters: [chapter]}, before + after) : `${text(rows.slice(0, i)).slice(-before)}\n>>> ${rows[i].source} <<<\n${text(rows.slice(i + 1)).slice(0, after)}`.trim();
 }
 // A moment of a chapter, described for an AI that paints from words.
@@ -760,7 +760,7 @@ export function readMoments(reply, book, rows, had = []) {
 }
 // Who is likely in the picture of a line: whoever speaks right there, or is named in it.
 export function present(book, chapter, line) {
-  const rows = chapter.rows.filter(r => !r.cut || r.id === line), i = rows.findIndex(r => r.id === line), near = [], row = rows[i];
+  const rows = chapter.rows.filter(r => !r.cut || r.id === line), i = line ? rows.findIndex(r => r.id === line) : -1, near = [], row = rows[i];
   if (!row) return [];
   for (const step of [-1, 1]) for (let k = i + step; near.length < (step < 0 ? 3 : 6) && rows[k] && !rows[k].break; k += step) near.push(rows[k]);
   const text = [row, ...near].map(r => r.source).join('\n');
