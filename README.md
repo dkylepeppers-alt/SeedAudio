@@ -24,11 +24,12 @@ If a recording is interrupted, record again. Finished lines are kept. With Spicy
 - **Made for your voices:** directions and tags are written for the voice model you chose. Each voice gets tags from its own maker’s list. ElevenLabs, Fish Audio and Inworld take tags in plain language, ElevenLabs can make a sound as it speaks, such as “[door slams]”, and Eleven v4 reads exact sounds in IPA.
 - **Words in brackets** in your manuscript, such as a sign that says “[keep out]”, are read aloud. Only cues that voices know, such as “[sighs]”, are performed.
 - **More tags:** **Tools > Tags** on the Script tab runs an optional second pass over the tags only. It adds more, or chooses them all again.
+- **One character at a time:** to change how one character or the narrator is performed, open **Direct the script again > Only one character** in the chapter menu. You can also show one speaker on the Script tab and tap **Direct again**, or start from **Edit character**. Say what should be different. Everyone else keeps their directions and recordings.
 - **The wand** beside a box improves what you wrote, or writes it for you.
 - **Favorites:** star the voices you like and they come first, in the list and in AI casting.
 - **ElevenLabs’ Voice Library:** with a NanoGPT model that takes any ElevenLabs voice, such as Eleven v4, tap **Search ElevenLabs voices** in a character’s voice list. Search, filter by voice, age, accent, language and more, hear the free previews, and save the ones you like. It needs an ElevenLabs key, which is used only for searching. NanoGPT still does the recording.
 - **Your own voices:** in a character’s voice list, tap **Add a voice by its ID** to keep a voice the list does not have, such as one from ElevenLabs’ Voice Library or a clone your service made. Give it a name and say how it sounds. It stays in the list, and AI can suggest it. The service decides which IDs it accepts.
-- **Going back:** lines you delete can be brought back, and a script that was directed again can be switched to the version before.
+- **Going back:** lines you delete can be brought back, and a script that was directed again can be switched to the version before. After directing one character, only their lines switch.
 
 ## Sounds
 

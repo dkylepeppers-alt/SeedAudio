@@ -374,6 +374,13 @@ export const needsDirection = r => r.role && !r.instructions;
 function around(rows, batch, before, after) {
   const all = speeches(rows), text = r => `${r.role || '?'}: ${r.source}`;
   const from = all.indexOf(batch[0]), to = all.indexOf(batch.at(-1)) + 1;
+  // Lines picked from all over a chapter, such as those of one character, are shown in their place in the scene.
+  if (to - from > batch.length) {
+    const mine = new Set(batch), near = new Set(), a = Math.ceil(before / 2), z = Math.ceil(after / 2);
+    all.forEach((r, i) => { if (mine.has(r)) for (let k = Math.max(0, i - (i === from ? before : a)); k <= Math.min(all.length - 1, i + (i === to - 1 ? after : z)); k++) near.add(k); });
+    const told = [...near].sort((x, y) => x - y).map((k, n, list) => (n && list[n - 1] < k - 1 ? '…\n' : '') + (mine.has(all[k]) ? `(${all[k].id}) ` : '') + text(all[k]));
+    return [`The scene around them. Work only on the lines with an id. The others are there so you can follow what happens.\n<scene>\n${told.join('\n')}\n</scene>\n`, ''];
+  }
   const wrap = (tag, list) => list.length ? `<${tag}>\n${list.map(text).join('\n')}\n</${tag}>\n` : '';
   return [wrap('previous_lines', all.slice(Math.max(0, from - before), from)), wrap('next_lines', all.slice(to, to + after))];
 }
@@ -623,6 +630,7 @@ const JOBS = {
   cast: ['find the characters and give each one a voice', 'age, accent and temperament of the characters, who must sound different from whom, and names that belong to the same person'],
   words: ['find words a voice could mispronounce and respell them', 'names, places and foreign words, how they are said, and what to leave alone'],
   direct: ['work out who says each line and direct how it is spoken', 'the mood and pace of the scenes, where tension rises and falls, and how characters feel toward each other'],
+  only: ['direct again how one character speaks their lines, while everyone else stays as they are', 'their temperament, pace and accent, how their mood changes from scene to scene, and how sparing to be with sighs and laughs'],
   tags: ['add performance tags such as sighs, laughs, whispers and changes of tone', 'which reactions suit the characters, where they matter, and how sparing to be'],
   sounds: ['choose background sound for the scenes and a few sound effects', 'the places and weather, the mood the sound should carry, moments that deserve an effect, and where silence is stronger'],
   cover: ['describe the cover picture of this audiobook for an image model', 'the one scene, object or figure that stands for the story, the art style, the colors and light, the mood, and what to leave out'],

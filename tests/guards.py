@@ -1326,6 +1326,126 @@ def made_covers_come_back_from_a_backup():
     assert a.books()[0]["titled"]
 
 
+CLIP = "let held = ''; Object.defineProperty(navigator, 'clipboard', {value: {writeText: async x => { held = x; }, readText: async () => held}});"
+
+
+def duet(**more):
+    """Ann and Bo talk all over a chapter, with narration in between."""
+    who = ["Narrator", "Ann", "Bo", "Narrator", "Narrator", "Narrator", "Narrator", "Narrator", "Narrator", "Narrator", "Ann", "Narrator"]
+    rows = [row(i + 1, f"“Word {i + 1} here.”" if x != "Narrator" else f"Night number {i + 1} came.", role=x, who=True) for i, x in enumerate(who)]
+    b = book("b", "Signal", [chap("c", "One", rows, voiceModel={"name": "Another Voice", "can": "[]"}, guide={"direct": "A cold, windy night."}, **more)])
+    b["roles"] += [{"name": "Ann", "notes": "Dry.", "voice_id": "joanne_en"}, {"name": "Bo", "notes": "Loud.", "voice_id": "adrian_en"}]
+    return b
+
+
+@check
+def one_character_is_directed_alone():
+    a = App([duet()])
+    p = a.p
+    a.record()
+    one = lambda: a.books()[0]["chapters"][0]
+    how = lambda: {r["id"]: r["instructions"] for r in one()["rows"]}
+    was = how()
+    enter(p, tab="script")
+    tap(p, "More")
+    press(p, "^Direct the script again")
+    snap(p, "direct-menu")
+    press(p, "^Only one character")
+    p.get_by_role("button", name=re.compile("Narrator ?9 lines")).wait_for()
+    snap(p, "direct-who")
+    press(p, "Ann ?2 lines")
+    p.get_by_role("heading", name="Direct Ann again").wait_for()
+    p.get_by_text("2 recorded lines would need recording again").wait_for()
+    p.get_by_text("still counts: “A cold, windy night.”").wait_for()
+    box = p.get_by_label("Guidance for the AI (optional)")
+    assert box.input_value() == ""
+    box.fill("Far more tired.")
+    snap(p, "direct-one")
+    a.fake.prompts.clear()
+    tap(p, "Start")
+    message(p, "New directions for Ann.")
+    snap(p, "direct-done")
+    assert how() == {**was, "t0002": "Read this calmly.", "t0011": "Read this calmly."}, how()
+    # The AI hears both wishes, and sees the lines in their scene but is asked for Ann's alone.
+    (asked,) = a.fake.prompts
+    assert "A cold, windy night." in asked and "For Ann, which comes first where the two differ: Far more tired." in asked
+    assert re.findall(r'^\{"id":"(t\d+)",.*"line"', asked, re.M) == ["t0002", "t0011"]
+    assert "(t0011) Ann: “Word 11 here.”" in asked and "Bo: “Word 3 here.”" in asked and "Night number 10 came." in asked and "Night number 6 came." not in asked
+    c = one()
+    # The rest of the script is still written for the other voice model, and what was asked of Ann stays hers.
+    assert c["voiceModel"]["name"] == "Another Voice" and c["guide"]["direct"] == "A cold, windy night." and [x["id"] for x in c["redone"]] == ["t0002", "t0011"]
+    # Going back leaves alone what was changed for someone else since then.
+    a.db("const [b] = await get('books'); b.chapters[0].rows[2].instructions = 'By hand.'; await put('books', 'b', b);")
+    a.reload()
+    tap(p, "More")
+    press(p, "^Direct the script again")
+    press(p, "^Switch to the version before ?For the 2 lines directed last")
+    message(p, "The other version of the script is back.")
+    assert how() == {**was, "t0003": "By hand."}
+    # The same from the script, while it shows one character.
+    press(p, "^All lines")
+    press(p, "^Bo ?1 line")
+    snap(p, "direct-chip")
+    tap(p, "Direct again")
+    p.get_by_role("heading", name="Direct Bo again").wait_for()
+    assert p.get_by_label("Guidance for the AI (optional)").input_value() == ""
+    tap(p, "Close")
+    # And from the character, which saves what was typed there and keeps the guidance under a new name.
+    p.locator('[data-tab="cast"]').click()
+    p.get_by_label("Edit Ann", exact=True).click()
+    p.get_by_label("Name").fill("Anna Lee")
+    p.get_by_label("How they sound").fill("Worn out.")
+    snap(p, "direct-editor")
+    press(p, "^Direct their lines again")
+    p.get_by_role("heading", name="Direct Anna Lee again").wait_for()
+    assert p.get_by_label("Guidance for the AI (optional)").input_value() == "Far more tired."
+    a.fake.prompts.clear()
+    # Closing the app in the middle does not turn it into the whole chapter.
+    a.fake.hold = True
+    tap(p, "Start")
+    until(p, lambda: a.fake.held)
+    a.fake.hold = False
+    a.reload()
+    tap(p, "Continue")
+    message(p, "New directions for Anna Lee.")
+    assert "- Anna Lee: Worn out." in a.fake.prompts[-1] and "Far more tired." in a.fake.prompts[-1]
+    assert how() == {**was, "t0002": "Read this calmly.", "t0003": "By hand.", "t0011": "Read this calmly."}
+
+
+@check
+def one_character_is_directed_in_a_chat_app():
+    a = App([duet()], init=CLIP)
+    p = a.p
+    how = lambda: [r["instructions"] for r in a.books()[0]["chapters"][0]["rows"]]
+    enter(p, tab="script")
+
+    def again(choice):
+        tap(p, "More")
+        press(p, "^Use a chat app")
+        press(p, "^Direct the script")
+        press(p, choice)
+
+    def reply(*ids):
+        tap(p, "Copy the request")
+        p.get_by_role("button", name="Copied ✓").wait_for()
+        text = p.evaluate("navigator.clipboard.readText()")
+        p.get_by_placeholder("Paste the whole reply here").fill("\n".join(json.dumps({"id": i, "instructions": "Hoarse.", "gap_ms": 200, "tags": []}) for i in ids))
+        press(p, "^Use reply")
+        return re.findall(r'^\{"id":"(t\d+)",.*"line"', text, re.M)
+
+    again("^Only one character")
+    press(p, "Ann ?2 lines")
+    assert reply("t0002") == ["t0002", "t0011"]
+    message(p, "1 line still to direct.")
+    again("^Carry on ?1 line left from last time for Ann")
+    assert reply("t0011") == ["t0011"]
+    message(p, "New directions for Ann.")
+    c = a.books()[0]["chapters"][0]
+    assert [i for i, x in enumerate(how()) if x == "Hoarse."] == [1, 10] and "chat" not in c and c["voiceModel"]["name"] == "Another Voice"
+    tap(p, "Undo")
+    message(p, "The other version of the script is back.")
+    assert set(how()) == {"Calm."}
+
 
 def main(names):
     wanted = [c for c in CHECKS if not names or c.__name__ in names]
