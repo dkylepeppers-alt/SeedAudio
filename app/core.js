@@ -626,12 +626,13 @@ const JOBS = {
   tags: ['add performance tags such as sighs, laughs, whispers and changes of tone', 'which reactions suit the characters, where they matter, and how sparing to be'],
   sounds: ['choose background sound for the scenes and a few sound effects', 'the places and weather, the mood the sound should carry, moments that deserve an effect, and where silence is stronger'],
   cover: ['describe the cover picture of this audiobook for an image model', 'the one scene, object or figure that stands for the story, the art style, the colors and light, the mood, and what to leave out'],
+  person: ['describe how one character looks for an image model', 'age, build, face, hair, clothes that suit the time and place, one detail that gives them away, and the art style'],
 };
-export function guidePrompt(book, chapter, kind, note) {
-  const [job, about] = JOBS[kind], here = kind === 'cover' ? 'book' : 'chapter', cast = book.roles.filter(r => r.notes).map(r => `- ${r.name}: ${r.notes}`).join('\n');
+export function guidePrompt(book, chapter, kind, note, name) {
+  const [job, about] = JOBS[kind], here = ['cover', 'person'].includes(kind) ? 'book' : 'chapter', cast = book.roles.filter(r => r.notes).map(r => `- ${r.name}: ${r.notes}`).join('\n');
   return `You help someone produce an audiobook. Another AI is about to ${job}. Write the guidance it should follow in this ${here}.
 
-${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep everything it asks for and add no wishes that go against it. Make it clearer, more specific to this ${here} and easier to act on.` : `The user has written nothing yet. Suggest what would serve this ${here} best.`}
+${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep everything it asks for and add no wishes that go against it. Make it clearer, more specific to this ${here} and easier to act on.` : `The user has written nothing yet. Suggest what would serve this ${here} best.`}${name ? `\nIt is only about this character: ${JSON.stringify(name)}.` : ''}
 Useful things to cover: ${about}.
 ${cast ? `\nThe characters so far:\n${cast}\n` : ''}
 Write two to four plain sentences under 500 characters, as requests to the AI. Name real characters, places and moments from the ${here}. Never ask for changes to the text. Do not use square brackets.
@@ -651,11 +652,12 @@ export function digest(book, size = 48000) {
 }
 // The cover, described for an AI that paints from words. `note` is a description to improve, `tried` are ones to get away from.
 export function coverPrompt(book, note, tried = [], most = 900) {
+  const looks = book.roles.filter(r => r.look?.file).map(r => [r.name, lookOf(r)]).filter(x => x[1]).slice(0, 8).map(([n, x]) => `- ${n}: ${JSON.stringify(x)}`).join('\n');
   const cast = book.roles.filter(r => r.notes && r.name !== 'Narrator').slice(0, 20).map(r => `- ${r.name}: ${r.notes}`).join('\n'), text = digest(book);
   return `You are the art director of a publishing house. Describe the cover picture of an audiobook, for an AI that paints pictures from words.
 
 Title: ${JSON.stringify(book.title)}
-${cast ? `\nHow the characters sound, which may hint at who they are:\n${cast}\n` : ''}
+${cast ? `\nHow the characters sound, which may hint at who they are:\n${cast}\n` : ''}${looks ? `\nHow some characters look, as the user has pictured them. If one of them is on the cover, describe them the same way:\n${looks}\n` : ''}
 ${note ? `The user's description: ${JSON.stringify(note)}\nKeep the picture they ask for. Make it clearer, more vivid and easier to paint.` : `Choose the one image that captures the story and makes someone want to hear it. Keep to what the text says about people, places and time. Never give away the ending.${tried.length ? `\nThese were tried already. Find a clearly different idea:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
 
 - One strong focal point with a simple composition, still clear when it is as small as a thumbnail.
@@ -673,6 +675,61 @@ Reply with only this JSON:
 ${DATA}
 <book>
 ${text || 'There is no text yet. Go by the title.'}
+</book>`;
+}
+
+// What the picture a character wears was made from. A picture of your own has no words.
+const lookOf = r => r.look?.made?.find(x => x.file === r.look.file)?.text || '';
+// The parts of a book that tell about one character: every paragraph that names them, with its neighbors. All of it if it is short.
+export function passages(book, name, size = 48000) {
+  const all = book.chapters.filter(c => c.source.trim()), skip = new Set(['the', 'and', 'mrs', 'miss', 'sir', 'lady', 'lord', 'old', 'young', 'von', 'van', 'del', 'dr', 'mr', 'ms', 'st']);
+  const words = (name.match(/[\p{L}\p{N}]{2,}/gu) || []).filter(w => !skip.has(w.toLowerCase()) && (w.length > 2 || w[0] === w[0].toUpperCase()));
+  if (name === 'Narrator' || !words.length || all.reduce((n, c) => n + c.source.length, 0) <= size) return digest(book, size);
+  const named = RegExp(`(?<![\\p{L}\\p{N}])(${words.join('|')})(?![\\p{L}\\p{N}])`, 'u'), out = [];
+  let left = size;
+  for (const c of all) {
+    const parts = c.source.split(/\n+/).map(x => x.trim()).filter(Boolean), near = new Set(parts.flatMap((x, i) => named.test(x) ? [i - 1, i, i + 1] : [])), got = [];
+    let last = -1;
+    // Headings and marks count toward the size too.
+    for (const [i, x] of parts.entries()) if (near.has(i) && left > 0) {
+      const y = ((got.length ? i === last + 1 ? '\n' : '\n[…]\n' : `# ${c.name}\n`) + x).slice(0, left);
+      got.push(y); left -= y.length; last = i;
+    }
+    if (got.length) { out.push(got.join('')); left -= 2; }
+  }
+  return out.join('\n\n') || digest(book, size);
+}
+// How much of a character a picture shows. The app adds this to the description, so another choice keeps the same look.
+export const FRAMES = {
+  chest: ['Chest up', 'Shown from the chest up, facing the viewer. The head is in the middle of the upper half, with a little space above it.'],
+  knees: ['Knees up', 'Shown from the knees up, standing and facing the viewer. The figure is centered and fills the height of the picture, with the head just below the top edge.'],
+};
+// How one character looks, described for an AI that paints from words.
+export function personPrompt(book, role, note, tried = [], most = 900) {
+  const others = book.roles.filter(r => r !== role && r.look?.file).map(lookOf).filter(Boolean).slice(0, 4).map(x => '- ' + JSON.stringify(x)).join('\n');
+  return `You are the character designer for a book. Describe how one character looks, for an AI that paints pictures from words. The picture is the reference for this character, so it has to show clearly who they are.
+
+Book: ${JSON.stringify(book.title)}
+Character: ${JSON.stringify(role.name)}${role.notes ? `\nHow they sound, which may hint at who they are: ${role.notes}` : ''}${role.name === 'Narrator' ? '\nIf the narrator is a person in the story, show that person. If not, show a storyteller who fits this book.' : ''}
+${others ? `\nOther characters of this book were described like this. Use the same art style, light and background, and make this one easy to tell apart:\n${others}\n` : ''}
+${note ? `The user's description: ${JSON.stringify(note)}\nKeep the character they ask for. Make it clearer, more vivid and easier to paint.` : `Everything the text says about their looks counts: age, build, face, hair, skin, clothes. Where it is silent, choose what fits their part in the story, its time and its place, and be specific. Show them as they are when we first meet them, and never give away what happens later.${tried.length ? `\nThese were tried already. Keep to the text, and find a clearly different look for the rest:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
+
+- Only this character. Do not say how close they are or how much of them is in the picture: that is added to your description.
+- A plain, quiet background and even light, so the face and clothes are easy to see.
+- Start with the age and kind of person or creature. Then the face, hair, build, clothes down to the knees, and one detail that gives them away.
+- Name the art style, and choose it to suit the genre${others ? ' and the other characters' : ''}.
+- The painter has not read the book. Describe everyone by how they look, never by name.
+- No names of living artists, actors, brands or other books.
+- End with: One figure only. No text, letters, logos, frames or borders.
+
+Write one paragraph of plain sentences under ${Math.max(200, most)} characters. No square brackets.
+
+Reply with only this JSON:
+{"id":"person","instructions":"..."}
+
+${DATA}
+<book>
+${passages(book, role.name) || 'There is no text yet. Go by the title and the name.'}
 </book>`;
 }
 

@@ -196,3 +196,6 @@ header:has(#job:not([hidden])) #title{display:none}
 .strip{display:flex;overflow-x:auto;scrollbar-width:none}.strip button{flex:none;width:64px;min-height:0}
 @media(prefers-reduced-motion:no-preference){.canvas.busy .cover::after{animation:slide 2.4s linear infinite}}
 .pair{align-items:stretch}
+.face img{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover}.face .badge{z-index:1}
+.role .tools{grid-column:2/-1;margin-top:6px;gap:8px;flex-wrap:nowrap;align-items:center}.role .tools .voice{margin:0;min-width:0}.role .look{flex:none;background:var(--fill);border-radius:50%}
+.cover.person{display:grid;place-items:center;background:oklch(53% .13 var(--r));color:#fff;font:600 34cqi/1 Figtree,sans-serif}

@@ -208,7 +208,7 @@ class Fake:
         self.chapter, self.asked, self.cast_prompt, self.voices_prompt = False, [], "", ""
         self.hold, self.held, self.drop, self.fail = False, [], 0, True
         self.stall, self.retagged, self.lists, self.prompts = None, [], 0, []
-        self.covers, self.painted, self.cut, self.stuck = [], [], False, None
+        self.covers, self.people, self.painted, self.cut, self.stuck = [], [], [], False, None
 
     def __call__(self, route):
         req = route.request
@@ -291,6 +291,9 @@ class Fake:
             if "art director of a publishing house" in prompt:
                 self.covers.append(prompt)
                 return say(json.dumps({"id": "cover", "instructions": f"A lone lighthouse at dusk, idea {len(self.covers)}. No text."}))
+            if "character designer for a book" in prompt:
+                self.people.append(prompt)
+                return say(json.dumps({"id": "person", "instructions": f"A weathered woman in a yellow raincoat, look {len(self.people)}. Watercolor."}))
             if "Describe how one character sounds" in prompt:
                 self.polish = prompt
                 return say('{"id":"role","instructions":"Low, weathered and unhurried."}')

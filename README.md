@@ -10,7 +10,7 @@ Turn your writing into a full-cast audiobook from your phone.
 
 1. **Add your text:** tap **Start a book** and paste a chapter, or open a whole book: EPUB, Word or text. The app splits it into chapters and you tick the ones to add.
 2. **Prepare with AI:** one tap finds the characters, respells tricky words, works out who says each line, chooses a voice for everyone and directs the performance. Your words never change. You can add a wish in your own words, such as “Mara is Scottish and dry”.
-3. **Cast and Script:** hear any voice, change it, and tap a line to change who says it and how. Play single lines, show only one character or what still needs work, and compare takes of a line.
+3. **Cast and Script:** hear any voice, change it, and tap a line to change who says it and how. Play single lines, show only one character or what still needs work, and compare takes of a line. Tap the picture frame beside a voice and AI describes that character from your book and paints them, from the chest or the knees up, or use a picture of your own. It becomes their face in the app, and covers describe them the same way.
 4. **Sounds:** add a background or an effect, if you like.
 5. **Cover:** in the book menu, **Change the cover > Make one with AI** reads your book, describes a cover and paints it. Add a wish of your own, edit the description, re-roll the same one or ask for a new idea. Every cover you make is kept, and the app can set the title on it.
 6. **Listen:** record a short sample, about a minute with as many of your voices as it can hold, then the whole chapter. The finished chapter opens in the player and is put together again by itself after a change. The player keeps your place and speed, carries on into the next chapter, has a sleep timer, and shows the text as it is read. Save or share a chapter, or the whole book as one MP3 with its cover and chapter marks.
@@ -45,7 +45,7 @@ The app has no favorites. The first time a job needs a model, you choose a servi
 | Writer, for casting and directing | [SpicyAPI](https://spicyapi.ai), [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), OpenAI, Google Gemini, or any OpenAI-compatible service |
 | Voices | SpicyAPI, NanoGPT, OpenRouter, OpenAI, or any service with an OpenAI-compatible speech endpoint |
 | Sounds and music | SpicyAPI, NanoGPT |
-| Covers | SpicyAPI, NanoGPT, OpenRouter, OpenAI, Google Gemini, or any service with an OpenAI-compatible image endpoint |
+| Covers and character pictures | SpicyAPI, NanoGPT, OpenRouter, OpenAI, Google Gemini, or any service with an OpenAI-compatible image endpoint |
 
 The list is the same for every job. It shows prices where the service publishes them, what a NanoGPT subscription covers, and has search, sorting and filters for everything the service tells about its models.
 
@@ -59,7 +59,7 @@ The app asks for a service's key the first time it is needed. It encrypts each k
 
 Books, recordings and keys stay in your browser, and text goes only to the services you choose. Clearing the site's data would delete them, so the app can keep a copy for you: choose a folder once, and every recording, script and finished chapter is saved there by itself. On a phone whose browser cannot open folders, the copies go to Downloads instead, after each job. A browser does not say whether a download arrived, so **Settings > Automatic saving** can send the last files again. If your phone takes the permission back, your next tap asks for it again and saving carries on. **Settings > Automatic saving > Save to Downloads instead** needs no folder permission. **Restore backup** brings everything back. If a backup came in several parts, choose them together. The app says so when one is missing. Keys are never part of a backup.
 
-The book menu shows what each book has cost so far, including the AI writing. **Settings > Storage** clears earlier takes, unused sounds and unused covers.
+The book menu shows what each book has cost so far, including the AI writing. **Settings > Storage** clears earlier takes, unused sounds and unused pictures.
 
 ## Updates
 
