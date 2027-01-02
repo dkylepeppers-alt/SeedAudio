@@ -1911,6 +1911,7 @@ def made_covers_come_back_from_a_backup():
     press(p, "^Clear unused pictures")
     tap(p, "Delete")
     until(p, lambda: pictures() == 1, "The cleared cover is still in the folder")
+    until(p, lambda: not p.evaluate("async () => (await import('./keep.js')).state.busy"), "Saving did not end")
     a.reload()
     made = a.books()[0]["made"]
     p.evaluate("""async file => { const S = await import('./store.js'); await S.del('audio', file); await S.del('books', 'b'); }""", made)
