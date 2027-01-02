@@ -127,6 +127,31 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   const play = [['Narrator', 'It was a long and quiet night at the light.'], ['Bo', '“Yes.”'], ['Ann', '“I have waited here for eleven years, and you say yes?”'], ['Bo', '“Yes.”'], ['Cy', '“Hm.”']].map(([role, source], i) => ({id: 't000' + (i + 1), role, source}));
   same(C.castWeight(play).map(x => x.name).join(), 'Ann,Narrator,Bo,Cy');
   same([...C.castWeight(play)[0].with][0].join(), 'Bo,2');
+  // Narration is what stands outside quotation marks. The later pieces of a long speech belong to the speech, and a book without marks leaves dialogue alone.
+  const rant = C.speeches(C.split('“' + 'I went on and on about it. '.repeat(60).trim() + '” Then I slept.')).map((r, i, all) => ({...r, role: i < all.length - 1 ? 'Bo' : 'Narrator'}));
+  same(rant.length > 2 && C.narration(rant).map(r => r.source).join('|'), 'Then I slept.');
+  same(C.retold(rant, rant, 'Ann').length, 1);
+  // Another quotation inside does not end the speech, and neither does deleting its first piece. Half a speech is still speech.
+  const inner = [{role: 'Bo', source: '“' + 'a'.repeat(880) + ' ‘never.’'}, {role: 'Bo', source: 'b'.repeat(60) + '”'}, {role: 'Narrator', source: 'He left.'}];
+  for (const rows of [inner, [{...inner[0], cut: true}, ...inner.slice(1)]]) same(C.narration(rows).map(r => r.source).join('|'), 'He left.');
+  same(C.narration(inner, [inner[1]]).length, 0);
+  // Without marks, whoever talks most is not taken for the teller, unless they are known to be.
+  const me0 = [{id: 't0001', role: null, source: '“Hi.”'}];
+  const plain = [['Bo', 'Go now.'], ['Bo', 'Go.'], ['Narrator', 'It rained.']].map(([role, source]) => ({role, source}));
+  same(C.retold(plain, plain, 'Ann').map(r => r.source).join('|'), 'It rained.');
+  // Once it is known which lines are spoken, the rest moves too.
+  same(C.unsorted(plain, plain, 'Ann').length + ',' + C.unsorted(plain, plain, 'Bo').length, '2,0');
+  const sorted = plain.map((r, i) => ({...r, id: 't000' + (i + 1)}));
+  same(C.applyKinds(sorted, C.readLines('{"id":"t1","kind":"narration"}\n{"id":"t2","kind":"speech"}')).missing.map(r => r.id).join(), 't0003');
+  same(C.retold(sorted, sorted, 'Ann').map(r => r.id).join(), 't0001,t0003');
+  if (!C.speakerPrompt({roles: []}, sorted, sorted).includes('"kind":"narration"}') || C.speakerPrompt({roles: []}, me0, me0).includes('"kind"')) throw Error('The kind is asked for where nothing marks speech');
+  // A Narrator who speaks aloud is the “I” of the story, so their words go to the name they get.
+  const me = [['Narrator', 'I waited.'], ['Narrator', '“Come in,”'], ['Bo', '“No.”']].map(([role, source]) => ({role, source}));
+  same(C.retold(me, me, 'Ann').length, 2);
+  const dashes = [['Narrator', 'It rained.'], ['Narrator', 'Hard.'], ['Bo', '— Go.']].map(([role, source]) => ({role, source}));
+  same(C.retold(dashes, dashes, 'Ann').map(r => r.source).join('|'), 'It rained.|Hard.');
+  same(C.readCast('{"told_by":["Ann"],"roles":[{"name":"Ann","notes":""}]}').told.join(), 'Ann');
+  same(C.readCast('{"roles":[{"name":"Ann","notes":""}]}').told.length, 0);
   const troupe = {pronunciation: {}, roles: ['Cy', 'Bo', 'Ann', 'Narrator'].map(name => ({name, notes: '', voice_id: name === 'Narrator' ? 'george' : null}))}, ids = new Set(['george', 'sarah', 'brian', 'will']);
   const vp = C.voicesPrompt(troupe, play, ['Cy', 'Bo', 'Ann'], [...ids].map(id => P.voiceInfo(id, null, 'elevenlabs/eleven-v4')), new Set(['will']));
   for (const x of ['george | Male | Middle-aged | British | Warm, captivating storyteller', 'will | Male | Young | American | Relaxed, laid-back optimist | FAVORITE', '"has_voice":"george"', '"talks_with":["Bo"]']) if (!vp.includes(x)) throw Error('Missing ' + x + ' in ' + vp);
