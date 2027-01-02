@@ -237,7 +237,7 @@ export function sections(source, size = 40000) {
   return out.filter(x => x.trim());
 }
 
-const voiceLines = (voices, stars) => voices.map(v => (typeof v === 'string' ? v : [v.id, v.sex, v.age, v.accent, v.kind, v.note].filter(Boolean).join(' | ')) + (stars.has(v.id ?? v) ? ' | FAVORITE' : '')).join('\n');
+const voiceLines = (voices, stars) => voices.map(v => (typeof v === 'string' ? v : [v.id, v.saved && v.name !== v.id && v.name, v.sex, v.age, v.accent, v.kind, v.note].filter(Boolean).join(' | ')) + (stars.has(v.id ?? v) ? ' | FAVORITE' : '')).join('\n');
 const PICKS = stars => `three voices from the list, best first, each with a "why" of at most twelve plain words that says what in the voice suits the character. Match gender and age first, then accent and character.${stars.size ? ' The user likes the voices marked FAVORITE. Use them first wherever they suit the character.' : ''}`;
 export function castPrompt(book, source, voices, stars = new Set()) {
   const known = book.roles.map(r => `- ${r.name}${r.voice_id ? ` (voice ${r.voice_id}, keep)` : ''}: ${r.notes}`).join('\n');

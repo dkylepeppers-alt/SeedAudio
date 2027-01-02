@@ -481,7 +481,11 @@ async function hearing(id, button, tell = text => say(text, !!text && !/^Making/
   }
   if (button.isConnected) hear(clip(blob), button);
 }
-const voiceInfo = id => demo(id) || P.voiceInfo(id, settings.voice.names?.[id], settings.voice.model), voiceName = id => voiceInfo(id).name;
+// Voices you added by their ID, as the lists show them. A name you gave one stays with its ID at that service, whichever model is chosen.
+const asVoice = x => ({id: x.voice, name: x.name, sex: x.sex || undefined, note: x.note || undefined, saved: x.key});
+const savedVoices = () => (settings.mine || []).filter(x => P.voiceFits(x, settings.voice)).map(asVoice);
+const savedAs = id => { const all = (settings.mine || []).filter(x => x.voice === id && x.home.startsWith(settings.voice.base + ' ')), x = all.find(y => P.voiceFits(y, settings.voice)) || all[0]; return x && asVoice(x); };
+const voiceInfo = id => demo(id) || savedAs(id) || P.voiceInfo(id, settings.voice.names?.[id], settings.voice.model), voiceName = id => voiceInfo(id).name;
 
 // ---------- moving between screens ----------
 async function open(next) {
@@ -665,9 +669,9 @@ async function dropAudio(b, c) {
 
 // ---------- keeping copies outside the browser ----------
 // Everything that matters for a copy. Opening a book is not a change, and neither is a service updating its voices or prices.
-const booksMark = () => hashOf([JSON.stringify(books.filter(b => !b.sample).map(b => ({...b, opened: 0}))), JSON.stringify(shelf), JSON.stringify(settings.stars || []),
+const booksMark = () => hashOf([JSON.stringify(books.filter(b => !b.sample).map(b => ({...b, opened: 0}))), JSON.stringify(shelf), JSON.stringify(settings.stars || []), ...settings.mine?.length ? [JSON.stringify(settings.mine)] : [],
   ...['writer', 'voice', 'sound'].map(k => [settings[k].type, settings[k].base, settings[k].model].join(' '))]);
-const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || [], sounds: shelf, voice: {...settings.voice, seen: 0}, writer: settings.writer, sound: settings.sound});
+const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || [], mine: settings.mine || [], sounds: shelf, voice: {...settings.voice, seen: 0}, writer: settings.writer, sound: settings.sound});
 // A model from a backup is used only if it is one this app could have saved.
 const fits = (cfg, all) => typeof cfg?.model === 'string' && typeof cfg.base === 'string' && cfg.base.startsWith('https://') && Object.hasOwn(all, cfg.type) && (cfg.type === 'custom' || all[cfg.type][1] === cfg.base);
 const keeper = {
@@ -776,6 +780,13 @@ async function bringBack(from, onlyMissing) {
     if (fits(x.writer, P.WRITERS) && (first || !settings.writer.model)) settings.writer = x.writer;
     if (first || !settings.sound.model) { if (fits(x.sound, P.SOUNDS)) settings.sound = x.sound; else if (x.maker) settings.sound = P.soundBefore(x.maker, P.SOUNDS[settings.voice.type] ? settings.voice.type : 'spicy'); }
     rates = {};
+    await S.put('kv', 'settings', settings);
+  }
+  // Saved voices come before the books, as they decide which characters keep their voice under the model in use here.
+  if (Array.isArray(x.mine)) {
+    const had = new Set((settings.mine || []).map(y => y.key)), text = y => typeof y === 'string' ? y : '';
+    settings.mine = [...settings.mine || [], ...x.mine.filter(y => y && [y.key, y.voice, y.home, y.name].every(z => typeof z === 'string' && z) && !had.has(y.key) && had.add(y.key))
+      .map(y => ({key: y.key, voice: y.voice, home: y.home, made: text(y.made), name: y.name, sex: text(y.sex), note: text(y.note)}))];
     await S.put('kv', 'settings', settings);
   }
   for (const b of x.books) {
@@ -971,9 +982,13 @@ async function askWriter(prompt, job = working) {
     })), job);
   } finally { if (job) job.asking = 0; }
 }
-const voiceChoices = () => demoList().length ? demoList() : (settings.voice.voices || []).map(voiceInfo);
+// Every voice there is to choose from, by you or by AI: what the service lists and what you saved.
+const voiceChoices = () => {
+  const mine = savedVoices(), own = new Set(mine.map(v => v.id));
+  return [...(demoList().length ? demoList() : (settings.voice.voices || []).map(voiceInfo)).filter(v => !own.has(v.id)), ...mine];
+};
 // Stars follow a voice between services that share it. Other voices are remembered with their model.
-const starKey = id => demo(id)?.clip || `${settings.voice.model} ${id}`;
+const starKey = id => demo(id)?.clip || savedVoices().find(v => v.id === id)?.saved || `${settings.voice.model} ${id}`;
 const starred = id => !!settings.stars?.includes(starKey(id));
 const starredIds = () => new Set(voiceChoices().map(v => v.id).filter(starred));
 async function toggleStar(id) {
@@ -982,8 +997,8 @@ async function toggleStar(id) {
   await S.put('kv', 'settings', settings);
 }
 const voiceIds = () => {
-  const v = settings.voice.voices?.length ? settings.voice.voices : demoList().length ? demoList().map(d => d.id) : null;
-  return v && new Set(v);
+  const v = settings.voice.voices?.length ? settings.voice.voices : demoList().length ? demoList().map(d => d.id) : null, mine = savedVoices().map(x => x.id);
+  return v || mine.length ? new Set([...v || [], ...mine]) : null;
 };
 // What still needs a look in a chapter: lines that could not be recorded, then what the last AI job noted. Settled things drop out.
 function notesOf(b, c) {
@@ -1567,13 +1582,49 @@ function editRole(r) {
       }]);
     }, 'quiet wide bad'));
 }
+// Adds a voice by its ID, or changes what you said about one. AI casting goes by these words, as it cannot hear. Resolves with the voice, or null.
+function voiceSheet(id, x = null) {
+  return new Promise(ok => {
+    let done = null, sex = x?.sex || '';
+    const v = settings.voice, title = x ? 'Edit voice' : 'Add a voice', d = sheet(title), msg = h('p', {className: 'bad', role: 'alert'});
+    const code = h('input', {value: id, autocomplete: 'off', autocapitalize: 'none', spellcheck: false, placeholder: 'Paste it here'}), name = h('input', {value: x?.name || '', autocomplete: 'off', maxLength: 40, placeholder: 'What you call it'});
+    const note = h('textarea', {value: x?.note || '', rows: 3, maxLength: 200, placeholder: 'Older Irish man, deep and gravelly, slow storyteller'});
+    const kinds = h('div', {className: 'chips', role: 'group', ariaLabel: 'Kind of voice'}, ['Female', 'Male', 'Neutral'].map(k => {
+      const b = btn(k, () => { sex = sex === k ? '' : k; for (const c of kinds.children) c.setAttribute('aria-pressed', c.textContent === sex); }, 'chip');
+      b.setAttribute('aria-pressed', k === sex);
+      return b;
+    }));
+    const save = btn('Save voice', async () => {
+      const voiceId = x ? x.voice : code.value.trim(), called = name.value.trim(), listed = !x && voiceChoices().find(y => y.id === voiceId);
+      if (!voiceId || !called) { msg.textContent = voiceId ? 'Give the voice a name.' : 'Paste the voice ID first.'; (voiceId ? name : code).focus(); return; }
+      if (listed) { msg.textContent = `That voice is already in the list, as ${listed.name}.`; return; }
+      const home = P.voiceHome(v), one = {key: `${home} ${voiceId}`, voice: voiceId, home, made: v.base + ' ' + v.model, ...x, name: called, sex, note: note.value.trim().replace(/\s+/g, ' ')}, was = settings.mine || [];
+      save.disabled = true;
+      settings.mine = was.some(y => y.key === one.key) ? was.map(y => y.key === one.key ? one : y) : [...was, one];
+      try { await S.put('kv', 'settings', settings); } catch (e) { settings.mine = was; save.disabled = false; msg.textContent = `The voice was not saved. ${whyNot(e)}`; return; }
+      done = asVoice(one); d.shut();
+    }, 'main');
+    const gone = x && btn('Remove voice', async () => {
+      if (!await ask(`Remove ${x.name}?`, 'Remove', 'It leaves the list and AI casting. Characters who have it keep it, under its ID, and recordings stay.')) return;
+      const star = starKey(x.voice);
+      settings.mine = settings.mine.filter(y => y.key !== x.key);
+      if (settings.stars) settings.stars = settings.stars.filter(k => k !== star);
+      await S.put('kv', 'settings', settings);
+      done = {gone: true}; d.shut();
+    }, 'quiet wide bad');
+    d.fill(title, x ? h('p', {className: 'soft code'}, 'Voice ID: ' + x.voice) : [h('p', {className: 'soft'}, `For ${chosenName('voice')} on ${serviceName(v.base)}.${P.ownVoicesOnly(v) ? ' It lists only its own voices for this model, so it may turn down other IDs.' : ''}`), field('Voice ID', code)],
+      field('Name', name), h('div', {className: 'named'}, 'Kind of voice', kinds), field('How it sounds', note), h('p', {className: 'soft'}, 'AI reads this when it suggests voices. Mention age, accent and character.'), msg, save, gone);
+    d.addEventListener('input', () => { msg.textContent = ''; });
+    d.done = () => ok(done);
+  });
+}
 async function pickVoice(role) {
   if (locked() || !await ready('voice')) return;
   await Promise.race([freshVoice(), new Promise(r => setTimeout(r, 2000))]);
-  const ids = settings.voice.voices || [];
-  const known = demoList(), named = new Set(known.map(d => d.id)), items = [...known, ...ids.filter(id => !named.has(id)).map(voiceInfo)];
-  // The voice in use comes first, then what AI suggests, then starred ones.
-  const why = id => picksOf(role).find(p => p.id === id), rank = v => { const i = picksOf(role).findIndex(p => p.id === v.id); return v.id === role.voice_id ? 0 : i >= 0 ? 1 + i : starred(v.id) ? 4 : 5; };
+  const listAll = () => { const all = voiceChoices(), named = new Set(all.map(v => v.id)); return [...all, ...(settings.voice.voices || []).filter(id => !named.has(id)).map(voiceInfo)]; };
+  let items = listAll(), added = null;
+  // A voice you just added comes first, then the one in use, what AI suggests, starred ones and the others you saved.
+  const why = id => picksOf(role).find(p => p.id === id), rank = v => { const i = picksOf(role).findIndex(p => p.id === v.id); return v.id === added ? -1 : v.id === role.voice_id ? 0 : i >= 0 ? 1 + i : starred(v.id) ? 4 : v.saved ? 5 : 6; };
   let pick = role.voice_id;
   const d = sheet('Voice for ' + role.name), yes = btn('', () => use(pick), 'main'), note = h('p', {className: 'soft', role: 'status'});
   const use = async id => {
@@ -1611,7 +1662,20 @@ async function pickVoice(role) {
       searchList(theirs(), x => words(x.r), ({c, r}) => listRow(null, words(r), book.chapters.length > 1 ? c.name : '', async () => { voice.pause(); role.audition = {chapter: c.id, id: r.id}; await saveBook(); s.shut(); showLine(); label(); }, r === auditionLine(role) ? 'check' : null), 'Search their lines'));
   };
   showLine();
-  const own = btn('Type a voice ID', async () => { const id = await askText('Voice ID', role.voice_id || '', {autocapitalize: 'none'}); if (id) use(id); }, items.length ? 'quiet wide' : 'main');
+  // A voice ID someone typed before voices could be saved is filled in, so it only needs a name.
+  const again = text => { items = listAll(); accents = accentsOf(); paint(); label(); tell(text); draw(); };
+  const own = btn('Add a voice by its ID', async () => {
+    const x = await voiceSheet(role.voice_id && !items.some(v => v.id === role.voice_id) ? role.voice_id : '');
+    if (!x) return;
+    pick = added = x.id;
+    again(`${x.name} is saved, and AI can suggest it. Hear it once to check that the ID works.`);
+  }, items.length ? 'quiet wide' : 'main');
+  const edit = async v => {
+    const x = await voiceSheet(v.id, settings.mine.find(y => y.key === v.saved));
+    if (!x) return;
+    if (x.gone && pick === v.id) pick = role.voice_id;
+    again(x.gone ? `${v.name} is no longer in the list.` : 'Saved.');
+  };
   // Tapping a voice plays it and marks it, so you can listen your way down the list.
   const row = v => {
     const other = book.roles.find(r => r !== role && r.voice_id === v.id);
@@ -1626,9 +1690,10 @@ async function pickVoice(role) {
       pick = v.id; label();
       if (heard(v.id)) hearVoice(v.id, own || el.querySelector('.face'), tell, role, true); else if (demo(v.id)) hear(demoSrc(v.id), el.querySelector('.face'));
     }}, demo(v.id) && h('span', {className: 'face ' + tone}, v.name[0].toUpperCase(), badge()),
-    h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent, v.age].filter(Boolean).join(' · ')), v.note && h('small', {}, v.note), price, why(v.id) && h('small', {className: 'why'}, icon('spark'), why(v.id).why || 'Suggested by AI'), other && h('small', {}, `Used by ${other.name}`))), star);
+    h('span', {className: 'grow'}, h('b', {}, v.name), h('small', {}, [v.sex, v.accent, v.age].filter(Boolean).join(' · ')), v.note && h('small', {}, v.note), price, why(v.id) && h('small', {className: 'why'}, icon('spark'), why(v.id).why || 'Suggested by AI'), other && h('small', {}, `Used by ${other.name}`))), v.saved && iconBtn('more', `Edit ${v.name}`, () => edit(v), 'icon'), star);
   };
-  const accents = [...new Set(items.map(v => v.accent).filter(Boolean))];
+  const accentsOf = () => [...new Set(items.map(v => v.accent).filter(Boolean))];
+  let accents = accentsOf();
   // Asks for this one character. Nothing is changed until you choose.
   const ask3 = btn('', () => held(async () => {
     if (!await ready('writer')) return;
@@ -1648,7 +1713,7 @@ async function pickVoice(role) {
   }), 'even wide');
   ask3.replaceChildren(icon('spark'), picksOf(role).length ? 'Suggest others' : 'Suggest voices');
   const paint = () => { items.sort((a, b) => rank(a) - rank(b)); d.fill('Voice for ' + role.name, role.notes && h('p', {className: 'soft'}, role.notes), items.length > 0 && script, items.length > 3 && ask3,
-    items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.age, v.kind, v.note, starred(v.id) && 'Starred', why(v.id) && 'Suggested'].filter(Boolean).join(' '), row, 'Search voices', [...picksOf(role).length ? ['Suggested'] : [], 'Starred', ...items.some(v => v.sex) ? ['Female', 'Male', ...accents] : []]),
+    items.length > 0 && searchList(items, v => [v.id, v.name, v.sex, v.accent, v.age, v.kind, v.note, v.saved && 'Saved', starred(v.id) && 'Starred', why(v.id) && 'Suggested'].filter(Boolean).join(' '), row, 'Search voices', [...picksOf(role).length ? ['Suggested'] : [], 'Starred', ...items.some(v => v.saved) ? ['Saved'] : [], ...items.some(v => v.sex) ? ['Female', 'Male', ...accents] : []]),
     own, items.length > 0 && h('div', {className: 'foot'}, note, read, yes)); };
   paint();
   const end = d.onclose;
@@ -2899,9 +2964,9 @@ async function freshVoice() {
   const v = settings.voice, key = !S.vault.locked && keyFor(v.base);
   if (!key || !['spicy', 'nano', 'openrouter'].includes(v.type) || v.listed === P.LISTED && Date.now() - (v.seen || 0) < 864e5) return;
   try {
-    const {voices, names, rate, flat, free, directs} = await P.describe(v, key);
+    const {voices, any, names, rate, flat, free, directs} = await P.describe(v, key);
     if (settings.voice !== v) return;
-    Object.assign(v, {voices, names, rate, flat, ...(free != null && {free}), ...(directs != null && {directs}), seen: Date.now(), listed: P.LISTED});
+    Object.assign(v, {voices, any, names, rate, flat, ...(free != null && {free}), ...(directs != null && {directs}), seen: Date.now(), listed: P.LISTED});
     await S.put('kv', 'settings', settings);
   } catch { /* The saved details still work. */ }
 }
@@ -2987,12 +3052,13 @@ async function swapVoices(from, to, list = books) {
   if (id(from) === id(to)) return;
   // Services that share a voice under different IDs keep the cast as it is.
   const theirs = P.demosFor(from, demos), ours = P.demosFor(to, demos);
+  const kept = v => settings.mine?.some(x => x.voice === v && P.voiceFits(x, from) && P.voiceFits(x, to)) && v;
   const twin = v => { const d = theirs.find(x => x.id === v); return d && ours.find(x => x.clip === d.clip)?.id; };
   const fixed = to.fields && !to.fields.voice_id ? 'Built-in voice' : null;
   for (const b of list) {
     for (const r of b.roles) {
       r.voices = {...r.voices, [id(from)]: r.voice_id};
-      r.voice_id = fixed || r.voices[id(to)] || twin(r.voice_id) || null;
+      r.voice_id = fixed || r.voices[id(to)] || twin(r.voice_id) || kept(r.voice_id) || null;
     }
     await S.put('books', b.id, b);
   }

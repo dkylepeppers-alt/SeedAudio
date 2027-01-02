@@ -672,6 +672,87 @@ def long_books_keep_every_chapter():
             assert all(sum(t.split(b"CHAP")[0].count(f"\0ch{i}\0".encode()) for t in tables) <= 1 for i in range(0, n, 50))
 
 
+@check
+def saved_voices_stay_and_are_suggested():
+    eleven = {**NANO, "model": "elevenlabs/eleven-v4", "voices": ["Brian", "Sarah", "Will", "Lily"], "any": True, "listed": 3, "seen": 4e12}
+    a = App([simple(voice="Brian")], voice=eleven, big=bool(os.getenv("BIG")))
+    p = a.p
+    mine = lambda: a.db("return (await get('kv', 'settings')).mine")  # noqa: E731
+    enter(p, tab="cast")
+    p.locator(".role .voice").first.click()
+    tap(p, "Add a voice by its ID")
+    snap(p, "voice-add")
+    tap(p, "Save voice")
+    p.get_by_text("Paste the voice ID first.").wait_for()
+    p.get_by_label("Voice ID").fill(" Brian ")
+    p.get_by_label("Name", exact=True).fill("Old Tom")
+    tap(p, "Save voice")
+    p.get_by_text("already in the list, as Brian").wait_for()
+    p.get_by_label("Voice ID").fill("AbC123xYz789")
+    assert p.get_by_text("already in the list").count() == 0
+    tap(p, "Male")
+    p.get_by_label("How it sounds").fill("Older Irishman,\ndeep and gravelly")
+    snap(p, "voice-filled")
+    tap(p, "Save voice")
+    p.get_by_text("Old Tom is saved").wait_for()
+    snap(p, "voice-saved")
+    # Saving alone changes no one's voice. AI gets the name and the description, and the star.
+    assert a.books()[0]["roles"][0]["voice_id"] == "Brian"
+    tap(p, "Star Old Tom")
+    tap(p, "Suggest voices")
+    p.get_by_text("Suits Narrator, reason 1").wait_for()
+    assert "AbC123xYz789 | Old Tom | Male | Older Irishman, deep and gravelly | FAVORITE" in a.fake.voices_prompt, a.fake.voices_prompt
+    # A suggestion of it is taken like any other.
+    a.fake.voices_prompt = ""
+    got = p.evaluate("""async () => { const C = await import('./core.js'), r = {name: 'Ann', notes: ''}; C.applyVoices({roles: [r]}, [], C.readCast('{"name":"Ann","voices":[{"id":"abc123xyz789","why":"Salty"}]}'), ['Ann'], new Set(['AbC123xYz789'])); return r.voice_id; }""")
+    assert got == "AbC123xYz789"
+    p.get_by_role("button", name=re.compile("^O? ?Old Tom")).last.click()
+    tap(p, "Use Old Tom")
+    p.get_by_role("button", name="Old Tom", exact=True).wait_for()
+    a.reload()
+    p.get_by_role("button", name="Old Tom", exact=True).click()
+    tap(p, "Edit Old Tom")
+    p.get_by_label("Name", exact=True).fill("Captain Tom")
+    snap(p, "voice-edit")
+    tap(p, "Save voice")
+    p.get_by_role("button", name="Edit Captain Tom").wait_for()
+    tap(p, "Close")
+    p.get_by_role("button", name="Captain Tom", exact=True).wait_for()
+    assert a.books()[0]["roles"][0]["voice_id"] == "AbC123xYz789" and len(mine()) == 1
+    # It speaks in the other models that take any ID, and nowhere else.
+    fits = p.evaluate("""async x => { const P = await import('./providers.js'), v = (model, any, type = 'nano', base = 'https://nano-gpt.com/api/v1') => P.voiceFits(x, {type, base, model, any});
+        return [v('elevenlabs/eleven-v4', undefined), v('elevenlabs/eleven-v4-turbo', true), v('Elevenlabs-V3', false), v('elevenlabs/v4/text-to-speech', undefined, 'spicy', 'https://api.spicyapi.ai/api/v1')]; }""", mine()[0])
+    assert fits == [True, True, False, False], fits
+    p.get_by_role("button", name="Captain Tom", exact=True).click()
+    tap(p, "Edit Captain Tom")
+    tap(p, "Remove voice")
+    tap(p, "Remove")
+    p.get_by_text("Captain Tom is no longer in the list.").wait_for()
+    assert mine() == [] and not a.db("return (await get('kv', 'settings')).stars").count("AbC123xYz789")
+    assert a.books()[0]["roles"][0]["voice_id"] == "AbC123xYz789"
+
+
+@check
+def saved_voices_come_back_from_a_backup():
+    # This phone uses another of the models the voice speaks in, so the character keeps it.
+    v4 = {**NANO, "model": "elevenlabs/eleven-v4", "voices": ["Brian"], "any": True, "listed": 3}
+    a = App([book("x", "Other", [chap("y", "One", [row(1, "Hi there.")])])], voice={**v4, "model": "elevenlabs/eleven-v4-turbo"})
+    p = a.p
+    one = {"key": "k1", "voice": "AbC", "home": NANO["base"] + " elevenlabs", "made": "", "name": "Tom", "sex": "Male", "note": "Gruff"}
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "b.zip"
+        with zipfile.ZipFile(f, "w") as z:
+            z.writestr("Audiobook Studio backup/books.json", json.dumps({"app": "audiobook-studio", "voice": v4, "books": [simple(voice="AbC")], "mine": [one, {"key": 4}, None]}))
+        tap(p, "Settings")
+        press(p, "^Restore a backup")
+        with p.expect_file_chooser() as picked:
+            press(p, "^From a backup file")
+        picked.value.set_files(str(f))
+        message(p, "Backup restored")
+    assert a.db("return (await get('kv', 'settings')).mine") == [one]
+    assert next(b for b in a.books() if b["id"] == "b")["roles"][0]["voice_id"] == "AbC"
+
+
 def main(names):
     wanted = [c for c in CHECKS if not names or c.__name__ in names]
     assert not set(names) - {c.__name__ for c in CHECKS}, "No check has that name"
