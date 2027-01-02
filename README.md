@@ -12,7 +12,8 @@ Turn your writing into a full-cast audiobook from your phone.
 2. **Prepare with AI:** one tap finds the characters, respells tricky words, works out who says each line, chooses a voice for everyone and directs the performance. Your words never change. You can add a wish in your own words, such as “Mara is Scottish and dry”.
 3. **Cast and Script:** hear any voice, change it, and tap a line to change who says it and how. Play single lines, show only one character or what still needs work, and compare takes of a line.
 4. **Sounds:** add a background or an effect, if you like.
-5. **Listen:** record a short sample, about a minute with as many of your voices as it can hold, then the whole chapter. You see the price first. The finished chapter opens in the player and is put together again by itself after a change. The player keeps your place and speed, carries on into the next chapter, has a sleep timer, and shows the text as it is read. Save or share a chapter, or the whole book as one MP3 with its cover and chapter marks.
+5. **Cover:** in the book menu, **Change the cover > Make one with AI** reads your book, describes a cover and paints it. Add a wish of your own, edit the description, re-roll the same one or ask for a new idea. Covers start without a price, like AI writing, and the book menu shows what they cost. Every cover you make is kept, and the app can set the title on it.
+6. **Listen:** record a short sample, about a minute with as many of your voices as it can hold, then the whole chapter. You see the price first. The finished chapter opens in the player and is put together again by itself after a change. The player keeps your place and speed, carries on into the next chapter, has a sleep timer, and shows the text as it is read. Save or share a chapter, or the whole book as one MP3 with its cover and chapter marks.
 
 If a recording is interrupted, record again. Finished lines are kept. With SpicyAPI, lines already sent are picked up without paying twice. The other services cannot say what became of a line whose answer never arrived, so the app tells you and asks before it sends one again.
 
@@ -44,8 +45,9 @@ The app has no favorites. The first time a job needs a model, you choose a servi
 | Writer, for casting and directing | [SpicyAPI](https://spicyapi.ai), [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), OpenAI, Google Gemini, or any OpenAI-compatible service |
 | Voices | SpicyAPI, NanoGPT, OpenRouter, OpenAI, or any service with an OpenAI-compatible speech endpoint |
 | Sounds and music | SpicyAPI, NanoGPT |
+| Covers | SpicyAPI, NanoGPT, OpenRouter, OpenAI, Google Gemini, or any service with an OpenAI-compatible image endpoint |
 
-The list is the same for all three jobs. It shows prices where the service publishes them, what a NanoGPT subscription covers, and has search, sorting and filters for everything the service tells about its models.
+The list is the same for every job. It shows prices where the service publishes them, what a NanoGPT subscription covers, and has search, sorting and filters for everything the service tells about its models.
 
 You can hear any voice before you cast it. Seed TTS 3.0 voices have free previews. Other voices read a line of that character from your book, which costs a fraction of a cent to a few cents, once. If you give them the part, that line is already recorded. Acting cues such as `[whispering]` work with Seed TTS, ElevenLabs v3 and v4, Gemini, HeyGen, Fish Audio, MiniMax 2.8, Grok, Inworld and Voxtral 3 voices. The app writes each cue the way the chosen model expects, and leaves out any that the model cannot perform. A service must allow browser apps to work here.
 
@@ -57,7 +59,7 @@ The app asks for a service's key the first time it is needed. It encrypts each k
 
 Books, recordings and keys stay in your browser, and text goes only to the services you choose. Clearing the site's data would delete them, so the app can keep a copy for you: choose a folder once, and every recording, script and finished chapter is saved there by itself. On a phone whose browser cannot open folders, the copies go to Downloads instead, after each job. A browser does not say whether a download arrived, so **Settings > Automatic saving** can send the last files again. If your phone takes the permission back, your next tap asks for it again and saving carries on. **Settings > Automatic saving > Save to Downloads instead** needs no folder permission. **Restore backup** brings everything back. If a backup came in several parts, choose them together. The app says so when one is missing. Keys are never part of a backup.
 
-The book menu shows what each book has cost so far, including the AI writing. **Settings > Storage** clears earlier takes and unused sounds.
+The book menu shows what each book has cost so far, including the AI writing. **Settings > Storage** clears earlier takes, unused sounds and unused covers.
 
 ## Updates
 

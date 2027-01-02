@@ -861,6 +861,150 @@ def the_library_is_offered_only_where_its_voices_speak():
     assert a.p.get_by_role("button", name="Search ElevenLabs voices").count() == 0
 
 
+BRUSH = {"type": "nano", "base": "https://nano-gpt.com/api/v1", "model": "x/brush", "name": "Brush"}
+PAINT = {"type": "spicy", "base": "https://api.spicyapi.ai/api/v1", "model": "x/paint/text-to-image", "name": "Paint"}
+
+
+def studio(a, picture):
+    """Opens the cover maker of the only book."""
+    a.db(f"const s = await get('kv', 'settings'); s.picture = {json.dumps(picture)}; await put('kv', 'settings', s);")
+    a.reload()
+    if a.p.locator(".shelf button").count():
+        a.p.locator(".shelf button").first.click()
+    tap(a.p, "More")
+    press(a.p, "^Change the cover")
+    press(a.p, "^Make (one|another) with AI")
+
+
+@check
+def covers_are_described_painted_and_kept():
+    a = App([simple()])
+    p = a.p
+    studio(a, BRUSH)
+    p.get_by_label("Guidance for the AI (optional)").fill("An oil painting, no people")
+    snap(p, "cover-start")
+    # Like AI writing, a cover starts without a price or a question.
+    assert "$" not in p.locator("dialog[open]").last.inner_text()
+    tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for()
+    assert "Hello there." in a.fake.covers[0] and "An oil painting, no people" in a.fake.covers[0]
+    assert a.fake.painted[0] == {"model": "x/brush", "prompt": "A lone lighthouse at dusk, idea 1. No text.", "n": 1, "size": "1024x1024", "response_format": "b64_json"}
+    snap(p, "cover-made")
+    # Another roll paints the same description again, and both pictures stay.
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(1).wait_for()
+    assert len(a.fake.covers) == 1 and a.fake.painted[1] == a.fake.painted[0]
+    # New guidance or a new idea gets a new description.
+    p.get_by_label("Guidance for the AI (optional)").fill("A woodcut")
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(2).wait_for()
+    assert "A woodcut" in a.fake.covers[1] and "idea 1" in a.fake.covers[1] and "idea 2" in a.fake.painted[2]["prompt"]
+    tap(p, "New idea")
+    p.locator(".strip button").nth(3).wait_for()
+    assert "idea 3" in a.fake.painted[3]["prompt"]
+    # Your own words are painted as they are.
+    p.get_by_label("Description", exact=True).fill("A red door.")
+    p.get_by_label("Guidance for the AI (optional)").fill("Something else")
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(4).wait_for()
+    assert a.fake.painted[4]["prompt"] == "A red door." and len(a.fake.covers) == 3
+    p.get_by_role("button", name="Made cover 2").click()
+    snap(p, "cover-many")
+    tap(p, "Use this cover")
+    until(p, lambda: a.books()[0].get("picture"))
+    b = a.books()[0]
+    assert len(b["covers"]) == 5 and b["made"] == b["covers"][1]["file"] and b["titled"] and b["picture"].startswith("data:image/jpeg")
+    assert abs(b["spent"]["picture"] - .15) < 1e-9 and b["spent"]["pictures"] == 5
+    p.locator(".book .cover.titled .cover-title", has_text="Signal").wait_for()
+    snap(p, "cover-in-use")
+    tap(p, "More")
+    press(p, "^What it cost")
+    p.get_by_text("5 pictures").wait_for()
+    tap(p, "Close")
+    # Clearing storage leaves the one in use. Deleting the book takes it along.
+    tap(p, "Back")
+    tap(p, "Settings")
+    press(p, "^Storage")
+    press(p, "^Clear unused covers")
+    tap(p, "Delete")
+    until(p, lambda: len(a.books()[0]["covers"]) == 1)
+    keys = lambda: p.evaluate("async () => { const S = await import('./store.js'); return (await S.keysOf('audio')).filter(k => k.startsWith('cover ')); }")
+    assert keys() == [b["made"]]
+    p.locator(".shelf button").first.click()
+    tap(p, "More")
+    press(p, "^Delete book")
+    tap(p, "Delete book")
+    until(p, lambda: not keys())
+
+
+@check
+def a_cover_is_never_bought_twice():
+    a = App([simple()])
+    p = a.p
+    studio(a, BRUSH)
+    p.get_by_label("Description", exact=True).fill("A red door.")
+    a.fake.cut = True
+    tap(p, "Make a cover")
+    p.locator("dialog [role=status]", has_text="Could not reach").wait_for()
+    tap(p, "Make a cover")
+    p.get_by_text("may have charged").wait_for()
+    assert len(a.fake.painted) == 1
+    tap(p, "Cancel")
+    p.get_by_text("Nothing was bought.").wait_for()
+    # Saying no keeps the warning for next time.
+    tap(p, "Make a cover")
+    tap(p, "Make it again")
+    p.get_by_role("button", name="Use this cover").wait_for()
+    assert len(a.fake.painted) == 2
+
+
+@check
+def an_interrupted_cover_is_picked_up():
+    a = App([simple()])
+    p = a.p
+    studio(a, PAINT)
+    p.get_by_label("Description", exact=True).fill("A red door.")
+    p.get_by_role("button", name="Make a cover").wait_for()
+    a.fake.lose = True
+    # The first reply is lost and sent again as the same purchase.
+    tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for(timeout=20000)
+    assert len(a.fake.tasks) == 1
+    sent = next(iter(a.fake.tasks.values()))
+    assert sent["input"] == {"prompt": "A red door.", "aspect_ratio": "1:1", "resolution": "1k"}
+    # Closed in the middle: the order is on the phone, and opening the maker again fetches it without asking or paying.
+    idem = next(iter(a.fake.tasks))
+    a.db(f"""const P = await import('./providers.js'), s = await P.describePicture({json.dumps(PAINT)}, '{KEY}');
+        await put('jobs', 'cover b', {{order: {{s, text: 'A red door.', req: P.pictureRequest(s, 'A red door.')}}, job: {{taskId: 'job_{idem}', max: 1}}}});""")
+    studio(a, PAINT)
+    p.locator(".strip button").nth(1).wait_for()
+    assert len(a.fake.tasks) == 1 and len(a.books()[0]["covers"]) == 2
+
+
+@check
+def made_covers_come_back_from_a_backup():
+    a = App([simple()], init=FOLDER)
+    p = a.p
+    studio(a, BRUSH)
+    tap(p, "Make a cover")
+    tap(p, "Use this cover")
+    until(p, lambda: a.books()[0].get("made"))
+    tap(p, "Back")
+    tap(p, "Settings")
+    press(p, "^Save to a folder")
+    until(p, lambda: any(x.split(" ")[-2].endswith(".jpg") for x in p.evaluate(TREE)), "The cover is not in the folder")
+    made = a.books()[0]["made"]
+    p.evaluate("""async file => { const S = await import('./store.js'); await S.del('audio', file); await S.del('books', 'b'); }""", made)
+    a.reload()
+    tap(p, "Settings")
+    press(p, "^Restore a backup")
+    press(p, "^From a folder")
+    message(p, "Backup restored")
+    assert p.evaluate("async file => { const S = await import('./store.js'); return (await S.get('audio', file)).size > 500; }", made)
+    assert a.books()[0]["titled"]
+
+
+
 def main(names):
     wanted = [c for c in CHECKS if not names or c.__name__ in names]
     assert not set(names) - {c.__name__ for c in CHECKS}, "No check has that name"

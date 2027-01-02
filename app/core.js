@@ -625,23 +625,55 @@ const JOBS = {
   direct: ['work out who says each line and direct how it is spoken', 'the mood and pace of the scenes, where tension rises and falls, and how characters feel toward each other'],
   tags: ['add performance tags such as sighs, laughs, whispers and changes of tone', 'which reactions suit the characters, where they matter, and how sparing to be'],
   sounds: ['choose background sound for the scenes and a few sound effects', 'the places and weather, the mood the sound should carry, moments that deserve an effect, and where silence is stronger'],
+  cover: ['describe the cover picture of this audiobook for an image model', 'the one scene, object or figure that stands for the story, the art style, the colors and light, the mood, and what to leave out'],
 };
 export function guidePrompt(book, chapter, kind, note) {
-  const [job, about] = JOBS[kind], cast = book.roles.filter(r => r.notes).map(r => `- ${r.name}: ${r.notes}`).join('\n');
-  return `You help someone produce an audiobook. Another AI is about to ${job}. Write the guidance it should follow in this chapter.
+  const [job, about] = JOBS[kind], here = kind === 'cover' ? 'book' : 'chapter', cast = book.roles.filter(r => r.notes).map(r => `- ${r.name}: ${r.notes}`).join('\n');
+  return `You help someone produce an audiobook. Another AI is about to ${job}. Write the guidance it should follow in this ${here}.
 
-${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep everything it asks for and add no wishes that go against it. Make it clearer, more specific to this chapter and easier to act on.` : 'The user has written nothing yet. Suggest what would serve this chapter best.'}
+${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep everything it asks for and add no wishes that go against it. Make it clearer, more specific to this ${here} and easier to act on.` : `The user has written nothing yet. Suggest what would serve this ${here} best.`}
 Useful things to cover: ${about}.
 ${cast ? `\nThe characters so far:\n${cast}\n` : ''}
-Write two to four plain sentences under 500 characters, as requests to the AI. Name real characters, places and moments from the chapter. Never ask for changes to the text. Do not use square brackets.
+Write two to four plain sentences under 500 characters, as requests to the AI. Name real characters, places and moments from the ${here}. Never ask for changes to the text. Do not use square brackets.
 
 Reply with only this JSON:
 {"id":"guide","instructions":"..."}
 
 ${DATA}
-<chapter>
-${chapter.source.slice(0, 40000)}
-</chapter>`;
+<${here}>
+${chapter.source.slice(0, 50000)}
+</${here}>`;
+}
+// A whole book in little enough text: all of it if it is short, otherwise the start and end of every chapter.
+export function digest(book, size = 48000) {
+  const all = book.chapters.filter(c => c.source.trim()), whole = all.reduce((n, c) => n + c.source.length, 0) <= size, share = Math.floor(size / all.length);
+  return all.map(c => { const s = c.source.trim(); return `# ${c.name}\n${whole || s.length <= share ? s : `${s.slice(0, Math.floor(share * .7))}\n[…]\n${s.slice(-Math.floor(share * .3))}`}`; }).join('\n\n').slice(0, size + 2000);
+}
+// The cover, described for an AI that paints from words. `note` is a description to improve, `tried` are ones to get away from.
+export function coverPrompt(book, note, tried = [], most = 900) {
+  const cast = book.roles.filter(r => r.notes && r.name !== 'Narrator').slice(0, 20).map(r => `- ${r.name}: ${r.notes}`).join('\n'), text = digest(book);
+  return `You are the art director of a publishing house. Describe the cover picture of an audiobook, for an AI that paints pictures from words.
+
+Title: ${JSON.stringify(book.title)}
+${cast ? `\nHow the characters sound, which may hint at who they are:\n${cast}\n` : ''}
+${note ? `The user's description: ${JSON.stringify(note)}\nKeep the picture they ask for. Make it clearer, more vivid and easier to paint.` : `Choose the one image that captures the story and makes someone want to hear it. Keep to what the text says about people, places and time. Never give away the ending.${tried.length ? `\nThese were tried already. Find a clearly different idea:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
+
+- One strong focal point with a simple composition, still clear when it is as small as a thumbnail.
+- Square, filling the whole frame. Keep the top third calm and fairly dark, because the title is placed over it.
+- Name the art style, the light, the palette and the mood, and choose them to suit the genre.
+- The painter has not read the book. Describe people and places by how they look, never by name.
+- No names of living artists, brands or other books.
+- End with: No text, letters, logos, frames or borders.
+
+Write one paragraph of plain sentences under ${Math.max(200, most)} characters. No square brackets.
+
+Reply with only this JSON:
+{"id":"cover","instructions":"..."}
+
+${DATA}
+<book>
+${text || 'There is no text yet. Go by the title.'}
+</book>`;
 }
 
 // Optional second look at the tags alone. The words and directions stay as they are.

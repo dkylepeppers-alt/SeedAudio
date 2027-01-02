@@ -77,8 +77,8 @@ clearly and allow users to continue working whenever possible.
 Failures must be understandable and recoverable. Protect
 completed work, prevent duplicate charges, and make costs
 transparent before committing to paid operations. AI
-writing is the one exception: it starts without a price,
-and the book shows what it cost.
+writing and made covers are the exceptions: they start
+without a price, and the book shows what they cost.
 
 The author's words stay exactly as written unless the user
 asks for a change. Manuscripts and API keys go only to the

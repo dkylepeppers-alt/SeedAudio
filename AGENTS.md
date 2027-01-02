@@ -38,12 +38,13 @@ Most oversights here were a change made in one place and missed in its twin.
 | --- | --- |
 | An AI step | Its prompt and reader in `core.js`, `JOBS` there, and in `app.js`: `HINTS`, `STEPS`, `directNow`, `autoCast`, `prepare`, picking up after an interruption (end of the file), and the chat-app route (`pasteSheet`) |
 | Text boxes with a wand | Line, character, word, sound and guidance boxes all use `magic` |
-| One service | All of them, for writing, voices and sounds: `describe`, `voiceModels`, `writerModels`, `soundModels`, `takeRequest` |
-| Recording a line | Also auditions (`hearing`) and made sounds (`soundMaking`): all three pay |
+| One service | All of them, for writing, voices, sounds and covers: `describe`, `voiceModels`, `writerModels`, `soundModels`, `pictureModels`, `describePicture`, `takeRequest` |
+| Recording a line | Also auditions (`hearing`), made sounds (`soundMaking`) and made covers (`coverBuying`): all four pay |
 | Anything that rewrites lines | Run it through `keeping`, so earlier takes stay within reach, and keep `redone` so you can go back |
 | Anything you type | It survives the app being closed: the draft of a chapter, guidance (`typedGuides`), and lines and characters (`keepTyping`) |
-| A paid request that can fail | `quote` and `render` decide what happens next for lines, auditions and sounds: pick up, download again or start over. The price you agreed to is the most it may cost |
+| A paid request that can fail | `quote` and `render` decide what happens next for lines, auditions, sounds and covers: pick up, download again or start over. Where a price was shown, it is the most it may cost |
 | Tags or voice models | `DIALECTS` in `providers.js`, the maker's `tags-` file, and how tags show in the script, the line editor, Tags and the player. Go by the maker's own documentation, never by another maker's list, and look for the model under every name the services give it |
+| How a book's cover looks | `cover` on screen and `coverFile` for the lock screen and finished files, both with and without `titled` |
 | Something stored with a book | Backup and restore in `keep.js`, deleting, and Storage |
 | Saving to a folder | Saving to Downloads, and the sentences in `keepLine` |
 | Words on a button | The tests, the README, and the same thing said elsewhere |
@@ -60,7 +61,7 @@ Most oversights here were a change made in one place and missed in its twin.
 
 Do not reopen these or undo them as a side effect. Add to the list when the owner decides something new.
 
-- AI writing starts without a price. It was added once and taken out as clutter. What it cost is shown afterwards under “What it cost”. Recording and made sounds always show the price first.
+- AI writing and made covers start without a price. It was added to each once and taken out. What they cost is shown afterwards under “What it cost”. Recording and made sounds always show the price first.
 - No service, model or voice is preferred or preselected.
 - Work is saved automatically. There are no reminders to make a backup by hand.
 - The app is used on a phone. Nothing may need a computer or a terminal.

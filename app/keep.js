@@ -21,7 +21,7 @@ async function nameOf(key) {
   return names.get(key);
 }
 const TYPES = {'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a', 'audio/aac': '.aac', 'audio/ogg': '.ogg', 'audio/flac': '.flac', 'audio/webm': '.webm'};
-export const kindOf = async blob => { const b = new Uint8Array(await blob.slice(0, 4).arrayBuffer()); return b[0] === 0x52 && b[1] === 0x49 ? '.wav' : b[0] === 0xff || b[0] === 0x49 ? '.mp3' : TYPES[blob.type] || '.audio'; };
+export const kindOf = async blob => { const b = new Uint8Array(await blob.slice(0, 4).arrayBuffer()); return b[0] === 0x52 && b[1] === 0x49 ? '.wav' : b[0] === 0xff && b[1] === 0xd8 ? '.jpg' : b[0] === 0xff || b[0] === 0x49 ? '.mp3' : TYPES[blob.type] || '.audio'; };
 const safe = s => s.replace(/[\\/:*?"<>|\p{Cc}]+/gu, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 90).trim() || 'Untitled';
 const json = x => new Blob([JSON.stringify(x)], {type: 'application/json'});
 const inspect = async () => {

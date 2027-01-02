@@ -18,8 +18,9 @@ export const VOICES = {
   custom: ['Other', ''],
 };
 export const SOUNDS = {spicy: VOICES.spicy, nano: VOICES.nano};
+export const PICTURES = {...VOICES, gemini: WRITERS.gemini};
 // Nothing is chosen for you. The first job that needs a model asks for one.
-export const NONE = {writer: {type: '', base: '', model: ''}, voice: {type: '', base: '', model: '', voices: []}, sound: {type: '', base: '', model: ''}};
+export const NONE = {writer: {type: '', base: '', model: ''}, voice: {type: '', base: '', model: '', voices: []}, sound: {type: '', base: '', model: ''}, picture: {type: '', base: '', model: ''}};
 // What the app used before it asked. Books made then, and the sample, belong to these voices.
 export const FIRST = {
   writer: {type: 'spicy', base: WRITERS.spicy[1], model: 'google/gemini-3.8-flash/chat'},
@@ -437,7 +438,7 @@ function wavOf(pcm, rate) {
   b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); word(36, 'data'); b.setUint32(40, n, true);
   return new Blob([b, pcm]).arrayBuffer();
 }
-const GONE = 'The finished audio is no longer there to download. Make it again to get a new one.', missing = e => [403, 404, 410].includes(e.status) || e.code === 404;
+const gone = v => Error(`The finished ${v.picture ? 'picture' : 'audio'} is no longer there to download. Make it again to get a new one.`), missing = e => [403, 404, 410].includes(e.status) || e.code === 404;
 export async function render(v, key, req, job, save, allowed) {
   if (v.type !== 'spicy') {
     // Paid for already: only the download is left.
@@ -446,19 +447,21 @@ export async function render(v, key, req, job, save, allowed) {
       // Only an answer that says so means it is gone. A slow, busy or broken connection is worth another try.
       if (![400, 401, 403, 404, 410].includes(e.status)) throw e;
       delete job.link; await save(job);
-      throw Error(GONE);
+      throw gone(v);
     }
     // Noted before it goes out. An answer clears it, so a request that was cut off is never repeated without asking.
     Object.assign(job, {sent: Date.now()}); await save(job);
     let r;
-    try { r = await request(v.base + '/audio/speech', {key, body: req, timeout: 180000}); }
+    try { r = await request(v.base + (v.path || '/audio/speech'), {key, body: req, timeout: v.picture ? 300000 : 180000}); }
     catch (e) { if (e instanceof HttpError && ![502, 504, 524].includes(e.status)) { delete job.sent; await save(job); } throw e; }
     const kind = r.headers.get('content-type') || '';
     if (/pcm/.test(kind) || req.response_format === 'pcm' && !/json/.test(kind)) return wavOf(await r.arrayBuffer(), Number(kind.match(/rate=(\d+)/)?.[1]) || (/heygen/i.test(v.model) ? 44100 : 24000));
     if (!/json/.test(kind)) return r.arrayBuffer();
-    // Some models answer with a link instead of the audio itself.
-    const x = await r.json(), url = x.audioUrl || x.url;
-    if (!url?.startsWith('https://')) { delete job.sent; await save(job); throw Error(x.error?.message || 'No audio came back. Try another voice model.'); }
+    // Some models answer with a link instead of the audio itself. Pictures come inside the reply or as a link.
+    const x = await r.json(), made = v.picture ? x.data?.[0] || {} : x, url = made.audioUrl || made.url;
+    if (v.picture) { const paid = num(x.usage?.cost ?? x.cost); if (paid != null) job.cost = paid; }
+    if (made.b64_json) return Uint8Array.from(atob(made.b64_json.replace(/^data:[^,]*,/, '')), c => c.charCodeAt(0)).buffer;
+    if (!url?.startsWith('https://')) { delete job.sent; await save(job); throw Error(x.error?.message || (v.picture ? 'No picture came back. Try again, or use another model.' : 'No audio came back. Try another voice model.')); }
     Object.assign(job, {link: url}); await save(job);
     try { return await (await request(url, {})).arrayBuffer(); }
     catch (e) { e.link = url; throw e; }
@@ -487,10 +490,10 @@ export async function render(v, key, req, job, save, allowed) {
     if (OVER.includes(x.state)) throw Error(`SpicyAPI says this one ${x.state === 'failed' ? 'failed' : x.state === 'expired' ? 'expired' : 'was cancelled'}. Try again to get a new price.`);
     if (x.state === 'succeeded') {
       const url = x.output?.assets?.[0]?.url;
-      if (!url?.startsWith('https://')) throw Error('No audio link came back. Try again.');
+      if (!url?.startsWith('https://')) throw Error(`No ${v.picture ? 'picture' : 'audio'} link came back. Try again.`);
       try { return await (await request(url, {})).arrayBuffer(); }
       catch (e) {
-        if (missing(e)) { startOver(job); await save(job); throw Error(GONE); }
+        if (missing(e)) { startOver(job); await save(job); throw gone(v); }
         e.link = url; throw e;
       }
     }
@@ -556,3 +559,86 @@ export function soundRequest(s, text, effect, seconds, follow) {
   const more = {...(s.field && {[s.field]: seconds}), ...(s.seconds && {duration_seconds: seconds}), ...(s.loop && {loop: !effect}), ...(s.follow && follow && {prompt_influence: follow}), ...s.fixed};
   return s.type === 'nano' ? {model: s.model, input: prompt, ...more} : {model: s.model, input: {prompt, ...more}};
 }
+
+// ---------- pictures from a description ----------
+// Models that need more than words, or make something other than one plain picture.
+const NO_COVER = /lora|controlnet|vector|svg|transparent|layer|sprite|panorama|background|character|pulid|upscale|[-/]edit|image-to-image|image-4\.0-(set|long)/i;
+// How many pixels wide a size is, in all the ways services write it: "1k", "1024x1024", "1:1", "square_hd". 0 when it is not square.
+function wide(size) {
+  const s = String(size).toLowerCase(), [, a, b] = s.match(/^(\d+)[x*](\d+)$/) || [], [, n, unit] = s.match(/^([\d.]+)(k|mp|)$/) || [];
+  return a ? a === b ? +a : 0 : n ? unit === 'k' ? n * 1024 : unit === 'mp' ? Math.round(Math.sqrt(n) * 1024) : n >= 256 ? +n : 0 : {'1:1': 1023, square_hd: 1024, square: 512}[s] || 0;
+}
+// A cover needs about a thousand pixels. More costs more and would not show.
+function coverSize(list = []) {
+  const all = list.filter(wide).sort((a, b) => wide(a) - wide(b));
+  return all.find(x => wide(x) >= 1000) ?? all.at(-1) ?? (list.includes('auto') ? 'auto' : list[0]);
+}
+const painter = ({id, name, by, price, about, created, more = []}) => ({id, name, created: created || 0, price: price ?? null, cost: price == null ? '' : (about ? 'about ' : '') + dollars(price), facets: {'Good at': more, Maker: [maker(by)].filter(Boolean)}});
+// `price` is for one picture. It counts toward the book's total where the service does not say what it charged.
+const among = x => Array.isArray(x) ? x : x?.values || x?.enum || x?.options || [];
+function nanoPicture(v, m) {
+  const p = m.supported_parameters || {}, sizes = among(p.resolutions), size = coverSize(sizes), flat = x => String(x).toLowerCase().replace('*', 'x');
+  // Some are asked for a shape and priced by resolution. They make the smallest one unless told otherwise.
+  const list = Object.entries(m.pricing?.per_image || {}), price = num((list.find(([k]) => flat(k) === flat(size)) || (new Set(list.map(x => x[1])).size === 1 ? list[0] : list.find(([k]) => k === coverSize(list.map(x => x[0]))) || []))[1]);
+  return {...v, picture: true, path: '/images/generations', model: m.id, name: m.name || m.id, chars: num(p.max_prompt_characters) || 4000, price,
+    fixed: {n: 1, ...(size && size !== 'auto' && {size}), ...(among(p.aspect_ratio).includes('1:1') && {aspect_ratio: '1:1'}), response_format: 'b64_json'}};
+}
+function spicyPicture(v, m) {
+  const p = m.inputSchema?.properties || {}, fixed = {}, pixels = x => Math.min(x.maximum || 1024, Math.max(x.minimum || 1024, 1024));
+  if (p.aspect_ratio?.enum?.includes('1:1')) fixed.aspect_ratio = '1:1';
+  for (const k of ['resolution', 'size']) if (p[k]?.enum) fixed[k] = coverSize(p[k].enum);
+  for (const k of ['width', 'height']) if (p[k] && !p.size && !p.resolution && !p.aspect_ratio) fixed[k] = pixels(p[k]);
+  if (p.num_outputs) fixed.num_outputs = 1;
+  if (p.output_format?.enum?.includes('jpeg')) fixed.output_format = 'jpeg';
+  // Prices are listed per variant, such as "quality=low;resolution=1k" or just "1k".
+  const sent = {...Object.fromEntries(Object.entries(p).map(([k, x]) => [k, x.default])), ...fixed}, list = m.pricing || [];
+  const hit = list.find(x => x.variant?.includes('=') ? x.variant.split(';').every(y => { const [k, z] = y.split('='); return String(sent[k] ?? '') === decodeURIComponent(z); }) : x.variant && Object.values(sent).includes(x.variant)) || (list.length === 1 ? list[0] : list.find(x => !x.variant));
+  return {...v, picture: true, model: m.model, name: m.familyDisplayName || m.model, chars: p.prompt?.maxLength || 4000, price: num(hit?.price), fixed};
+}
+const routerPicture = (v, m, offers) => {
+  const p = m.supported_parameters || {}, size = coverSize(p.resolution?.values), low = String(size ?? '').toLowerCase();
+  // What each provider behind the model would charge. The dearest counts, as any of them may be used.
+  const prices = offers.map(({pricing = []}) => {
+    const out = pricing.filter(x => x.billable === 'output_image'), each = out.filter(x => x.unit === 'image'), area = out.find(x => x.unit === 'megapixel'), name = x => String(x.variant ?? '').toLowerCase();
+    const graded = each.filter(x => low && name(x).endsWith('_' + low)), one = each.find(x => low && name(x) === low)?.cost_usd ?? (graded.length ? Math.max(...graded.map(x => x.cost_usd)) : each.find(x => !x.variant)?.cost_usd);
+    return out.some(x => x.unit === 'token') || one == null && !area ? null : (one || 0) + (area ? area.cost_usd * 1.05 : 0);
+  }), known = prices.length > 0 && prices.every(x => x != null);
+  return {...v, picture: true, path: '/images', model: m.id, name: (m.name || m.id).replace(/^[^:]+: /, ''), chars: 4000, price: known ? Math.max(...prices) : null,
+    fixed: {...(p.aspect_ratio?.values?.includes('1:1') && {aspect_ratio: '1:1'}), ...(size && size !== 'auto' && {resolution: size}), ...(p.output_format?.values?.includes('jpeg') && {output_format: 'jpeg'})}};
+};
+// What any service with OpenAI's way of asking takes. None of them lists a price.
+const plainPicture = v => ({...v, picture: true, path: '/images/generations', name: v.name || v.model, chars: 4000, price: null, fixed: {n: 1, ...(v.type === 'gemini' ? {response_format: 'b64_json'} : {size: '1024x1024'})}});
+const nanoPictures = async (v, key) => (await data(v.base + '/image-models?detailed=true', key)).filter(m => usable(m) && m.architecture?.input_modalities?.includes('text') && (!m.tags || m.tags.includes('text-to-image')) && !NO_COVER.test(m.id));
+const routerPictures = async (v, key) => (await data(v.base + '/images/models', key)).filter(m => m.architecture?.input_modalities?.includes('text') && !NO_COVER.test(m.id));
+export async function pictureModels({type, base}, key) {
+  const v = {type, base};
+  if (type === 'nano') return (await nanoPictures(v, key)).map(m => { const s = nanoPicture(v, m); return painter({id: m.id, name: m.name, by: m.owned_by, price: s.price, about: m.pricing?.billing === 'actual_usage', created: m.created === UNDATED ? 0 : m.created}); });
+  if (type === 'openrouter') {
+    // The list with prices says what a picture of the usual size costs in tokens. Models that also charge for words have no price per picture.
+    const [list, priced] = await Promise.all([routerPictures(v, key), data(base + '/models?output_modalities=image', key).catch(() => [])]), rate = new Map(priced.map(m => [m.id, m.pricing || {}]));
+    return list.map(m => { const [by, name] = m.name?.includes(': ') ? m.name.split(/: (.*)/) : [m.id.split('/')[0], m.name], p = rate.get(m.id) || {}, n = num(p.image_output); return painter({id: m.id, name, by, price: n && !num(p.prompt) && !num(p.completion) ? n * 4175 : null, about: true, created: m.created}); });
+  }
+  if (type === 'spicy') {
+    const {items} = (await (await request(base + '/models?task=text-to-image&limit=1000', {key})).json()).data;
+    // The list leaves out what each model accepts, so this is the lowest price.
+    return items.filter(m => usable(m) && !NO_COVER.test(m.model)).map(m => { const x = painter({id: m.model, name: m.familyDisplayName, by: m.provider, price: num(m.startingPrice?.price)}); return (m.pricing || []).length > 1 && x.cost ? {...x, cost: 'from ' + x.cost} : x; });
+  }
+  const all = await writerModels({type: 'custom', base}, key), some = all.filter(m => /image|imagen|flux|diffusion|dall/i.test(m.id) && !/image-to|edit/i.test(m.id));
+  return some.length || type !== 'custom' ? some : all;
+}
+// The chosen model as it is today: its price, and what to send for a square picture.
+export async function describePicture({type, base, model, name}, key) {
+  const v = {type, base}, away = () => Error(`${WRITERS[type][0]} no longer offers this picture model. Choose another one.`);
+  if (type === 'nano') { const m = (await nanoPictures(v, key)).find(m => m.id === model); if (!m) throw away(); return nanoPicture(v, m); }
+  if (type === 'openrouter') {
+    const m = (await routerPictures(v, key)).find(m => m.id === model);
+    if (!m) throw away();
+    return routerPicture(v, m, (await (await request(`${base}/images/models/${model}/endpoints`, {key})).json()).endpoints || []);
+  }
+  if (type !== 'spicy') return plainPicture({...v, model, name});
+  const m = (await (await request(`${base}/models/${model}`, {key}).catch(e => { throw e.status === 404 ? away() : e; })).json()).data;
+  if (!usable(m)) throw away();
+  if ((m.inputSchema?.required || []).some(x => x !== 'prompt')) throw Error('This model needs a picture to start from. Choose another one.');
+  return spicyPicture(v, {...m, model});
+}
+export const pictureRequest = (s, prompt) => s.type === 'spicy' ? {model: s.model, input: {prompt, ...s.fixed}} : {model: s.model, prompt, ...s.fixed};

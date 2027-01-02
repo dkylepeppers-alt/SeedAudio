@@ -8,7 +8,7 @@ import * as X from './export.js';
 import * as B from './beds.js';
 import {sayFigures} from './figures.js';
 import {readBook, splitText, TYPES} from './import.js';
-import {$, h, icon, btn, iconBtn, field, filePick, art, cover, coverFile, ownPicture, hueOf, SCENE_COUNT, sheet, ask, askText, listRow, menu, searchList, matches} from './ui.js';
+import {$, h, icon, btn, iconBtn, field, filePick, art, cover, coverFile, ownPicture, keptPicture, hueOf, SCENE_COUNT, sheet, ask, askText, listRow, menu, searchList, matches} from './ui.js';
 
 // Rounded up, so the price shown is never below the real maximum.
 const usd = n => '$' + cents(n).toFixed(2);
@@ -570,7 +570,7 @@ function libraryView() {
     h('div', {className: 'row'}, btn('Hear a demo', trySample, 'even'), btn('Restore backup', restoreMenu, 'even'))]};
   return {tabs: HOME, body: [h('div', {className: 'between'}, h('h1', {}, 'Your books'), btn('New book', () => nav({view: 'new'}), 'chip lead', 'plus')), keepCard(),
     h('div', {className: 'shelf'}, recent().map(b => h('button', {type: 'button', ariaLabel: [b.title, b.author && `by ${b.author}`, stateOf(b)].filter(Boolean).join(', '), onclick: e => { e.currentTarget.querySelector('.cover').style.viewTransitionName = 'cover'; openBook(b); }},
-      tinted(cover(b), b), h('span', {}, b.picture && h('b', {}, b.title), h('small', {}, stateOf(b))))))]};
+      tinted(cover(b), b), h('span', {}, b.picture && !b.titled && h('b', {}, b.title), h('small', {}, stateOf(b))))))]};
 }
 const stateOf = b => b.chapters.length ? `${count(b.chapters.length, 'chapter')} · ${chapterState(lastHeard(b) || b.chapters.at(-1))[0]}` : 'No chapters yet';
 const lastHeard = b => b.chapters.find(c => c.id === places[b.id]?.chapter);
@@ -630,10 +630,175 @@ function arrange() {
   };
 }
 async function coverSheet() {
-  const b = book, d = sheet('Choose a cover'), done = async () => { await S.put('books', b.id, b); d.shut(); draw(); }, msg = h('p', {className: 'bad', role: 'alert'});
-  d.fill('Choose a cover', filePick('Use my own picture', 'image/*', async f => { try { Object.assign(b, await ownPicture(f)); await done(); } catch (e) { msg.textContent = e.message; } }, 'button wide', 'file'), msg,
+  const b = book, d = sheet('Choose a cover'), done = async () => { await S.put('books', b.id, b); d.shut(); draw(); }, msg = h('p', {className: 'bad', role: 'alert'}), made = coversOf(b);
+  const shots = await Promise.all(made.map(x => madeCover(x.file)));
+  d.fill('Choose a cover', btn(made.length ? 'Make another with AI' : 'Make one with AI', () => { d.shut(); coverStudio(b); }, 'wide strong', 'wand'),
+    filePick('Use my own picture', 'image/*', async f => { try { const x = await ownPicture(f); wearCover(b, x); await done(); } catch (e) { msg.textContent = whyNot(e); } }, 'button wide', 'file'), msg,
+    made.length > 0 && [h('h2', {}, 'Made for this book'), h('div', {className: 'covers'}, made.map((x, i) => h('button', {type: 'button', ariaLabel: `Made cover ${i + 1}`, ariaPressed: String(b.made === x.file), onclick: () => { d.shut(); coverStudio(b, x.file); }}, h('img', {src: shots[i], alt: '', className: 'art'})))), h('h2', {}, 'Scenes')],
     h('div', {className: 'covers'}, Array.from({length: SCENE_COUNT}, (_, i) => h('button', {type: 'button', ariaLabel: `Cover ${i + 1}`, ariaPressed: String(!b.picture && b.cover === i),
-      onclick: async () => { b.cover = i; delete b.picture; delete b.hue; await done(); }}, art({...b, picture: null, cover: i})))));
+      onclick: async () => { wearCover(b, {cover: i}); await done(); }}, art({...b, picture: null, cover: i})))));
+}
+// What the book wears: a scene, your own picture, or a made one, which is also kept in full under `made`.
+function wearCover(b, x) {
+  for (const k of ['picture', 'hue', 'titled', 'made']) delete b[k];
+  Object.assign(b, x);
+}
+
+// ---------- covers made from a description ----------
+// Every cover ever made for a book stays until you clear it, as each one was paid for.
+const coversOf = b => (b.covers || []).filter(x => have.has(x.file));
+const shown = new Map();
+async function madeCover(file) {
+  if (!shown.has(file)) { const blob = await S.get('audio', file); if (!blob) return ''; shown.set(file, URL.createObjectURL(blob)); }
+  return shown.get(file);
+}
+async function pictureTerms() {
+  const key = await needKey(settings.picture.base);
+  return {key, s: await lookup(() => P.describePicture(settings.picture, key))};
+}
+// Covers being made right now, by book. They carry on when their sheet is closed.
+const painting = new Map();
+// A purchase that can still be picked up without paying again.
+const openCover = x => !!x && !!(x.job.taskId || x.job.link || x.job.pending && Date.now() - x.job.at < 23 * 3600e3);
+function makeCover(b, idea, terms) {
+  const job = {began: Date.now(), note: '', idea};
+  painting.set(b.id, job);
+  startHum();
+  job.done = held(() => navigator.locks.request('cover ' + b.id, {ifAvailable: true}, got => { if (!got) throw Error('A cover for this book is being made already.'); return coverBuying(b, job, terms); }))
+    .finally(() => { stopHum(); painting.delete(b.id); });
+  return job;
+}
+// The order and its receipt stay on the phone until the picture is stored, so an interrupted one is picked up.
+async function coverBuying(b, job, terms) {
+  const slot = 'cover ' + b.id, idea = job.idea;
+  await catchUp(b);
+  const old = await S.get('jobs', slot), resumed = openCover(old);
+  let order = old?.order, key, deal = old?.job || {};
+  if (resumed) key = await needKey(order.s.base);
+  else {
+    if (!terms) throw Error('Try again to make a new cover.');
+    const got = await terms, {s} = got;
+    key = got.key;
+    // New guidance calls for a new description, unless you wrote this one yourself.
+    if (!idea.text.trim() || idea.fresh || idea.text === idea.wrote && idea.guide !== idea.from) {
+      job.note = 'Writing the description';
+      const tried = [...new Set([...(b.covers || []).map(x => x.text), idea.text])].filter(Boolean);
+      const got = plainText(1500)(C.readLines(await askWriter(C.guided(C.coverPrompt(b, '', tried, Math.min(900, s.chars)), idea.guide.trim()), null, b, null)));
+      if (!got) throw Error('No description came back. Try again, or describe the cover yourself.');
+      Object.assign(idea, {text: got, wrote: got, from: idea.guide});
+      await S.put('kv', 'cover idea ' + b.id, {...idea, fresh: false});
+      job.wrote?.();
+    }
+    const text = idea.text.trim();
+    if (text.length > s.chars) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, and the description has ${text.length.toLocaleString()}. Shorten it, or choose another model.`);
+    const again = unsure([deal], s);
+    if (again && !await ask('Make a cover again?', 'Make it again', '', [again])) throw Error('Nothing was bought.');
+    order = {s, text, req: P.pictureRequest(s, text)}; deal = {};
+  }
+  const {s, req, text} = order, save = j => S.put('jobs', slot, {order, job: j});
+  job.note = resumed ? 'Picking up your cover' : 'Painting your cover';
+  let file;
+  try {
+    // Covers start without a price, like AI writing. What they cost is in the book's total.
+    const get = () => P.render(s, key, req, deal, save, Infinity), blob = await keptPicture(new Blob([await (s.type === 'spicy' ? steady(get, null) : get())]));
+    file = 'cover ' + crypto.randomUUID();
+    const had = b.covers;
+    b.covers = [...had || [], {file, text, model: s.name}];
+    try { await S.putAll([['audio', file, blob], ['books', b.id, b]]); } catch (e) { if (had) b.covers = had; else delete b.covers; throw e; }
+    have.add(file);
+  } catch (e) {
+    const dead = ['failed', 'expired', 'cancelled', 'canceled'].includes(deal.state);
+    // Nothing is left to pick up or to ask about.
+    if (dead || !openCover({job: deal}) && !deal.sent && !deal.lost) await S.del('jobs', slot);
+    throw dead ? Error('This cover could not be made. Try again, or describe it another way.') : e;
+  }
+  await S.del('jobs', slot);
+  await addCost(b, null, {picture: s.type === 'spicy' ? paidFor(deal) : deal.cost ?? s.price});
+  K.finished();
+  return file;
+}
+// Describe a cover, make it, look at it with the title on, make another, and use the one you like.
+async function coverStudio(b, pick = '') {
+  const slot = 'cover idea ' + b.id, kept = await S.get('kv', slot) || {}, idea = {guide: '', text: '', wrote: '', from: '', ...kept, fresh: false};
+  const d = sheet('Make a cover'), view = h('div', {className: 'canvas'}), strip = h('div', {className: 'covers strip', role: 'group', ariaLabel: 'Covers made for this book'}), who = h('div', {className: 'group'}), msg = h('p', {className: 'soft', role: 'status'}), note = h('p', {className: 'soft'}), foot = h('div', {className: 'foot'});
+  const guide = h('textarea', {rows: 2, maxLength: 1000, value: idea.guide, placeholder: 'For example: A moody oil painting of the lighthouse, no people.'}), text = h('textarea', {rows: 4, maxLength: 4000, value: idea.text, placeholder: 'Leave this empty and AI describes one from your book'});
+  const titled = h('input', {type: 'checkbox', checked: b.made ? !!b.titled : true, onchange: () => paint()}), title = h('label', {className: 'switch'}, titled, h('span', {className: 'grow'}, 'Title on the cover', h('small', {}, 'Set by the app, always spelled right')));
+  let terms = null, most = 900, turn = 0, bad = '';
+  const keep = () => S.put('kv', slot, {...idea, fresh: false});
+  guide.oninput = () => { idea.guide = guide.value; keep(); };
+  text.oninput = () => { idea.text = text.value; fresh.hidden = !idea.text.trim(); keep(); };
+  const fresh = btn('New idea', () => make(true), 'wide', 'spark');
+  async function load() {
+    const now = ++turn;
+    terms = null; note.textContent = '';
+    who.replaceChildren(listRow(icon('wand'), settings.picture.model ? chosenName('picture') : 'Choose a picture model', settings.picture.model ? `Paints the cover, on ${serviceName(settings.picture.base)}` : 'It paints the cover from the description', async () => { if (await chooseModel('picture')) load(); }));
+    paint();
+    if (!settings.picture.model) return;
+    // Looked up ahead, so a tap starts at once. A tap that comes sooner waits for it.
+    terms = pictureTerms();
+    try { const {s} = await terms; if (now === turn) most = Math.min(900, s.chars); }
+    catch (e) { if (now === turn) { terms = null; note.textContent = e.message; } }
+  }
+  async function paint() {
+    const job = painting.get(b.id), made = coversOf(b);
+    if (!made.some(x => x.file === pick)) pick = (made.find(x => x.file === b.made) || made.at(-1))?.file || '';
+    const mine = pick, shots = await Promise.all(made.map(x => madeCover(x.file)));
+    if (mine !== pick || job !== painting.get(b.id)) return;
+    const at = made.findIndex(x => x.file === pick);
+    view.hidden = at < 0 && !job;
+    view.classList.toggle('busy', !!job);
+    view.replaceChildren(tinted(at < 0 ? cover(b) : cover({...b, picture: shots[at], titled: titled.checked}), b));
+    strip.hidden = made.length < 2;
+    strip.replaceChildren(...made.map((x, i) => h('button', {type: 'button', ariaLabel: `Made cover ${i + 1}`, ariaPressed: String(x.file === pick), onclick: () => { pick = x.file; paint(); }}, h('img', {src: shots[i], alt: '', className: 'art'}))));
+    title.hidden = save.hidden = at < 0;
+    fresh.hidden = !idea.text.trim();
+    guide.readOnly = text.readOnly = !!job;
+    const go = btn(at < 0 ? 'Make a cover' : 'Re-roll', () => make(false), at < 0 ? 'main' : 'even', at < 0 ? 'wand' : 'refresh'), worn = pick === b.made && titled.checked === !!b.titled;
+    for (const x of [go, fresh, ...who.children]) x.disabled = !!job;
+    foot.replaceChildren(msg, at < 0 ? go : h('div', {className: 'row pair'}, go, btn(worn ? 'In use' : 'Use this cover', worn ? () => d.shut() : use, 'even strong', worn ? 'check' : undefined)));
+  }
+  async function use() {
+    try {
+      const file = pick;
+      wearCover(b, {...await ownPicture(await S.get('audio', file)), made: file, ...titled.checked && {titled: true}});
+      await S.put('books', b.id, b);
+    } catch (e) { msg.textContent = whyNot(e); return; }
+    d.shut(); draw();
+  }
+  const save = btn('Save this picture', () => S.get('audio', pick).then(x => saveFile(x, `${fileName(b.title)} cover.jpg`)), 'quiet wide', 'save');
+  async function make(anew, resume) {
+    bad = ''; msg.textContent = '';
+    if (!resume) {
+      if (!settings.picture.model) { if (await chooseModel('picture')) load(); return; }
+      if ((!idea.text.trim() || anew || idea.text === idea.wrote && idea.guide !== idea.from) && !await ready('writer')) { msg.textContent = 'Choose a writer model, or describe the cover yourself.'; return; }
+    }
+    if (painting.has(b.id)) return;
+    idea.fresh = anew;
+    if (!resume) { note.textContent = ''; terms ||= pictureTerms(); }
+    follow(makeCover(b, idea, terms));
+  }
+  async function follow(job) {
+    job.seen = d;
+    const tell = () => { msg.textContent = `${job.note || 'Getting ready'}. ${Math.round((Date.now() - job.began) / 1000)} s so far, usually under a minute.`; }, tick = setInterval(tell, 1000);
+    job.wrote = () => { Object.assign(idea, job.idea); text.value = idea.text; };
+    tell(); paint();
+    d.scrollTop = 0;
+    try { pick = await job.done; } catch (e) { bad = whyNot(e); }
+    clearInterval(tick);
+    idea.fresh = false;
+    // Another sheet for the same book has taken over.
+    if (job.seen !== d) return;
+    if (!d.open) return bad ? say(`The cover for “${b.title}” was not made. ${bad}`, true) : say(`A cover for “${b.title}” is ready.`, false, ['See', () => coverStudio(b, pick)]);
+    msg.textContent = bad;
+    paint();
+  }
+  const wand = (label, box, name, request, max) => magic(label, box, name, request, {read: plainText(max)});
+  d.fill('Make a cover', view, strip, title,
+    wand('Guidance for the AI (optional)', guide, 'Improve this guidance', was => C.guidePrompt(b, {source: C.digest(b)}, 'cover', was), 1000),
+    wand('Description', text, 'Improve this description', was => C.guided(C.coverPrompt(b, was, was ? [] : (b.covers || []).map(x => x.text), most), idea.guide.trim()), 1500), fresh, who, note, save, foot);
+  const now = painting.get(b.id);
+  if (now) { paint(); follow(now); } else if (openCover(await S.get('jobs', 'cover ' + b.id))) make(false, true);
+  await load();
 }
 function titleSheet() {
   const b = book, title = h('input', {value: b.title, autocomplete: 'off'}), author = h('input', {value: b.author || '', autocomplete: 'off', placeholder: 'Shown in audiobook players'});
@@ -642,7 +807,7 @@ function titleSheet() {
 const faces = () => h('div', {className: 'faces'}, book.roles.slice(0, 7).map(r => face(r.name, true)));
 const bookMenu = () => menu(book.title, [
   ['Title and author', '', titleSheet],
-  ['Change the cover', 'Pick a scene or use your own picture', coverSheet],
+  ['Change the cover', 'Make one with AI, use your own picture or pick a scene', coverSheet],
   book.chapters.length > 1 && ['Arrange chapters', 'Change their order', arrange],
   ['Save the whole book', 'One file with the cover and chapters', exportBook],
   ['What it cost', book.spent ? usd(spentOf(book.spent)) + ' so far' : 'Recordings and AI writing', costSheet],
@@ -653,6 +818,8 @@ const bookMenu = () => menu(book.title, [
     if (!await ask(`Delete “${book.title}”?`, 'Delete book', 'Its chapters, script and recordings will be gone for good.' + (K.state.mode ? ' Finished MP3s you already saved stay on your phone.' : ''), null, 'main')) return;
     if (playing?.book === book) unload();
     for (const c of book.chapters) await dropAudio(book, c);
+    for (const x of book.covers || []) if (have.delete(x.file)) await S.del('audio', x.file);
+    await S.del('kv', 'cover idea ' + book.id); await S.del('jobs', 'cover ' + book.id);
     await S.del('books', book.id);
     books = books.filter(b => b !== book);
     await nav({view: 'library'}, true);
@@ -670,8 +837,9 @@ async function dropAudio(b, c) {
 // ---------- keeping copies outside the browser ----------
 // Everything that matters for a copy. Opening a book is not a change, and neither is a service updating its voices or prices.
 const booksMark = () => hashOf([JSON.stringify(books.filter(b => !b.sample).map(b => ({...b, opened: 0}))), JSON.stringify(shelf), JSON.stringify(settings.stars || []), ...settings.mine?.length ? [JSON.stringify(settings.mine)] : [],
-  ...['writer', 'voice', 'sound'].map(k => [settings[k].type, settings[k].base, settings[k].model].join(' '))]);
-const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || [], mine: settings.mine || [], sounds: shelf, voice: {...settings.voice, seen: 0}, writer: settings.writer, sound: settings.sound});
+  // Only once there is one, so an update alone does not count as a change.
+  ...settings.picture.model ? [settings.picture.base + ' ' + settings.picture.model] : [], ...['writer', 'voice', 'sound'].map(k => [settings[k].type, settings[k].base, settings[k].model].join(' '))]);
+const booksText = () => JSON.stringify({app: 'audiobook-studio', books: books.filter(b => !b.sample), stars: settings.stars || [], mine: settings.mine || [], sounds: shelf, voice: {...settings.voice, seen: 0}, writer: settings.writer, sound: settings.sound, picture: settings.picture});
 // A model from a backup is used only if it is one this app could have saved.
 const fits = (cfg, all) => typeof cfg?.model === 'string' && typeof cfg.base === 'string' && cfg.base.startsWith('https://') && Object.hasOwn(all, cfg.type) && (cfg.type === 'custom' || all[cfg.type][1] === cfg.base);
 const keeper = {
@@ -686,7 +854,7 @@ const keeper = {
       const mix = await wholeMix(b, c);
       if (!mix) continue;
       out.push({id: c.id, book: b.title, name: `${String(i + 1).padStart(2, '0')} ${c.name}`, make: () => chapterMp3(b, c, mix),
-        sig: hashOf([mix.sig, b.title, b.author || '', c.name, String(i), String(b.chapters.length), String(b.cover), b.picture || ''])});
+        sig: hashOf([mix.sig, b.title, b.author || '', c.name, String(i), String(b.chapters.length), String(b.cover), b.picture || '', ...b.titled ? ['titled'] : []])});
     }
     return out;
   },
@@ -779,6 +947,7 @@ async function bringBack(from, onlyMissing) {
     if (voiced && (first || !settings.voice.model)) settings.voice = x.voice;
     if (fits(x.writer, P.WRITERS) && (first || !settings.writer.model)) settings.writer = x.writer;
     if (first || !settings.sound.model) { if (fits(x.sound, P.SOUNDS)) settings.sound = x.sound; else if (x.maker) settings.sound = P.soundBefore(x.maker, P.SOUNDS[settings.voice.type] ? settings.voice.type : 'spicy'); }
+    if (fits(x.picture, P.PICTURES) && (first || !settings.picture.model)) settings.picture = x.picture;
     rates = {};
     await S.put('kv', 'settings', settings);
   }
@@ -919,12 +1088,13 @@ function newView() {
 
 // ---------- what a book has cost ----------
 // Kept per book and per chapter. `loose` counts requests a service gives no price for.
-function addCost(b, c, {voice, writer, sound, takes = 0, words = 0, plan = false}) {
+function addCost(b, c, {voice, writer, sound, picture, takes = 0, words = 0, plan = false}) {
   for (const x of b ? [b, c].filter(Boolean) : [loose]) {
     const s = x.spent ||= {voice: 0, writer: 0, takes: 0, words: 0, loose: 0, plan: 0};
     s.voice += voice || 0; s.writer += writer || 0; s.takes += takes; s.words += words; s.plan += plan ? 1 : 0;
     if (sound !== undefined) { s.sound = (s.sound || 0) + (sound || 0); s.sounds = (s.sounds || 0) + 1; }
-    if (voice === null || writer === null || sound === null) s.loose++;
+    if (picture !== undefined) { s.picture = (s.picture || 0) + (picture || 0); s.pictures = (s.pictures || 0) + 1; }
+    if (voice === null || writer === null || sound === null || picture === null) s.loose++;
   }
   return b ? S.put('books', b.id, b) : S.put('kv', 'spent', loose);
 }
@@ -954,23 +1124,24 @@ async function oldCosts() {
     if (paid) await addCost(b, c, {voice: paid, takes: 1});
   }
 }
-const spentOf = s => (s?.voice || 0) + (s?.writer || 0) + (s?.sound || 0);
+const spentOf = s => (s?.voice || 0) + (s?.writer || 0) + (s?.sound || 0) + (s?.picture || 0);
 function costSheet() {
   const s = book.spent, money = n => n ? usd(n) : '$0.00', busy = book.chapters.filter(c => c.spent);
   sheet('What it cost', h('p', {className: 'price'}, money(spentOf(s))),
     !s ? h('p', {className: 'soft'}, 'Nothing has been spent on this book yet.') : [
       h('div', {className: 'group'}, h('div', {className: 'item'}, h('span', {className: 'grow'}, h('b', {}, 'Recordings'), h('small', {}, count(s.takes, 'line'))), money(s.voice)),
         h('div', {className: 'item'}, h('span', {className: 'grow'}, h('b', {}, 'AI writing'), h('small', {}, s.plan && !s.writer ? 'Covered by your NanoGPT plan' : `${count(s.words, 'token')}${s.plan ? ', partly covered by your plan' : ''}`)), money(s.writer)),
-        s.sounds > 0 && h('div', {className: 'item'}, h('span', {className: 'grow'}, h('b', {}, 'Made sounds'), h('small', {}, count(s.sounds, 'sound'))), money(s.sound))),
+        s.sounds > 0 && h('div', {className: 'item'}, h('span', {className: 'grow'}, h('b', {}, 'Made sounds'), h('small', {}, count(s.sounds, 'sound'))), money(s.sound)),
+        s.pictures > 0 && h('div', {className: 'item'}, h('span', {className: 'grow'}, h('b', {}, 'Covers'), h('small', {}, count(s.pictures, 'picture'))), money(s.picture))),
       busy.length > 1 && [h('h2', {}, 'By chapter'), h('div', {className: 'group'}, busy.map(c => h('div', {className: 'item'}, h('span', {className: 'grow'}, c.name), money(spentOf(c.spent)))))],
       h('p', {className: 'soft'}, 'AI writing, and voices from services without a receipt, are worked out from listed prices, so your bill may differ slightly.' + (s.loose ? ` ${count(s.loose, 'request')} had no listed price and ${s.loose > 1 ? 'are' : 'is'} not included.` : ''))]);
 }
 
 // ---------- writer AI, directly or through any chat app ----------
 // The wand passes no job, so it never mixes with one running in another book.
-async function askWriter(prompt, job = working) {
+async function askWriter(prompt, job = working, b = job?.book || book, c = job?.chapter || chapter) {
   if (!settings.writer.model && (job || !await ready('writer'))) throw Error('Choose a writer model first, in Settings.');
-  const w = settings.writer, b = job?.book || book, c = job?.chapter || chapter;
+  const w = settings.writer;
   const key = await needKey(w.base);
   if (job) job.asking = Date.now();
   // Busy services usually recover within seconds, so a long chapter should not stop for one.
@@ -2865,7 +3036,7 @@ function readView() {
 // ---------- finished files ----------
 const pictures = new Map();
 async function pictureOf(b) {
-  const id = [b.id, b.title, b.cover, b.hue, b.picture?.length].join();
+  const id = [b.id, b.title, b.cover, b.hue, b.picture?.length, b.made, b.titled].join();
   if (!pictures.has(id)) pictures.set(id, new Uint8Array(await (await coverFile(b)).arrayBuffer()));
   return pictures.get(id);
 }
@@ -2934,7 +3105,7 @@ async function openSettings() {
   function fill() {
     const msg = h('p', {className: 'bad', role: 'alert'});
     // Every service has a place for its key, in use or not.
-    const hosts = [...[P.VOICES, P.WRITERS, P.SOUNDS].flatMap(x => Object.values(x).map(p => p[1])), ...Object.keys(KINDS).map(k => settings[k].base), P.LIBRARY]
+    const hosts = [...[P.VOICES, P.WRITERS, P.SOUNDS, P.PICTURES].flatMap(x => Object.values(x).map(p => p[1])), ...Object.keys(KINDS).map(k => settings[k].base), P.LIBRARY]
       .filter((b, i, a) => P.hostOf(b) && a.findIndex(x => P.hostOf(x) === P.hostOf(b)) === i);
     const inUse = Object.keys(KINDS).map(k => P.hostOf(settings[k].base)), used = hosts.filter(b => keyFor(b) || inUse.includes(P.hostOf(b))), spare = hosts.filter(b => !used.includes(b));
     const row = b => keyRow(b, guard(msg, async () => { const had = keyFor(b); if (!await askKey(b)) return; fill(); if (!had) offerService(b, fill); }));
@@ -2975,12 +3146,13 @@ function updateRow(d) {
 // Recordings no script uses any more, split by whether they belong to the voice model in use.
 async function storageSheet() {
   const d = sheet('Storage', h('p', {className: 'soft'}, 'Adding it up'));
-  const used = new Set(books.flatMap(b => [...soundKeys(b), ...b.chapters.flatMap(c => c.rows.filter(r => r.role).map(r => P.takeKey(settings.voice, b, r)))])), old = [], other = [], idle = [];
-  let all = 0, oldSize = 0, otherSize = 0, idleSize = 0;
+  const used = new Set(books.flatMap(b => [...soundKeys(b), ...b.chapters.flatMap(c => c.rows.filter(r => r.role).map(r => P.takeKey(settings.voice, b, r)))])), old = [], other = [], idle = [], spare = [], worn = new Set(books.map(b => b.made));
+  let all = 0, spareSize = 0, oldSize = 0, otherSize = 0, idleSize = 0;
   for (const k of await S.keysOf('audio')) {
     const x = await S.get('audio', k), size = (x?.mp3?.size || x?.size || 0) + (x?.before?.mp3.size || 0);
     all += size;
     if (k.startsWith('mix ') || used.has(k)) continue;
+    if (k.startsWith('cover ')) { if (!worn.has(k)) { spare.push(k); spareSize += size; } continue; }
     if (k.startsWith('sound ')) { idle.push(k); idleSize += size; continue; }
     const [base, req] = JSON.parse(k), mine = base === settings.voice.base && req.model === settings.voice.model;
     if (mine) { old.push(k); oldSize += size; } else { other.push(k); otherSize += size; }
@@ -2998,24 +3170,27 @@ async function storageSheet() {
       for (const r of b.chapters.flatMap(c => c.rows)) if (r.takes?.some(t => gone.has(t.key))) { r.takes = r.takes.filter(t => !gone.has(t.key)); if (!r.takes.length) delete r.takes; changed = true; }
       if (changed) await S.put('books', b.id, b);
     }
+    for (const b of books) if (b.covers?.some(x => gone.has(x.file))) { b.covers = b.covers.filter(x => !gone.has(x.file)); await S.put('books', b.id, b); }
     if (shelf.some(x => gone.has(x.file))) { shelf = shelf.filter(x => !gone.has(x.file)); await S.put('kv', 'sounds', shelf); }
     draw();
     say('Space cleared.');
   };
-  d.fill('Storage', h('p', {className: 'soft'}, `Audio takes up ${mb(all)} on this phone.`), h('div', {className: 'group'},
+  d.fill('Storage', h('p', {className: 'soft'}, `${[...have].some(k => String(k).startsWith('cover ')) ? 'Audio and covers take' : 'Audio takes'} up ${mb(all)} on this phone.`), h('div', {className: 'group'},
     old.length > 0 && listRow(icon('bin'), 'Clear earlier takes', `${count(old.length, 'recording')} no script uses now, ${mb(oldSize)}`, clear(old, count(old.length, 'earlier take'))),
     other.length > 0 && listRow(icon('bin'), 'Clear takes from other voice models', `${count(other.length, 'recording')}, ${mb(otherSize)}. Needed if you switch back to that model.`, clear(other, 'recordings from other voice models')),
     idle.length > 0 && listRow(icon('bin'), 'Clear unused sounds', `${count(idle.length, 'sound')} no chapter uses now, ${mb(idleSize)}`, clear(idle, count(idle.length, 'unused sound'), `${idle.slice(0, 6).map(k => soundName({file: k})).join(', ')}${idle.length > 6 ? ` and ${idle.length - 6} more` : ''}. Sounds you made would have to be bought again.`)),
+    spare.length > 0 && listRow(icon('bin'), 'Clear unused covers', `${count(spare.length, 'made cover')} no book uses now, ${mb(spareSize)}`, clear(spare, count(spare.length, 'unused cover'), 'Getting them back would mean paying for new ones.')),
     samples.size > 0 && listRow(icon('bin'), 'Clear voice previews', `${count(samples.size, 'short clip')} of voices you tried, ${mb(demoSize)}`, async () => { d.shut(); if (!await ask('Delete the voice previews?', 'Delete', 'Hearing one of these voices again would make a new preview.')) return; for (const k of samples) await S.del('kv', k); samples = new Set(); say('Space cleared.'); }),
     everySound().length > 0 && listRow(icon('note'), 'Your sounds', 'Listen first, or delete them one by one', () => { d.shut(); nav({view: 'sounds'}); })),
-  !old.length && !other.length && !idle.length && !samples.size && h('p', {className: 'soft'}, 'There is nothing to clear. Every recording is in use.'));
+  !old.length && !other.length && !idle.length && !spare.length && !samples.size && h('p', {className: 'soft'}, 'There is nothing to clear. Every recording is in use.'));
 }
 const keyRow = (base, onclick) => listRow(null, serviceName(base) + ' key', keyFor(base) ? 'Saved. Tap to change it.' : 'Tap to add your key', onclick, keyFor(base) ? 'check' : 'plus');
-// The three kinds of model, each chosen the same way.
+// The four kinds of model, each chosen the same way.
 const KINDS = {
   writer: {title: 'Writer', services: P.WRITERS, list: P.writerModels, does: 'Writing', about: 'Finds the characters, directs every line and suggests sounds.'},
   voice: {title: 'Voices', services: P.VOICES, list: P.voiceModels, does: 'voices', about: 'Performs the lines. Your cast and recordings stay with the model they were made with, so you can always switch back.'},
   sound: {title: 'Sounds', services: P.SOUNDS, list: P.soundModels, does: 'sounds', about: 'Makes new backgrounds, effects and music from your words.'},
+  picture: {title: 'Pictures', services: P.PICTURES, list: P.pictureModels, does: 'pictures', about: 'Paints a cover for your book from a description.'},
 };
 // Some voices take no written directions, only the words and perhaps tags.
 const undirectable = v => !!v.model && !P.directed(v);
@@ -3041,7 +3216,7 @@ async function loadSettings() {
 function offerService(base, done) {
   const name = serviceName(base), rows = Object.entries(KINDS).flatMap(([kind, k]) => {
     const type = Object.keys(k.services).find(t => P.hostOf(k.services[t][1]) === P.hostOf(base));
-    return type && P.hostOf(settings[kind].base) !== P.hostOf(base) ? [[`Choose ${{writer: 'a writer', voice: 'voices', sound: 'a sound maker'}[kind]}`, settings[kind].model ? `Now ${chosenName(kind)} on ${serviceName(settings[kind].base)}` : 'Not chosen yet', async () => { if (await chooseModel(kind, type)) { done(); offerService(base, done); } }]] : [];
+    return type && P.hostOf(settings[kind].base) !== P.hostOf(base) ? [[`Choose ${{writer: 'a writer', voice: 'voices', sound: 'a sound maker', picture: 'a picture maker'}[kind]}`, settings[kind].model ? `Now ${chosenName(kind)} on ${serviceName(settings[kind].base)}` : 'Not chosen yet', async () => { if (await chooseModel(kind, type)) { done(); offerService(base, done); } }]] : [];
   });
   if (rows.length) menu(`Use ${name} for`, [...rows, ['Done', 'You can change this any time in Settings', () => {}]]);
 }
@@ -3169,6 +3344,7 @@ const PRICED = {
     spicy: 'SpicyAPI lists one price per million tokens. It lines up with what others charge for text received.'},
   voice: Object.fromEntries(['nano', 'spicy', 'openrouter'].map(t => [t, 'Prices are per 1,000 characters of text, unless they say otherwise.'])),
   sound: {},
+  picture: {nano: 'Prices are for one picture.', spicy: 'Prices are for one picture at the lowest quality and size.', openrouter: 'Prices are for one picture. Models without one charge by what they use.'},
 };
 // Service, search, sorting and filters on one sheet. Tapping a model chooses it. The list is kept on the phone,
 // so it opens at once, and is fetched again after a day or when you ask. Resolves to whether something was chosen.
