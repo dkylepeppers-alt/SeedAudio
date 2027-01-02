@@ -234,9 +234,15 @@ let picking = null;
 const settleUp = owner => S.delIf('kv', 'unfinished', x => x.owner === owner);
 const keepPlace = job => job.saved && S.put('kv', 'unfinished', job.saved);
 // Optional wishes for the AI, remembered with the chapter. What you wrote for the whole preparation carries over to each of its steps.
-const guideOf = (c, kind) => (c.guide?.[kind] ?? (kind === 'sounds' ? '' : c.guide?.prepare) ?? '').trim();
+const guideOf = (c, kind) => (c.guide?.[kind] ?? (kind === 'sounds' || kind.startsWith('only:') ? '' : c.guide?.prepare) ?? '').trim();
+// Wishes for one character are kept apart from those for the chapter. Both are sent, and the character's own count for more.
+const onlyKey = who => 'only:' + encodeURIComponent(who);
+const guideFor = (c, kind, who) => {
+  const all = guideOf(c, kind), own = who ? guideOf(c, onlyKey(who)) : '';
+  return own && all ? `For the whole chapter: ${all}\nFor ${who}, which comes first where the two differ: ${own}` : own || all;
+};
 const HINTS = {prepare: 'Mara is Scottish and dry. Keep the narrator warm and slow. Go easy on the tags.', cast: 'The guard and the captain are the same person. Make the villain sound older.',
-  words: 'Saoirse is said “seer-sha”. Leave the place names alone.', direct: 'More tension in the storm scene. Let Ann sound tired.', tags: 'More breaths and pauses, no laughing.', sounds: 'A lonely, windy feel. No music. Leave the last scene silent.'};
+  words: 'Saoirse is said “seer-sha”. Leave the place names alone.', direct: 'More tension in the storm scene. Let Ann sound tired.', only: 'Drier and more tired. Slower in the last scene. Fewer sighs.', tags: 'More breaths and pauses, no laughing.', sounds: 'A lonely, windy feel. No music. Leave the last scene silent.'};
 // Guidance goes into the book once you stop typing. Until then it is kept aside, so nothing is lost if the app closes at once.
 async function typedGuides() {
   for (const k of Object.keys(localStorage).filter(k => k.startsWith(TYPED + 'guide '))) {
@@ -245,8 +251,8 @@ async function typedGuides() {
     untype(key);
   }
 }
-function guideField(kind) {
-  const b = book, c = chapter, note = h('textarea', {rows: 3, maxLength: 2000, value: guideOf(c, kind), placeholder: 'For example: ' + HINTS[kind]});
+function guideField(job, who = '') {
+  const b = book, c = chapter, kind = who ? onlyKey(who) : job, whole = who && guideOf(c, job), note = h('textarea', {rows: 3, maxLength: 2000, value: guideOf(c, kind), placeholder: 'For example: ' + HINTS[who ? 'only' : job]});
   const key = ['guide', b.id, c.id, kind].join(' ');
   let timer = 0;
   const keep = async () => {
@@ -261,12 +267,13 @@ function guideField(kind) {
     clearTimeout(timer); timer = setTimeout(keep, 500);
   };
   note.onchange = keep;
-  return magic('Guidance for the AI (optional)', note, 'Improve this guidance', was => C.guidePrompt(b, c, kind, was));
+  return [whole && h('p', {className: 'soft'}, `What you asked for the whole chapter still counts: “${whole.length > 120 ? whole.slice(0, 110).trimEnd() + '…' : whole}”`),
+    ...magic('Guidance for the AI (optional)', note, 'Improve this guidance', was => C.guidePrompt(b, c, who ? 'only' : job, was, who))];
 }
 // A last word before an AI job starts.
-function brief(kind, title, text, run) {
+function brief(kind, title, text, run, who = '') {
   if (locked(true)) return;
-  const d = sheet(title, h('p', {className: 'soft'}, text), guideField(kind), btn('Start', async () => {
+  const d = sheet(title, h('p', {className: 'soft'}, text), guideField(kind, who), btn('Start', async () => {
     if (!await ready('writer', kind === 'cast' && 'voice')) return;
     d.shut(); run();
   }, 'main', 'spark'));
@@ -280,7 +287,7 @@ async function work(title, fn, {steps = [title], resume = null} = {}) {
   if (joining) joining.stopped = true;
   const job = working = {stopped: false, small: false, steps: steps.filter(Boolean), book, chapter};
   // Enough to carry on if the phone closes the app: what was running, and which lines are done.
-  job.guide = from ? from.guide || '' : resume?.kind in HINTS ? guideOf(chapter, resume.kind) : '';
+  job.guide = from ? from.guide || '' : resume?.kind in HINTS ? guideFor(chapter, resume.kind, resume.who) : '';
   job.saved = resume && {done: {}, ...from, ...resume, owner: crypto.randomUUID(), guide: job.guide, book: book.id, chapter: chapter.id};
   let lock, end = ['', false], fine = false, mine = false;
   const awake = async () => { if (!document.hidden && (!lock || lock.released)) lock = await navigator.wakeLock?.request('screen').catch(() => null); };
@@ -1393,21 +1400,22 @@ const findSpeakers = (job, all) => {
   return eachPart(job, 'Working out who says what', C.speeches(rows).filter(r => all || C.needsSpeaker(r)), C.SPEAKERS,
     part => C.speakerPrompt(b, rows, part), (part, got) => keeping(b, part, () => C.applySpeakers(b, part, got)));
 };
-const perform = (job, all) => {
+const perform = (job, all, who = '') => {
   const b = job.book, rows = job.chapter.rows;
-  return eachPart(job, 'Directing the performance', C.speeches(rows).filter(r => r.role && (all || C.needsDirection(r))), C.DIRECTIONS,
+  return eachPart(job, 'Directing the performance', C.speeches(rows).filter(r => r.role && (!who || r.role === who) && (all || C.needsDirection(r))), C.DIRECTIONS,
     part => C.directPrompt(b, rows, part, tagSet()), (part, got) => keeping(b, part, () => C.applyDirection(part, got, tagSet())));
 };
 // The script as it was before AI directed it again. Going back swaps the two, so nothing is ever lost.
 const SCRIPT = ['version', 'role', 'who', 'text', 'instructions', 'say', 'ipa', 'why', 'gap_ms'];
-const scriptNow = c => C.speeches(c.rows).map(r => ({id: r.id, ...Object.fromEntries(SCRIPT.filter(k => r[k] !== undefined).map(k => [k, r[k]]))}));
+const scriptNow = (c, who = '') => C.speeches(c.rows).filter(r => !who || r.role === who).map(r => ({id: r.id, ...Object.fromEntries(SCRIPT.filter(k => r[k] !== undefined).map(k => [k, r[k]]))}));
 async function swapScript(b, c) {
   if (locked(true) || !c.redone) return;
   const now = scriptNow(c), was = new Map(c.redone.map(x => [x.id, x])), rows = C.speeches(c.rows).filter(r => was.has(r.id));
   keeping(b, rows, () => { for (const r of rows) for (const k of SCRIPT) if (was.get(r.id)[k] === undefined) delete r[k]; else r[k] = was.get(r.id)[k]; });
   // Someone removed since then leaves their lines open.
   for (const r of rows) if (r.role && !b.roles.some(x => x.name === r.role)) r.role = null;
-  c.redone = now;
+  // After one character was directed again, only their lines go back and forth.
+  c.redone = now.filter(x => was.has(x.id));
   [c.voiceModel, c.redoneFor] = [c.redoneFor, c.voiceModel];
   delete c.retagged;
   await S.put('books', b.id, b); draw();
@@ -1444,10 +1452,11 @@ const autoWords = async () => {
   }, {resume: {kind: 'words'}});
   if (ran && watching(ran)) editWords();
 };
-async function directNow(job, redo = '') {
+// `who` directs the lines of one character and leaves everyone else as they are.
+async function directNow(job, redo = '', who = '') {
   const c = job.chapter, notes = [];
   delete c.chat;
-  if (redo && !job.saved?.redone) { c.redone = scriptNow(c); c.redoneFor = c.voiceModel; clearDividers(job.book, c, true); if (job.saved) job.saved.redone = true; await S.put('books', job.book.id, job.book); await keepPlace(job); }
+  if (redo && !job.saved?.redone) { c.redone = scriptNow(c, who); c.redoneFor = c.voiceModel; if (!who) clearDividers(job.book, c, true); if (job.saved) job.saved.redone = true; await S.put('books', job.book.id, job.book); await keepPlace(job); }
   if (!redo && !c.words) {
     // A problem here should not hold up the rest of the script.
     try {
@@ -1460,11 +1469,11 @@ async function directNow(job, redo = '') {
   notes.unshift(...figureNote(c));
   if (redo !== 'performance') notes.push(...await findSpeakers(job, redo === 'both'));
   if (redo !== 'performance') notes.push(...await voicesNow(job));
-  if (!job.stopped) notes.push(...await perform(job, !!redo));
-  const left = C.speeches(c.rows).filter(r => !r.role || !r.instructions).length;
-  if (!left && !job.stopped && (redo || !c.voiceModel)) writtenFor(c);
+  if (!job.stopped) notes.push(...await perform(job, !!redo, who));
+  const mine = C.speeches(c.rows).filter(r => !who || r.role === who), left = mine.filter(r => !r.role || !r.instructions).length;
+  if (!left && !job.stopped && !who && (redo || !c.voiceModel)) writtenFor(c);
   if (settings.retag && tagSet().size && !left && !job.stopped) {
-    const more = await retag(job, C.speeches(c.rows).filter(r => !recordedIn(job.book, r)), false);
+    const more = await retag(job, mine.filter(r => !recordedIn(job.book, r)), false);
     notes.push(...more.notes);
   }
   if (left && !job.stopped) notes.push({text: `${count(left, 'line')} still to direct. Tap Continue directing in Script`});
@@ -1525,14 +1534,14 @@ const autoCast = () => work('Finding your characters', async job => { const x = 
   // Voices are chosen from what people say, so that comes first.
   const more = [...open && !job.stopped ? await findSpeakers(job) : [], ...await voicesNow(job)];
   return {text: x.text + silentIn(job.book), notes: [...figureNote(job.chapter), ...x.notes, ...more]}; }, {steps: ['Finding your characters', ...voiceChoices().length && (!isCast(chapter) || book.roles.some(r => !r.voice_id)) ? [lines().some(C.needsSpeaker) && STEPS[1], VOICES] : []], resume: {kind: 'cast'}});
-const autoDirect = async redo => {
+const autoDirect = async (redo, who = '') => {
   // Without a voice model there is no knowing what it can perform.
   if (!await ready('voice')) return;
   const uncast = !isCast(chapter);
   return work(uncast ? 'Finding your characters' : redo === 'performance' ? STEPS[2] : redo || chapter.words ? STEPS[1] : STEPS[0], async job => {
-    const cast = uncast ? (await castNow(job)).notes : [], notes = await directNow(job, redo);
-    return job.stopped ? 'Stopped. Finished parts are saved.' : {text: 'Script ready.', notes: [...cast, ...notes], act: redo && ['Undo', () => swapScript(job.book, job.chapter)]};
-  }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], redo !== 'performance' && voiceChoices().length && (uncast || book.roles.some(r => !r.voice_id)) && VOICES, STEPS[2], secondPass()], resume: {kind: 'direct', redo: redo || ''}});
+    const cast = uncast ? (await castNow(job)).notes : [], notes = await directNow(job, redo, who);
+    return job.stopped ? 'Stopped. Finished parts are saved.' : {text: who ? `New directions for ${who}.` : 'Script ready.', notes: [...cast, ...notes], act: redo && ['Undo', () => swapScript(job.book, job.chapter)]};
+  }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], redo !== 'performance' && voiceChoices().length && (uncast || book.roles.some(r => !r.voice_id)) && VOICES, STEPS[2], secondPass()], resume: {kind: 'direct', redo: redo || '', who}});
 };
 // What the chosen voice model can do with a script. Every request that directs or tags lines goes by this.
 const tagSet = () => Object.assign(P.performed(settings.voice, tags, guides), {name: settings.voice.model && modelName(settings.voice.model), voice: id => { const x = voiceInfo(id); return [x.name, x.sex, x.accent].filter(Boolean).join(', '); }});
@@ -1555,35 +1564,41 @@ function figuresByHand() {
 }
 // The AI steps by way of a chat app: the same steps in the same order, with you carrying the requests and replies.
 // `kind` is prepare, cast, direct or tags. `redo` starts a finished script over, and `going` carries on with one that was left half done.
+// `pass.who` directs one character only.
 async function pasteSheet(kind, redo = '', going = false, pass = {}) {
   // Casting and tags depend on the voice model, here as with a writer model.
   if (locked() || ['prepare', 'cast'].includes(kind) && !await ready('voice')) return;
-  if (kind !== 'tags') figuresByHand();
+  // One character's pass leaves the lines of everyone else alone.
+  if (kind !== 'tags' && !pass.who && !(going && chapter.chat?.by)) figuresByHand();
   const b = book, c = chapter, tagging = kind === 'tags', finding = kind === 'cast' || kind === 'prepare';
   let texts = new Map(lines().map(r => [r, r.text]));
   const left = going && c.chat;
   if (left) redo = left.redo;
-  const before = redo && !c.chat && {script: scriptNow(c), model: c.voiceModel}, notes = [], silent = () => b.roles.filter(r => !r.voice_id).map(r => r.name);
-  const some = (ids, test) => lines().filter(r => ids ? ids.includes(r.id) : redo || test(r));
+  const who = (left ? left.by : pass.who) || '', theirs = r => !who || r.role === who;
+  // Starting the whole chapter over halfway keeps the script from before that. One character's half only holds their lines, so it will not do.
+  let before = redo && !left && (!c.chat || who || c.chat.by) && {script: scriptNow(c, who), model: c.voiceModel};
+  const notes = [], silent = () => b.roles.filter(r => !r.voice_id).map(r => r.name);
+  const some = (ids, test) => lines().filter(r => ids ? ids.includes(r.id) : theirs(r) && (redo || test(r)));
   const byLine = (area, part, use) => {
     const got = C.readLines(area);
     if (!part.some(r => got.has(r.id))) throw Error('This reply is for different lines.');
-    if (before && !c.chat) Object.assign(c, {redone: before.script, redoneFor: before.model});
+    if (before) Object.assign(c, {redone: before.script, redoneFor: before.model});
+    before = null;
     const x = keeping(b, part, () => use(got)), told = new Set(part.filter(r => !x.missing.includes(r)).map(r => r.id));
     notes.push(...x.notes, ...lostTags(x.lost));
     return told;
   };
   // What is still open of a script being redone, so closing the app in between loses nothing.
-  const open = {who: [], how: []}, track = (list, told) => { open[list] = open[list].filter(id => !told.has(id)); if (redo) c.chat = {redo, who: open.who, how: open.how}; };
+  const open = {who: [], how: []}, track = (list, told) => { open[list] = open[list].filter(id => !told.has(id)); if (redo) c.chat = {redo, ...who && {by: who}, who: open.who, how: open.how}; };
   const findStep = part => ({kind: 'cast', name: 'Find the characters', prompt: () => C.castPrompt(b, part, []), use: area => { const x = useCast(b, c, C.readCast(area)); notes.push(...x.notes); }});
   const voiceStep = {kind: 'cast', name: 'Choose the voices', skip: () => !silent().length || !voiceChoices().length, prompt: () => C.voicesPrompt(b, linesAbout(b, c, silent()), silent(), voiceChoices(), starredIds()),
     use: area => { const names = silent(); notes.push(...C.applyVoices(b, linesAbout(b, c, names), C.readCast(area), names, voiceIds(), voiceName, voiceModelKey())); }};
   const rest = () => {
-    const needed = kind !== 'cast' || silent().length > 0 && voiceChoices().length > 0, who = needed && redo !== 'performance' ? some(left?.who, C.needsSpeaker) : [], how = kind === 'cast' ? [] : some(left?.how, r => !r.role || !r.instructions);
-    open.who = who.map(r => r.id); open.how = how.map(r => r.id);
+    const needed = kind !== 'cast' || silent().length > 0 && voiceChoices().length > 0, unsure = needed && redo !== 'performance' ? some(left?.who, C.needsSpeaker) : [], how = kind === 'cast' ? [] : some(left?.how, r => !r.role || !r.instructions);
+    open.who = unsure.map(r => r.id); open.how = how.map(r => r.id);
     return [...kind === 'cast' || redo || c.words ? [] : C.batches(lines(), C.WORDS).map((part, i, all) => ({kind: 'words', name: 'Check tricky words', prompt: () => C.wordPrompt(b, part, P.readsIpa(settings.voice)),
       use: area => { notes.push(...wordNotes(C.applyWords(b, part, C.readWords(area), usedInRecording(b)).held)); if (i === all.length - 1) c.words = true; }})),
-    ...C.batches(who, C.SPEAKERS).map(part => ({kind: 'direct', name: 'Work out who says what', prompt: () => C.speakerPrompt(b, c.rows, part), use: area => track('who', byLine(area, part, got => C.applySpeakers(b, part, got)))})),
+    ...C.batches(unsure, C.SPEAKERS).map(part => ({kind: 'direct', name: 'Work out who says what', prompt: () => C.speakerPrompt(b, c.rows, part), use: area => track('who', byLine(area, part, got => C.applySpeakers(b, part, got)))})),
     ...redo === 'performance' ? [] : [voiceStep],
     ...C.batches(how, C.DIRECTIONS).map(part => ({kind: 'direct', name: 'Direct the performance', prompt: () => C.directPrompt(b, c.rows, part, tagSet()), use: area => track('how', byLine(area, part, got => C.applyDirection(part, got, tagSet())))}))];
   };
@@ -1594,9 +1609,9 @@ async function pasteSheet(kind, redo = '', going = false, pass = {}) {
   }}));
   // Once every line is directed, the second pass follows by itself if you asked for that. Which lines it takes is known only then.
   const second = () => settings.retag && tagSet().size && kind !== 'cast' && !tagging ? [{name: 'Add tags', grow: () => {
-    if (lines().some(r => !r.role || !r.instructions) || open.who.length || open.how.length) return [];
+    if (lines().some(r => theirs(r) && (!r.role || !r.instructions)) || open.who.length || open.how.length) return [];
     texts = new Map(lines().map(r => [r, r.text]));
-    return tagSteps(lines().filter(r => !recorded(r)), false);
+    return tagSteps(lines().filter(r => theirs(r) && !recorded(r)), false);
   }}] : [];
   const steps = tagging ? tagSteps(pass.rows || lines().filter(r => !recorded(r)), !!pass.fresh) : finding ? C.sections(c.source).map(findStep) : [...rest(), ...second()];
   let finds = finding ? steps.length : 0;
@@ -1604,12 +1619,12 @@ async function pasteSheet(kind, redo = '', going = false, pass = {}) {
   const d = sheet('Use a chat app');
   async function finish() {
     const undone = redo ? new Set([...open.who, ...open.how]).size : lines().filter(r => !r.role || !r.instructions).length;
-    if (!undone && ['prepare', 'direct'].includes(kind) && (redo || !c.voiceModel) && settings.voice.model) writtenFor(c);
+    if (!undone && !who && ['prepare', 'direct'].includes(kind) && (redo || !c.voiceModel) && settings.voice.model) writtenFor(c);
     if (!undone) delete c.chat;
     await saveBook(); d.shut();
     await go(kind === 'cast' ? 'cast' : 'script');
     const list = notesOf(b, c), todo = list.filter(n => !isNews(n)).length;
-    say((tagging ? c.retagged?.some(([id]) => lines().some(r => r.id === id && r.text !== texts.get(r))) ? 'Tags updated. Undo it under Tags.' : 'The tags are fine as they are.' : kind === 'cast' ? 'Your cast is ready.' + silentIn(b) : undone ? `${count(undone, 'line')} still to direct.` : 'Script ready.' + silentIn(b)) + (todo ? ` ${count(todo, 'thing')} to check.` : ''), false, redo ? ['Undo', () => swapScript(b, c)] : list.length ? ['See', () => checkList()] : null);
+    say((tagging ? c.retagged?.some(([id]) => lines().some(r => r.id === id && r.text !== texts.get(r))) ? 'Tags updated. Undo it under Tags.' : 'The tags are fine as they are.' : kind === 'cast' ? 'Your cast is ready.' + silentIn(b) : undone ? `${count(undone, 'line')} still to direct.` : who ? `New directions for ${who}.` : 'Script ready.' + silentIn(b)) + (todo ? ` ${count(todo, 'thing')} to check.` : ''), false, redo ? ['Undo', () => swapScript(b, c)] : list.length ? ['See', () => checkList()] : null);
     K.finished();
   }
   async function step(i) {
@@ -1619,11 +1634,11 @@ async function pasteSheet(kind, redo = '', going = false, pass = {}) {
     const asked = now.prompt(), todo = steps.slice(i + 1).filter(x => !x.skip?.()).length;
     const area = h('textarea', {rows: 6, placeholder: 'Paste the whole reply here'}), msg = h('p', {className: 'bad', role: 'alert'});
     const copy = btn('Copy the request', async () => {
-      const text = C.guided(asked, guideOf(c, now.kind));
+      const text = C.guided(asked, guideFor(c, now.kind, who));
       try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied ✓'; }
       catch { saveFile(new Blob([text], {type: 'text/plain'}), 'request.txt'); }
     }, 'main');
-    d.fill('Use a chat app', h('p', {className: 'soft'}, `${i ? '' : 'Works with ChatGPT, Gemini, Claude or any other. No writer key needed. '}Step ${i + 1}${i < finds ? '' : ` of ${i + 1 + todo}`}: ${now.name.toLowerCase()}.${i ? ' What you have done so far is saved.' : ''}`), guideField(now.kind),
+    d.fill('Use a chat app', h('p', {className: 'soft'}, `${i ? '' : 'Works with ChatGPT, Gemini, Claude or any other. No writer key needed. '}Step ${i + 1}${i < finds ? '' : ` of ${i + 1 + todo}`}: ${now.name.toLowerCase()}.${i ? ' What you have done so far is saved.' : ''}`), guideField(now.kind, who),
       h('h2', {}, '1. Send this to your chat app'), copy,
       h('h2', {}, '2. Paste its reply here'), area, pasteInto(area), msg,
       btn(todo || i < finds && kind !== 'cast' ? 'Use reply and continue' : 'Use reply', async () => {
@@ -1639,26 +1654,36 @@ async function pasteSheet(kind, redo = '', going = false, pass = {}) {
   step(0);
 }
 const KEEPS_WHO = 'Keeps who says what, and your wording. Replaces directions, pauses and tags.', STARTS_OVER = 'Works out both again. Your wording stays.';
+// Who has directions in this chapter, most lines first.
+const directed = () => { const n = new Map(); for (const r of lines()) if (r.role && r.instructions) n.set(r.role, (n.get(r.role) || 0) + 1); return [...n].sort((a, b) => b[1] - a[1]); };
+// The choice to direct one character. With a single speaker that is the whole script.
+const oneOnly = use => directed().length > 1 && ['Only one character', 'You choose who. Everyone else stays as they are.', () => {
+  const d = sheet('Who should sound different?');
+  d.fill('Who should sound different?', h('div', {className: 'group'}, directed().map(([name, n]) => listRow(face(name, true), name, count(n, 'line'), () => { d.shut(); use(name); }))));
+}];
+const directOne = name => brief('direct', `Direct ${name} again`, `Replaces the directions, pauses and tags of ${count(lines().filter(r => r.role === name).length, 'line')}. Their words stay the same, and so does everyone else.` + redoNote(name), () => autoDirect('performance', name), name);
 // A finished script can be started over in part or whole, just as with a writer model.
 function pasteDirect() {
   const all = lines(), again = redo => () => pasteSheet('direct', redo);
-  if (!chapter.chat && all.some(r => C.needsSpeaker(r) || C.needsDirection(r))) return pasteSheet('direct');
-  menu('Direct the script again', [chapter.chat && ['Carry on', `${count(new Set([...chapter.chat.who, ...chapter.chat.how]).size, 'line')} left from last time`, () => pasteSheet('direct', '', true)],
-    ['Only the performance', KEEPS_WHO, again('performance')], ['Speakers and performance', STARTS_OVER, again('both')]]);
+  const open = all.filter(r => C.needsSpeaker(r) || C.needsDirection(r)).length, one = oneOnly(name => pasteSheet('direct', 'performance', false, {who: name}));
+  if (!chapter.chat && open) return one ? menu('Direct the script', [['Finish the script', `${count(open, 'line')} still to direct`, () => pasteSheet('direct')], one]) : pasteSheet('direct');
+  menu('Direct the script again', [chapter.chat && ['Carry on', `${count(new Set([...chapter.chat.who, ...chapter.chat.how]).size, 'line')} left from last time${chapter.chat.by ? ` for ${chapter.chat.by}` : ''}`, () => pasteSheet('direct', '', true)],
+    ['Only the performance', KEEPS_WHO, again('performance')], one, ['Speakers and performance', STARTS_OVER, again('both')]]);
 }
 
 // ---------- a chapter ----------
 const lines = () => C.speeches(chapter.rows);
 const recordedIn = (b, r) => !!r.role && have.has(P.takeKey(settings.voice, b, r));
 const recorded = r => recordedIn(book, r);
-const redoNote = () => { const n = lines().filter(recorded).length; return n ? ` ${count(n, 'recorded line')} would need recording again. You can go back to the script you have now, and to its recordings.` : ' You can go back to the script you have now.'; };
+const redoNote = (who = '') => { const n = lines().filter(r => (!who || r.role === who) && recorded(r)).length; return n ? ` ${count(n, 'recorded line')} would need recording again. You can go back to the script you have now, and to its recordings.` : ' You can go back to the script you have now.'; };
 const chapterMenu = () => menu(chapter.name, [
   ['Read the original text', count(wordsIn(chapter.source), 'word'), () => sheet(chapter.name, h('div', {className: 'full'}, chapter.source))],
   isCast(chapter) && ['Look for characters again', 'Keeps the cast you have', briefCast],
   isCast(chapter) && ['Direct the script again', 'Your words stay the same', () => menu('Direct the script again', [
     ['Only the performance', KEEPS_WHO, () => brief('direct', 'Direct again', 'Replaces directions, pauses and tags. Who says what stays.' + redoNote(), () => autoDirect('performance'))],
+    oneOnly(directOne),
     ['Speakers and performance', STARTS_OVER, () => brief('direct', 'Start the script over', 'AI works out who says each line and how, also where you changed that. Your wording stays.' + redoNote(), () => autoDirect('both'))],
-    chapter.redone && ['Switch to the version before', 'The script as it was, with its recordings. You can switch back.', () => swapScript(book, chapter)]])],
+    chapter.redone && ['Switch to the version before', chapter.redone.length < lines().length ? `For the ${count(chapter.redone.length, 'line')} directed last, with the recordings. You can switch back.` : 'The script as it was, with its recordings. You can switch back.', () => swapScript(book, chapter)]])],
   isCast(chapter) && ['Use a chat app', 'Do the AI steps in ChatGPT, Claude or another app', () => menu('Use a chat app', [['Find characters', 'Keeps the cast you have', () => pasteSheet('cast')], ['Direct the script', '', pasteDirect], tagSet().size > 0 && ['Second pass on the tags', 'Add more, or choose them all again', () => tagSheet(true)]])],
   chapter.rows.some(r => r.cut) && ['Deleted lines', `${count(chapter.rows.filter(r => r.cut).length, 'line')} you can bring back`, deletedLines],
   ['Pronunciation', 'How names, initials and odd words are said', editWords],
@@ -1796,7 +1821,8 @@ function editRole(r) {
   if (locked()) return;
   const name = h('input', {value: r?.name || '', autocomplete: 'off'}), notes = h('textarea', {rows: 4, value: r?.notes || ''}), msg = h('p', {className: 'bad', role: 'alert'});
   const typed = keepTyping(['role', book.id, r?.name.replace(/\s+/g, '_') || ''].join(' '), r?.name || 'A new character', name, notes);
-  const pic = h('div', {className: 'group'}), showPic = () => { if (r) pic.replaceChildren(listRow(face(r.name), r.look?.picture ? 'Change the picture' : 'Make a picture', 'See how they look, with AI or your own picture', () => personStudio(r, '', showPic))); };
+  const mine = r && chapter ? directed().find(([name]) => name === r.name)?.[1] : 0;
+  const pic = h('div', {className: 'group'}), showPic = () => { if (r) pic.replaceChildren(listRow(face(r.name), r.look?.picture ? 'Change the picture' : 'Make a picture', 'See how they look, with AI or your own picture', () => personStudio(r, '', showPic)), ...mine ? [listRow(h('span', {className: 'face soft-fill'}, icon('spark')), 'Direct their lines again', `${count(mine, 'line')} in this chapter. Everyone else stays as they are.`, async () => { if (await keep()) directOne(r.name); })] : []); };
   showPic();
   const d = sheet(r ? 'Edit character' : 'Add a character', typed.card, r && pic, field('Name', name), magic('How they sound', notes, 'Improve this description', note => {
     if (!name.value.trim()) throw Error('Enter a name first.');
@@ -1804,16 +1830,7 @@ function editRole(r) {
     const rows = [chapter, ...book.chapters.filter(c => c !== chapter)].filter(Boolean).flatMap(c => C.speeches(c.rows)), v = demo(r?.voice_id);
     return C.rolePrompt(book, rows, r, name.value.trim(), v ? [v.name, v.sex, v.accent, v.note].filter(Boolean).join(', ') : '', note);
   }), msg,
-    btn('Save', async () => {
-      const n = name.value.trim();
-      if (!n || book.roles.some(x => x !== r && x.name.toLowerCase() === n.toLowerCase())) { msg.textContent = 'Use a name no one else has.'; return; }
-      if (r) {
-        // Earlier takes and the script from before know people by name too.
-        for (const c of book.chapters) for (const x of [...c.rows, ...c.rows.flatMap(y => y.takes || []), ...c.redone || [], ...c.notes || []]) if (x.role === r.name) x.role = n;
-        Object.assign(r, {name: n, notes: notes.value.trim()});
-      } else book.roles.push({name: n, notes: notes.value.trim(), voice_id: null});
-      await saveBook(); typed.done(); d.shut(); draw();
-    }, 'main'),
+    btn('Save', keep, 'main'),
     r && r.name !== 'Narrator' && btn('Remove character', async () => {
       if (!await ask(`Remove ${r.name}?`, 'Remove', 'Their lines will need a new speaker.')) return;
       const b = book;
@@ -1838,6 +1855,22 @@ function editRole(r) {
         await S.put('books', b.id, b); draw();
       }]);
     }, 'quiet wide bad'));
+  async function keep() {
+    const n = name.value.trim();
+    if (!n || book.roles.some(x => x !== r && x.name.toLowerCase() === n.toLowerCase())) { msg.textContent = 'Use a name no one else has.'; return false; }
+    if (r) {
+      // Earlier takes and the script from before know people by name too.
+      for (const c of book.chapters) for (const x of [...c.rows, ...c.rows.flatMap(y => y.takes || []), ...c.redone || [], ...c.notes || []]) if (x.role === r.name) x.role = n;
+      for (const c of n === r.name ? [] : book.chapters) {
+        if (c.chat?.by === r.name) c.chat.by = n;
+        const {[onlyKey(r.name)]: own, ...rest} = c.guide || {};
+        if (own != null) c.guide = {...rest, [onlyKey(n)]: own};
+      }
+      Object.assign(r, {name: n, notes: notes.value.trim()});
+    } else book.roles.push({name: n, notes: notes.value.trim(), voice_id: null});
+    await saveBook(); typed.done(); d.shut(); draw();
+    return true;
+  }
 }
 // Puts a voice in the list, or changes one that is there.
 async function keepVoice(v, x) {
@@ -2102,7 +2135,7 @@ function scriptView() {
   let last;
   return {action: done ? recordAction() : [ready ? 'Continue directing' : 'Direct with AI', () => brief('direct', ready ? 'Continue directing' : 'Direct the script', ready ? `AI works on the ${count(all.length - ready, 'line')} still to do.` : 'AI works out who says each line and how.', () => autoDirect()), 'spark'], body: [
     h('div', {className: 'head'}, h('div', {className: 'between'}, h('h1', {}, 'The script'), btn('Tools', tools, 'chip', 'gear')), h('p', {className: 'soft'}, done ? 'Tap any line to change who says it and how.' : `${ready} of ${count(all.length, 'line')} ready.`),
-      h('div', {className: 'tools'}, checkChip(), done && otherVoice(chapter) && btn(`Directed for ${chapter.voiceModel.name}`, fitScript, 'chip note', 'spark'), some && btn(showing, choose, 'chip drop' + (by ? ' lit' : '')))),
+      h('div', {className: 'tools'}, checkChip(), done && otherVoice(chapter) && btn(`Directed for ${chapter.voiceModel.name}`, fitScript, 'chip note', 'spark'), some && btn(showing, choose, 'chip drop' + (by ? ' lit' : '')), by[0] === '@' && directed().some(([name]) => name === by.slice(1)) && btn('Direct again', () => directOne(by.slice(1)), 'chip', 'spark'))),
     h('div', {className: 'page'}, shown.map((r, i) => {
       if (r.break && (!i || shown[i - 1].break)) return null;
       if (r.break) { last = null; return h('p', {className: 'break'}, '•••'); }
@@ -3640,7 +3673,7 @@ try {
     if (['tags', 'line'].includes(cut.kind)) await go('script');
     picking = cut;
     await ({cast: autoCast, words: autoWords, sounds: chooseSounds, tags: () => tagPass(rows(cut.ids), cut.fresh), record: () => recordAndMix(cut.sample ? sampleOf() : lines()), line: () => record(rows([cut.id])),
-      direct: () => autoDirect(cut.redo), prepare: () => isCast(c) ? autoDirect() : prepare()})[cut.kind]();
+      direct: () => autoDirect(cut.redo, cut.who), prepare: () => isCast(c) ? autoDirect() : prepare()})[cut.kind]();
   }
 } catch (e) {
   say('The app could not start: ' + e.message, true);

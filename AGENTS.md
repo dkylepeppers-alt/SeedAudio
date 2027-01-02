@@ -37,6 +37,7 @@ Most oversights here were a change made in one place and missed in its twin.
 | Changing | Also look at |
 | --- | --- |
 | An AI step | Its prompt and reader in `core.js`, `JOBS` there, and in `app.js`: `HINTS`, `STEPS`, `directNow`, `autoCast`, `prepare`, picking up after an interruption (end of the file), and the chat-app route (`pasteSheet`) |
+| Directing again | The whole chapter and one character (`who`) share `directNow`, `swapScript` and `pasteSheet`. One character starts from the chapter menu, the Script tab, Edit character and the chat-app menu, and has guidance of its own (`onlyKey`), which follows a new name |
 | Text boxes with a wand | Line, character, word, sound and guidance boxes all use `magic` |
 | One service | All of them, for writing, voices, sounds and pictures: `describe`, `voiceModels`, `writerModels`, `soundModels`, `pictureModels`, `describePicture`, `takeRequest` |
 | Recording a line | Also auditions (`hearing`), made sounds (`soundMaking`) and made covers and character pictures (`pictureBuying`): all four pay |
