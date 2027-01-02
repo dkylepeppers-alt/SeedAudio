@@ -1067,6 +1067,9 @@ def cast_of(*names, **more):
     return b
 
 
+CHEST = "Shown from the chest up, facing the viewer. The head is in the middle of the upper half, with a little space above it."
+
+
 def brushed(a, picture=BRUSH):
     a.db(f"const s = await get('kv', 'settings'); s.picture = {json.dumps(picture)}; await put('kv', 'settings', s);")
     a.reload()
@@ -1086,7 +1089,8 @@ def characters_get_pictures():
     tap(p, "Make a picture")
     p.get_by_role("button", name="Use this picture").wait_for()
     assert '"Mara"' in a.fake.people[0] and "I am Mara" in a.fake.people[0] and "Dry and stubborn." in a.fake.people[0]
-    assert a.fake.painted[0]["prompt"] == "A weathered woman in a yellow raincoat, look 1. Watercolor."
+    assert a.fake.painted[0]["prompt"] == "A weathered woman in a yellow raincoat, look 1. Watercolor. " + CHEST
+    assert "from the chest up" not in a.fake.people[0]
     snap(p, "person-made")
     tap(p, "New idea")
     p.locator(".strip button").nth(1).wait_for()
@@ -1139,6 +1143,45 @@ def characters_get_pictures():
     press(p, "^Delete book")
     tap(p, "Delete book")
     until(p, lambda: not kept())
+
+
+@check
+def a_character_is_shown_from_the_knees_up():
+    a = App([cast_of("Mara", "Tom")])
+    p = a.p
+    brushed(a)
+    enter(p)
+    tap(p, "Make a picture of Mara")
+    on = lambda: p.locator("dialog[open] .chip[aria-pressed=true]").inner_text()
+    p.get_by_role("button", name="Chest up").wait_for()
+    assert on() == "Chest up"
+    tap(p, "Make a picture")
+    p.get_by_role("button", name="Use this picture").wait_for()
+    # The same description is painted again with the other framing, so she looks the same.
+    tap(p, "Knees up")
+    snap(p, "person-knees")
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(1).wait_for()
+    first, second = (x["prompt"] for x in a.fake.painted)
+    assert first.endswith(CHEST) and second.startswith(first.removesuffix(CHEST)) and "from the knees up" in second and len(a.fake.people) == 1
+    tap(p, "Use this picture")
+    p.locator(".role .face img").wait_for()
+    made = a.books()[0]["roles"][1]["look"]["made"]
+    assert [x["view"] for x in made] == ["chest", "knees"] and made[0]["text"] == made[1]["text"]
+    # The next character starts with the same choice, also after the app was closed, and a cover has none.
+    a.reload()
+    tap(p, "Make a picture of Tom")
+    p.get_by_role("button", name="Knees up").wait_for()
+    assert on() == "Knees up"
+    p.get_by_label("Description", exact=True).fill("A boy with a lamp.")
+    tap(p, "Make a picture")
+    p.get_by_role("button", name="Use this picture").wait_for()
+    assert a.fake.painted[2]["prompt"].startswith("A boy with a lamp. Shown from the knees up")
+    tap(p, "Close")
+    tap(p, "Back")
+    studio(a, BRUSH)
+    p.get_by_label("Description", exact=True).wait_for()
+    assert not p.get_by_role("button", name="Knees up").count()
 
 
 @check

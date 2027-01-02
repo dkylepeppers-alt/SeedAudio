@@ -76,9 +76,11 @@ async function squared(file, size) {
 // A made cover as it is kept: square, and large enough to save or share.
 export const keptPicture = async file => { const c = await squared(file, 1024); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(Error('That picture could not be saved.')), 'image/jpeg', .9)); };
 // The head of a made character, small enough to stay with the book. It sits in the upper middle of the picture.
-export async function facePicture(file) {
+export async function facePicture(file, view) {
+  // From the knees up the head is smaller and higher.
+  const [x, y, size] = view === 'knees' ? [312, 10, 400] : [152, 40, 720];
   const c = await squared(file, 1024), f = Object.assign(document.createElement('canvas'), {width: 192, height: 192});
-  f.getContext('2d').drawImage(c, 152, 40, 720, 720, 0, 0, 192, 192);
+  f.getContext('2d').drawImage(c, x, y, size, size, 0, 0, 192, 192);
   return f.toDataURL('image/jpeg', .85);
 }
 // A picture of your own: cropped square, small enough to travel inside a backup. Its main color tints the app.

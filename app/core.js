@@ -699,6 +699,11 @@ export function passages(book, name, size = 48000) {
   }
   return out.join('\n\n') || digest(book, size);
 }
+// How much of a character a picture shows. The app adds this to the description, so another choice keeps the same look.
+export const FRAMES = {
+  chest: ['Chest up', 'Shown from the chest up, facing the viewer. The head is in the middle of the upper half, with a little space above it.'],
+  knees: ['Knees up', 'Shown from the knees up, standing and facing the viewer. The figure is centered and fills the height of the picture, with the head just below the top edge.'],
+};
 // How one character looks, described for an AI that paints from words.
 export function personPrompt(book, role, note, tried = [], most = 900) {
   const others = book.roles.filter(r => r !== role && r.look?.file).map(lookOf).filter(Boolean).slice(0, 4).map(x => '- ' + JSON.stringify(x)).join('\n');
@@ -709,9 +714,9 @@ Character: ${JSON.stringify(role.name)}${role.notes ? `\nHow they sound, which m
 ${others ? `\nOther characters of this book were described like this. Use the same art style, light and background, and make this one easy to tell apart:\n${others}\n` : ''}
 ${note ? `The user's description: ${JSON.stringify(note)}\nKeep the character they ask for. Make it clearer, more vivid and easier to paint.` : `Everything the text says about their looks counts: age, build, face, hair, skin, clothes. Where it is silent, choose what fits their part in the story, its time and its place, and be specific. Show them as they are when we first meet them, and never give away what happens later.${tried.length ? `\nThese were tried already. Keep to the text, and find a clearly different look for the rest:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
 
-- Only this character, from the chest up, facing the viewer. The head is in the middle of the upper half, with a little space above it.
-- Square. A plain, quiet background and even light, so the face and clothes are easy to see.
-- Start with the age and kind of person or creature. Then the face, hair, clothes, and one detail that gives them away.
+- Only this character. Do not say how close they are or how much of them is in the picture: that is added to your description.
+- A plain, quiet background and even light, so the face and clothes are easy to see.
+- Start with the age and kind of person or creature. Then the face, hair, build, clothes down to the knees, and one detail that gives them away.
 - Name the art style, and choose it to suit the genre${others ? ' and the other characters' : ''}.
 - The painter has not read the book. Describe everyone by how they look, never by name.
 - No names of living artists, actors, brands or other books.

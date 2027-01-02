@@ -681,7 +681,7 @@ function paintPicture(x, idea, terms) {
 }
 // The order and its receipt stay on the phone until the picture is stored, so an interrupted one is picked up.
 async function pictureBuying(x, job, terms) {
-  const {b, slot} = x, idea = job.idea;
+  const {b, slot} = x, idea = job.idea, frame = x.person ? C.FRAMES[idea.view][1] : '';
   await catchUp(b);
   if (!x.there()) throw Error(`${x.name} is no longer in the cast.`);
   let old = await S.get('jobs', slot);
@@ -702,25 +702,25 @@ async function pictureBuying(x, job, terms) {
     if (!idea.text.trim() || idea.fresh || idea.text === idea.wrote && idea.guide !== idea.from) {
       job.note = 'Writing the description';
       const tried = [...new Set([...x.list().map(y => y.text), idea.text])].filter(Boolean);
-      const got = plainText(1500)(C.readLines(await askWriter(C.guided(x.prompt('', tried, Math.min(900, s.chars)), idea.guide.trim()), null, b, null)));
+      const got = plainText(1500)(C.readLines(await askWriter(C.guided(x.prompt('', tried, Math.min(900, s.chars - frame.length)), idea.guide.trim()), null, b, null)));
       if (!got) throw Error('No description came back. Try again, or describe ' + (x.person ? 'them' : 'the cover') + ' yourself.');
       Object.assign(idea, {text: got, wrote: got, from: idea.guide});
       await S.put('kv', x.idea, {...idea, fresh: false});
       job.wrote?.();
     }
-    const text = idea.text.trim();
-    if (text.length > s.chars) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, and the description has ${text.length.toLocaleString()}. Shorten it, or choose another model.`);
+    const text = idea.text.trim(), words = [text, frame].filter(Boolean).join(' ');
+    if (words.length > s.chars) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, and the description has ${words.length.toLocaleString()}. Shorten it, or choose another model.`);
     const again = unsure([deal], order?.s || s);
     if (again && !await ask(`Make a ${x.one} again?`, 'Make it again', '', [again])) throw Error('Nothing was bought.');
-    order = {s, text, req: P.pictureRequest(s, text), file: x.file + crypto.randomUUID()}; deal = {};
+    order = {s, text, req: P.pictureRequest(s, words), ...x.person && {view: idea.view}, file: x.file + crypto.randomUUID()}; deal = {};
   }
-  const {s, req, text, file} = order, save = j => S.put('jobs', slot, {order, job: j});
+  const {s, req, text, file, view} = order, save = j => S.put('jobs', slot, {order, job: j});
   job.note = resumed ? `Picking up your ${x.one}` : `Painting your ${x.one}`;
   try {
     const get = () => P.render(s, key, req, deal, save), blob = await keptPicture(new Blob([await (s.type === 'spicy' ? steady(get, null) : get())]));
     const cost = {picture: s.type === 'spicy' ? paidFor(deal) : deal.cost ?? s.price};
     // The picture and what it cost are stored in one step, so neither can be there without the other.
-    x.put([...x.list(), {file, text, model: s.name}]);
+    x.put([...x.list(), {file, text, model: s.name, ...view && {view}}]);
     countCost(b, cost);
     try { await S.putAll([['audio', file, blob], ['books', b.id, b]]); } catch (e) { x.put(x.list().filter(y => y.file !== file)); countCost(b, cost, -1); throw e; }
     have.add(file);
@@ -749,7 +749,7 @@ async function personStudio(r, pick = '', then) {
 }
 // Describe a picture, make it, look at it, make another, and use the one you like.
 async function studio(x, pick = '', then) {
-  const {b} = x, slot = x.idea, idea = {guide: '', text: '', wrote: '', from: '', ...await S.get('kv', slot), fresh: false};
+  const {b} = x, slot = x.idea, idea = {guide: '', text: '', wrote: '', from: '', view: settings.framing || 'chest', ...await S.get('kv', slot), fresh: false};
   const d = sheet(x.title), view = h('div', {className: 'canvas'}), strip = h('div', {className: 'covers strip', role: 'group', ariaLabel: x.person ? `Pictures ${x.here}` : 'Covers made for this book'}), who = h('div', {className: 'group'}), msg = h('p', {className: 'soft', role: 'status'}), note = h('p', {className: 'soft'}), foot = h('div', {className: 'foot'});
   const guide = h('textarea', {rows: 2, maxLength: 1000, value: idea.guide, placeholder: x.hint}), text = h('textarea', {rows: 4, maxLength: 4000, value: idea.text, placeholder: x.empty});
   const titled = h('input', {type: 'checkbox', checked: b.made ? !!b.titled : true, onchange: () => paint()}), title = h('label', {className: 'switch'}, titled, h('span', {className: 'grow'}, 'Title on the cover', h('small', {}, 'Set by the app, always spelled right')));
@@ -757,6 +757,12 @@ async function studio(x, pick = '', then) {
   const keep = () => S.put('kv', slot, {...idea, fresh: false});
   guide.oninput = () => { idea.guide = guide.value; keep(); };
   text.oninput = () => { idea.text = text.value; fresh.hidden = !idea.text.trim(); keep(); };
+  // The last choice is where the next character starts.
+  const frames = h('div', {className: 'tools', role: 'group', ariaLabel: 'How much to show', hidden: !x.person}, Object.entries(C.FRAMES).map(([k, [name]]) => h('button', {type: 'button', className: 'chip', ariaPressed: String(idea.view === k), onclick: e => {
+    idea.view = settings.framing = k;
+    for (const y of frames.children) y.setAttribute('aria-pressed', y === e.currentTarget);
+    keep(); S.put('kv', 'settings', settings);
+  }}, name)));
   const fresh = btn('New idea', () => make(true), 'wide', 'spark');
   async function load() {
     const now = ++turn;
@@ -786,7 +792,7 @@ async function studio(x, pick = '', then) {
     fresh.hidden = !idea.text.trim();
     guide.readOnly = text.readOnly = !!job;
     const go = btn(at < 0 ? `Make a ${x.one}` : 'Re-roll', () => make(false), at < 0 ? 'main' : 'even', at < 0 ? 'wand' : 'refresh'), worn = pick === x.worn() && (x.person || titled.checked === !!b.titled);
-    for (const y of [go, fresh, ...who.children]) y.disabled = !!job;
+    for (const y of [go, fresh, ...frames.children, ...who.children]) y.disabled = !!job;
     if (own) own.hidden = !!job;
     foot.replaceChildren(msg, at < 0 ? go : h('div', {className: 'row pair'}, go, btn(worn ? 'In use' : `Use this ${x.one}`, worn ? () => d.shut() : use, 'even strong', worn ? 'check' : undefined)));
   }
@@ -797,7 +803,7 @@ async function studio(x, pick = '', then) {
       await navigator.locks.request('covers', async () => {
         const blob = await S.get('audio', file);
         if (!blob) { have.delete(file); paint(); throw Error(`This ${x.one} was deleted in another tab. Choose another one.`); }
-        if (x.person) Object.assign(x.person().look, {file, picture: await facePicture(blob)});
+        if (x.person) Object.assign(x.person().look, {file, picture: await facePicture(blob, x.list().find(y => y.file === file)?.view)});
         else wearCover(b, {...await ownPicture(blob), made: file, ...titled.checked && {titled: true}});
         await S.put('books', b.id, b);
       });
@@ -846,7 +852,7 @@ async function studio(x, pick = '', then) {
   }
   if (then) d.done = then;
   const wand = (label, box, name, request, max) => magic(label, box, name, request, {read: plainText(max)});
-  d.fill(x.title, view, strip, title,
+  d.fill(x.title, view, strip, title, frames,
     wand('Guidance for the AI (optional)', guide, 'Improve this guidance', was => C.guidePrompt(b, {source: x.about()}, x.kind, was, x.person?.().name), 1000),
     wand('Description', text, 'Improve this description', was => C.guided(x.prompt(was, was ? [] : x.list().map(y => y.text).filter(Boolean), most), idea.guide.trim()), 1500), fresh, who, note, own, save, plain, foot);
   const now = painting.get(x.slot);
