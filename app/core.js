@@ -890,11 +890,13 @@ export function rendered(book, words, n = 0) {
   const style = styleOf(book), name = STYLES[book.style?.key]?.[0];
   return !style ? words : [name && name + '.', words, 'Rendering style: ' + style, 'Full-bleed picture cropped to the artwork itself, which runs off all four edges.', n && 'Render the characters in this style too, whatever style their reference images have.'].filter(Boolean).join(' ');
 }
-// AI often writes more than it is asked for. Whole sentences go until the rest fits, but never the last one, which says what to leave out.
-export function fitted(text, room) {
-  const all = text.split(/(?<=[.!?]["”’)]*)\s+/).filter(Boolean);
-  while (all.length > 2 && all.join(' ').length > room) all.splice(-2, 1);
-  return text.length <= room ? text : all.join(' ').slice(0, room).trim();
+// AI often writes more than it is asked for. Whole sentences go until the rest `fits`, then words, but never the last sentence, which says what to leave out.
+export function fitted(text, fits) {
+  if (fits(text)) return text;
+  const all = text.split(/(?<=[.!?]["”’)]*)\s+/).filter(Boolean), last = all.length > 1 ? all.pop() : '', whole = list => [...list, last].filter(Boolean).join(' ');
+  while (all.length > 1) { if (fits(whole(all))) return whole(all); all.pop(); }
+  for (const words = all[0].split(/\s+/); words.length; words.pop()) { const t = whole([words.join(' ').replace(/[\s,;:.!?–—-]+$/, '') + '.']); if (fits(t)) return t; }
+  return '';
 }
 // What the AI that writes the description is told about the style. `free` is the wording for when it may choose one.
 const styleRule = (book, free) => !styleOf(book) ? free : `- The rendering style is settled for every picture of this book, and the app adds it to your description: ${JSON.stringify(styleOf(book))} Do not name a style, medium, camera or lens yourself, and ignore any that is named in this message. Describe shapes, faces, light and colors the way they look in that style, and keep everyone's true age plain to see. If the style has no colors, name none at all, not even for clothes, hair or light: say pale, dark, gleaming or shadowed instead.`;

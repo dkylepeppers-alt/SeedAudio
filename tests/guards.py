@@ -1401,16 +1401,81 @@ def every_picture_of_a_book_shares_its_style():
 
 
 @check
+def a_style_reaches_everything_ai_wrote():
+    a = App([simple()])
+    p = a.p
+    a.db(f"const s = await get('kv', 'settings'); s.picture = {json.dumps(BRUSH)}; await put('kv', 'settings', s); for (const b of await get('books')) {{ b.style = {{key: 'comic'}}; await put('books', b.id, b); }}")
+    a.reload()
+    p.locator(".shelf button").first.click()
+    tap(p, "More")
+    press(p, "^Change the cover")
+    press(p, "^Make one with AI")
+    box = p.get_by_label("Description", exact=True)
+
+    def restyle(old, new):
+        press(p, f"^{old}")
+        p.locator(".styles").get_by_role("button", name=new).click()
+        tap(p, "Use this style")
+        p.locator(".styles").wait_for(state="detached")
+
+    # What the wand wrote follows a new style, like everything else AI wrote.
+    box.fill("A boat.")
+    p.get_by_role("button", name="Improve this description").click()
+    p.get_by_text("Improved.").wait_for()
+    assert "idea 1" in box.input_value()
+    restyle("Graphic novel", "Vintage engraving")
+    tap(p, "Make a cover")
+    p.get_by_role("button", name="Use this cover").wait_for()
+    assert len(a.fake.covers) == 2 and "Vintage book engraving" in a.fake.covers[1] and "idea 1" in a.fake.covers[1] and "idea 2" in a.fake.painted[0]["prompt"]
+    # A style that could not be saved is not used.
+    p.evaluate("async () => { const put = IDBObjectStore.prototype.put; window.mend = () => { IDBObjectStore.prototype.put = put; }; IDBObjectStore.prototype.put = function () { throw new DOMException('Full', 'QuotaExceededError'); }; }")
+    press(p, "^Vintage engraving")
+    p.locator(".styles").get_by_role("button", name="Graphic novel").click()
+    tap(p, "Use this style")
+    p.locator("dialog[open]", has=p.locator(".styles")).locator(".foot [role=status]", has_text=re.compile(".")).wait_for()
+    p.evaluate("mend()")
+    tap(p, "Close")
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(1).wait_for()
+    assert len(a.fake.covers) == 2 and a.fake.painted[1]["prompt"].startswith("Vintage engraving.") and a.books()[0]["style"] == {"key": "engraving"}
+    # A description from before fits a model that takes less, and still says what to leave out.
+    a.fake.room = len(a.fake.painted[1]["prompt"]) - 6
+    studio(a, BRUSH)
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(2).wait_for()
+    sent = a.fake.painted[2]["prompt"]
+    assert len(a.fake.covers) == 2 and len(sent) <= a.fake.room and "No text." in sent and "idea 2" not in sent and sent.count("lighthouse") == 1
+    # A style changed while AI writes counts from the next picture on, so words and style always belong together.
+    a.fake.room, a.fake.hold = 0, True
+    studio(a, BRUSH)
+    tap(p, "New idea")
+    until(p, lambda: a.fake.held)
+    tap(p, "Close")
+    tap(p, "More")
+    press(p, "^Rendering style")
+    p.locator(".styles").get_by_role("button", name="Graphic novel").click()
+    tap(p, "Use this style")
+    p.get_by_text("will use this style").wait_for()
+    a.fake.hold = False
+    a.fake(a.fake.held.pop())
+    until(p, lambda: len(a.fake.painted) == 4)
+    assert "Vintage book engraving" in a.fake.covers[2] and a.fake.painted[3]["prompt"].startswith("Vintage engraving.")
+
+
+@check
 def what_ai_writes_fits_beside_the_style():
     """The live models write more than they are asked for, and a service refuses what is one character too long."""
     a = App([simple()])
     p = a.p
     got = p.evaluate("""async () => {
         const C = await import('./core.js'), book = key => ({title: 'x', roles: [], chapters: [], style: {key}}), text = 'One is 3.5 m tall. Two “runs!” Three waits. No text or borders.';
-        return {cut: C.fitted(text, 54), same: C.fitted(text, 500), most: Math.max(...Object.keys(C.STYLES).map(k => C.rendered(book(k), '', 2).length)),
+        const to = n => C.fitted(text, t => t.length <= n);
+        return {cut: to(54), same: to(500), tight: to(30), never: to(5), most: Math.max(...Object.keys(C.STYLES).map(k => C.rendered(book(k), '', 2).length)),
             plain: C.rendered(book('free'), 'A door.'), none: C.rendered({}, 'A door.'), asks: [C.coverPrompt(book('free')), C.coverPrompt(book('noir'))].map(x => x.includes('Name the art style'))};
     }""")
     assert got["cut"] == "One is 3.5 m tall. Two “runs!” No text or borders." and got["same"].endswith("Three waits. No text or borders.")
+    # What to leave out stays, however little room there is.
+    assert got["tight"] == "One is. No text or borders." and got["never"] == ""
     # The smallest models take 800 characters, and the description needs room too.
     assert got["most"] < 560 and got["plain"] == got["none"] == "A door." and got["asks"] == [True, False]
     # Every style has its picture.

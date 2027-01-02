@@ -810,7 +810,9 @@ const castKey = refs => refs.map(r => r.look.id).join();
 // Whether AI has a description to write. A change in who is in the picture means everyone's part has to be given out again.
 const ownWords = idea => !!idea.text.trim() && !idea.fresh && !(idea.text === idea.wrote && idea.guide !== idea.from);
 // The same goes for a description AI wrote with another rendering style in mind.
-const needsWords = ({b}, idea, refs) => !ownWords(idea) || castKey(refs) !== (idea.cast || '') || idea.text === idea.wrote && C.styleOf(b) !== (idea.styled || '');
+// `wrote` is what AI described by itself, and `polished` what its wand made of the words in the box.
+const byAI = idea => !!idea.text && (idea.text === idea.wrote || idea.text === idea.polished?.text);
+const needsWords = ({b}, idea, refs) => !ownWords(idea) || castKey(refs) !== (idea.cast || '') || byAI(idea) && C.styleOf(b) !== (idea.text === idea.wrote ? idea.styled || '' : idea.polished.styled);
 const takesOnly = (s, n) => !s.refs ? `${s.name} paints from words only. Choose a model that takes pictures, or leave the characters out.` : n > s.refs.most ? `${s.name} takes up to ${count(s.refs.most, 'character')}. Leave out ${n - s.refs.most}, or choose another model.` : '';
 const shown = new Map();
 async function madePicture(file) {
@@ -858,24 +860,34 @@ async function pictureBuying(x, job, terms) {
     const refs = refsOf(x, idea), wrong = refs.length && takesOnly(s, refs.length);
     if (wrong) throw Error(wrong);
     if (refs.length) s = P.withRefs(s);
-    const room = s.chars - C.rendered(b, [frame, C.refNote('', refs.length)].join(' '), refs.length).length - 2;
+    // The style as it is now counts for the description, its size and the picture, even if it is changed meanwhile.
+    const look = {style: structuredClone(b.style)}, whole = t => C.rendered(look, [t, frame, C.refNote(t, refs.length)].filter(Boolean).join(' '), refs.length), fits = t => whole(t).length <= s.chars;
+    const room = s.chars - whole(refs.map((r, i) => `Image ${i + 1}`).join(' ')).length;
     // New guidance calls for a new description, unless you wrote this one yourself.
     if (needsWords(x, idea, refs)) {
-      const styled = C.styleOf(b);
+      const styled = C.styleOf(look);
       if (styled && room < 120) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, which leaves no room for a description beside the rendering style. Shorten your own words for the style, or choose another model.`);
       job.note = refs.length ? 'Giving everyone their part' : 'Writing the description';
       const note = ownWords(idea) ? idea.text.trim() : '';
       const tried = [...new Set([...x.list().map(y => y.text), idea.text])].filter(Boolean);
       const got = plainText(1500)(C.readLines(await askWriter(C.guided(x.prompt(note, note ? [] : tried, Math.min(900 + 70 * refs.length, 1500, room), refs), idea.guide.trim()), null, b, x.chapter || null)));
-      // Cut to size here, as nobody should have to shorten what AI wrote.
-      const fits = C.fitted(got, room);
-      if (!fits) throw Error('No description came back. Try again, or describe ' + x.it + ' yourself.');
-      Object.assign(idea, {text: fits, wrote: fits, from: idea.guide, cast: castKey(refs), styled});
+      if (!got) throw Error('No description came back. Try again, or describe ' + x.it + ' yourself.');
+      Object.assign(idea, {text: got, wrote: got, from: idea.guide, cast: castKey(refs), styled});
       await S.put('kv', x.idea, {...idea, fresh: false});
       job.wrote?.();
     }
-    const text = idea.text.trim(), words = C.rendered(b, [text, frame, C.refNote(text, refs.length)].filter(Boolean).join(' '), refs.length);
-    if (words.length > s.chars) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, and the description${C.styleOf(b) ? ' with the rendering style' : ''} has ${words.length.toLocaleString()}. Shorten it, or choose another model.`);
+    // Nobody should have to shorten what AI wrote, for this model or one chosen later.
+    if (byAI(idea) && !fits(idea.text.trim())) {
+      const short = C.fitted(idea.text.trim(), fits);
+      if (short) {
+        if (idea.text === idea.wrote) idea.wrote = short; else idea.polished = {...idea.polished, text: short};
+        idea.text = short;
+        await S.put('kv', x.idea, {...idea, fresh: false});
+        job.wrote?.();
+      }
+    }
+    const text = idea.text.trim(), words = whole(text);
+    if (words.length > s.chars) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, and the description${C.styleOf(look) ? ' with the rendering style' : ''} has ${words.length.toLocaleString()}. Shorten it, or choose another model.`);
     const again = unsure([deal], order?.s || s);
     if (again && !await ask(`Make a ${x.one} again?`, 'Make it again', '', [again])) throw Error('Nothing was bought.');
     // Small enough for every service, however many go along.
@@ -935,8 +947,9 @@ function styleSheet(b, then) {
   const use = async () => {
     const own = text.value.trim();
     if (!key && !own) { msg.textContent = 'Choose a style, or describe your own.'; return; }
+    const was = b.style;
     b.style = {...key && {key}, ...own && {text: own}};
-    try { await S.put('books', b.id, b); } catch (e) { msg.textContent = whyNot(e); return; }
+    try { await S.put('books', b.id, b); } catch (e) { if (was) b.style = was; else delete b.style; msg.textContent = whyNot(e); return; }
     typed.done(); d.shut(); then ? then() : say(`Pictures of “${b.title}” will use this style.`);
   };
   const d = sheet('Rendering style', h('p', {className: 'soft'}, `Every cover, character and scene of this book is painted this way, so they look like they belong together.${makersOf(b).some(x => still(x.list()).length) ? ' Pictures you already made stay as they are.' : ''}`),
@@ -1097,10 +1110,11 @@ async function studio(x, pick = '', then) {
     paint();
   }
   if (then) d.done = then;
-  const wand = (label, box, name, request, max) => magic(label, box, name, request, {read: plainText(max)});
+  let styled = '';
+  const wand = (label, box, name, request, max, then) => magic(label, box, name, request, {read: got => { const t = plainText(max)(got); then?.(t); return t; }});
   d.fill(x.title, x.scene && place, view, strip, title, look, frames, party,
     wand('Guidance for the AI (optional)', guide, 'Improve this guidance', was => C.guidePrompt(b, {source: x.about()}, x.kind, was, x.person?.().name), 1000),
-    wand('Description', text, 'Improve this description', was => C.guided(x.prompt(was, was ? [] : x.list().map(y => y.text).filter(Boolean), Math.min(1500, most + 70 * refsOf(x, idea).length), refsOf(x, idea)), idea.guide.trim()), 1500), fresh, who, note, own, save, plain, gone, foot);
+    wand('Description', text, 'Improve this description', was => { styled = C.styleOf(b); return C.guided(x.prompt(was, was ? [] : x.list().map(y => y.text).filter(Boolean), Math.min(1500, most + 70 * refsOf(x, idea).length), refsOf(x, idea)), idea.guide.trim()); }, 1500, got => { idea.polished = {text: got, styled}; }), fresh, who, note, own, save, plain, gone, foot);
   const now = painting.get(x.slot);
   if (now) { paint(); follow(now); } else if (openOrder(await S.get('jobs', x.slot))) make(false, true);
   await load();
