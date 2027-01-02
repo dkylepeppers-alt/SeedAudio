@@ -33,7 +33,7 @@ The tests use generated tones and simulated services. They need no key and cost 
 | `tests/updates.py` | Saving after a restart and installing updates |
 | `terminal/tests/` | The old command-line kit. Needs curl and FFmpeg |
 
-A merge to `main` is published to phones once these tests pass there.
+A merge to `main` is published to phones at once when exactly the same files already passed on their pull request. Otherwise it is published once the tests pass there.
 
 ## Included files
 

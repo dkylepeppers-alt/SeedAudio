@@ -1,7 +1,7 @@
 name: Publish app
 
 on:
-  # Phones get a new version only after the tests have passed on main.
+  # Phones get a new version only after CI has succeeded on main: the same files passed on their pull request, or they passed there.
   workflow_run:
     workflows: [CI]
     types: [completed]

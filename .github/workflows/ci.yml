@@ -13,7 +13,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # After a merge, files that already passed on their pull request are not tested again, so the app is published at once.
+  # Only an exact match counts. Without one, or when GitHub does not answer, everything is tested.
+  seen:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      passed: ${{ steps.look.outputs.passed }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha) || exit 0
+          # A note from a fork could claim anything, so only this repository's own count.
+          found=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=passed-$tree&per_page=100" \
+            --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_repository_id == $GITHUB_REPOSITORY_ID)] | length") || exit 0
+          if [ "$found" -gt 0 ]; then
+            echo passed=true >> "$GITHUB_OUTPUT"
+            echo "These files passed on their pull request." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   test:
+    needs: seen
+    if: ${{ !cancelled() && needs.seen.outputs.passed != 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -30,3 +56,23 @@ jobs:
       - run: uv run ruff check
       - run: uv run python terminal/studio.py doctor
       - run: uv run pytest
+
+  # Notes exactly which files passed. On a pull request these are the files as they will be once merged.
+  passed:
+    needs: test
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          echo "$tree" > passed.txt
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: passed-${{ steps.tree.outputs.tree }}
+          path: passed.txt
+          retention-days: 7
+          overwrite: true
