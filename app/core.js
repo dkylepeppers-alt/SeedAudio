@@ -48,26 +48,35 @@ function pieces(s) {
 // Double quotes, guillemets, then single quotes. A single quote only closes after punctuation, so apostrophes are safe.
 const SPEECH = /("[^"]+"|“[^”]+”|«[^»]+»|(?<![^\s—(])[‘'](?=\S).*?[.,!?…—][’'](?=$|[\s—);]))/;
 export const isSpeech = r => /^["“‘'«]/.test(r.source);
-// The narration among some lines: everything outside quotation marks. A long speech was cut into pieces, and only the first opens with a mark.
-export function narration(rows) {
-  let open = '';
-  return speeches(rows).filter(r => {
-    const said = isSpeech(r) || open && open.length + r.source.length >= MAX - 5;
-    open = said && !/["”»’'][.,!?…]*$/.test(r.source) ? r.source : '';
-    return !said;
-  });
+// The narration in `part` of a chapter: everything outside quotation marks, or in a book without any, what opens with no dash.
+// A long speech was cut into pieces and only the first opens with a mark, so the whole chapter is read, deleted lines too.
+const CLOSES = {'“': /["”]/, '"': /"/, '«': /»/, '‘': /[’'][.,!?…]*$/, "'": /[’'][.,!?…]*$/};
+export function narration(rows, part = rows) {
+  const marked = speeches(rows).some(isSpeech), mine = new Set(speeches(part)), out = [];
+  let mark = '', size = 0;
+  for (const r of rows) {
+    if (r.break) { mark = ''; continue; }
+    const first = isSpeech(r), on = !first && mark && size + r.source.length >= MAX - 5;
+    if (first) mark = r.source[0]; else if (!on) mark = '';
+    if (mark && CLOSES[mark].test(r.source.slice(first ? 1 : 0))) mark = '';
+    size = r.source.length;
+    if (!first && !on && (marked || !/^[-–—]/.test(r.source)) && mine.has(r)) out.push(r);
+  }
+  return out;
 }
-// Who reads the narration now, most lines first, as [name, lines]. Where a book marks no speech, only the one who reads most is sure to tell it.
-export function tellers(rows) {
+// Who reads the narration in `part` now, most lines first, as [name, lines]. `known` names who is known to tell the chapter.
+// Where a book marks no speech, a character's line may be something they say, so only those known to tell it count beside the Narrator.
+export function tellers(rows, part = rows, known = []) {
   const n = new Map();
-  for (const r of narration(rows)) if (r.role) n.set(r.role, (n.get(r.role) || 0) + 1);
+  for (const r of narration(rows, part)) if (r.role) n.set(r.role, (n.get(r.role) || 0) + 1);
   const all = [...n].sort((a, b) => b[1] - a[1]);
-  return speeches(rows).some(isSpeech) ? all : all.filter(([name], i) => !i || name === 'Narrator');
+  return speeches(rows).some(isSpeech) ? all : all.filter(([name]) => name === 'Narrator' || known.includes(name));
 }
-// The lines in `part` that change hands when `name` tells the story there. What characters say in quotation marks stays theirs.
-export function retold(rows, part, name) {
-  const told = new Set(narration(rows)), by = new Set(tellers(rows).map(x => x[0])), marked = speeches(rows).some(isSpeech);
-  return speeches(part).filter(r => r.role !== name && (told.has(r) ? r.role ? by.has(r.role) : marked : r.role === 'Narrator'));
+// The lines in `part` that change hands when `name` tells the story there. What characters say stays theirs.
+// A Narrator only speaks aloud as the “I” of the story. That is the person being named here, so those lines come along.
+export function retold(rows, part, name, known = []) {
+  const told = new Set(narration(rows, part)), by = new Set(tellers(rows, rows, known).map(x => x[0])), marked = speeches(rows).some(isSpeech);
+  return speeches(part).filter(r => r.role !== name && (r.role === 'Narrator' || told.has(r) && (r.role ? by.has(r.role) : marked)));
 }
 // Gives lines to whoever tells the story. Directions fit the voice they were written for, so they go too, unless you keep them.
 export function retell(rows, name, keep) {
@@ -480,7 +489,7 @@ const castList = (book, cast, tags) => book.roles.filter(r => cast.has(r.name)).
 // Step 2: how each line is performed. The model never writes the words back, it only points at them.
 export function directPrompt(book, rows, batch, tags) {
   const [before, after] = around(rows, batch, 6, 2), cast = new Set(batch.map(r => r.role));
-  const tell = rows.some(r => !r.break && isSpeech(r)) ? tellers(batch).map(x => x[0]).filter(n => n !== 'Narrator') : [];
+  const tell = rows.some(r => !r.break && isSpeech(r)) ? tellers(rows, batch).map(x => x[0]).filter(n => n !== 'Narrator') : [];
   return `You are directing a full-cast audiobook. The speakers are settled. For every line inside <lines>, say how to perform it.
 ${voiceBrief(tags)}
 Characters:

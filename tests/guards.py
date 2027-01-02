@@ -2276,6 +2276,10 @@ def the_narration_changes_hands_at_once():
         tap(p, "Change and keep the directions")
         message(p, f"{name} now reads")
         assert ("".join(who()), "".join(who(1))) == (one, two), (who(), who(1))
+    # Undo and its own Undo take every chapter along.
+    for one, two in (("ABAAAA", "AA"), ("NBNANN", "NA")):
+        tap(p, "Undo")
+        until(p, lambda: ("".join(who()), "".join(who(1))) == (one, two), "Only part of the book went back")
     # With AI, only the lines that changed hands are directed again.
     tap(p, "More")
     press(p, "^Who tells the story")
@@ -2284,6 +2288,11 @@ def the_narration_changes_hands_at_once():
     message(p, "Script ready.")
     assert "".join(who()) == "ABAAAA" and how() == ["Read this calmly.", "Calm.", "Read this calmly.", "Calm.", "Read this calmly.", "Read this calmly."], how()
     assert takes() == paid, takes()
+    # That can be undone as well, and the other way around.
+    tap(p, "Undo")
+    until(p, lambda: "".join(who()) == "NBNANN" and set(how()) == {"Calm."}, "The script did not come back")
+    tap(p, "Undo")
+    until(p, lambda: "".join(who()) == "ABAAAA", "The change did not come back")
     # A new name goes along.
     p.locator('[data-tab="cast"]').click()
     tap(p, "Edit Ann")

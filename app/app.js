@@ -1583,6 +1583,7 @@ const checkChip = () => { const list = notesOf(book, chapter), n = list.filter(x
 const isCast = c => c.cast || C.speeches(c.rows).some(r => r.role && r.role !== 'Narrator');
 // Who tells this chapter: as you chose, or as AI found when it read it.
 const toldBy = (b, c) => (c.told || []).filter(n => b.roles.some(r => r.name === n));
+const tellersOf = (b, c, part = c.rows) => C.tellers(c.rows, part, toldBy(b, c));
 const toldElsewhere = (b, c) => [...new Set(b.chapters.filter(x => x !== c).flatMap(x => toldBy(b, x)))];
 // In a book told by its characters the Narrator reads nothing, and needs neither a voice nor a place in the cast.
 const idle = (b, r) => {
@@ -1737,8 +1738,14 @@ const perform = (job, all, who = '') => {
 const SCRIPT = ['version', 'role', 'who', 'text', 'instructions', 'say', 'ipa', 'why', 'gap_ms'];
 const scriptNow = (c, who = '') => C.speeches(c.rows).filter(r => !who || r.role === who).map(r => ({id: r.id, ...Object.fromEntries(SCRIPT.filter(k => r[k] !== undefined).map(k => [k, r[k]]))}));
 const keepScript = (c, who) => Object.assign(c, {redone: scriptNow(c, who), redoneFor: c.voiceModel, redoneTold: c.told});
-async function swapScript(b, c) {
-  if (locked(c) || !c.redone) return;
+async function swapScript(b, ...chapters) {
+  const some = chapters.filter(c => c.redone);
+  if (!some.length || some.some(c => locked(c))) return;
+  for (const c of some) swapOne(b, c);
+  await S.put('books', b.id, b); draw();
+  say('The other version of the script is back.', false, ['Undo', () => swapScript(b, ...some)]);
+}
+function swapOne(b, c) {
   const now = scriptNow(c), was = new Map(c.redone.map(x => [x.id, x])), rows = C.speeches(c.rows).filter(r => was.has(r.id));
   keeping(b, rows, () => { for (const r of rows) for (const k of SCRIPT) if (was.get(r.id)[k] === undefined) delete r[k]; else r[k] = was.get(r.id)[k]; });
   // Someone removed since then leaves their lines open.
@@ -1748,8 +1755,6 @@ async function swapScript(b, c) {
   [c.voiceModel, c.redoneFor] = [c.redoneFor, c.voiceModel];
   [c.told, c.redoneTold] = [c.redoneTold, c.told];
   delete c.retagged;
-  await S.put('books', b.id, b); draw();
-  say('The other version of the script is back.', false, ['Undo', () => swapScript(b, c)]);
 }
 // Respells what a voice would misread. Words already heard in a recording are left for you to change.
 const taken = (b, r) => recordedIn(b, r) || [...jobs].some(j => j.rows?.has(r)) || [...reads.values()].includes(r);
@@ -1865,13 +1870,14 @@ const autoCast = () => work('Finding your characters', async job => { const x = 
   // Voices are chosen from what people say, so that comes first.
   const more = [...open && !job.stopped ? await findSpeakers(job) : [], ...await voicesNow(job)];
   return {text: x.text + silentIn(job.book), notes: [...figureNote(job.chapter), ...x.notes, ...more]}; }, {steps: ['Finding your characters', ...voiceChoices().length && (!isCast(chapter) || voiceless(book).length) ? [lines().some(C.needsSpeaker) && STEPS[1], VOICES] : []], resume: {kind: 'cast'}});
-const autoDirect = async (redo, who = '') => {
+// `back` offers the script from before, when it was set aside just now.
+const autoDirect = async (redo, who = '', back = false) => {
   // Without a voice model there is no knowing what it can perform.
   if (!await ready('voice')) return;
   const uncast = !isCast(chapter);
   return work(uncast ? 'Finding your characters' : redo === 'performance' ? STEPS[2] : redo || chapter.words ? STEPS[1] : STEPS[0], async job => {
     const cast = uncast ? (await castNow(job))?.notes || [] : [], notes = job.stopped ? [] : await directNow(job, redo, who);
-    return job.stopped ? 'Stopped. Finished parts are saved.' : {text: who ? `New directions for ${who}.` : 'Script ready.', notes: [...cast, ...notes], act: redo && ['Undo', () => swapScript(job.book, job.chapter)]};
+    return job.stopped ? 'Stopped. Finished parts are saved.' : {text: who ? `New directions for ${who}.` : 'Script ready.', notes: [...cast, ...notes], act: (redo || back) && ['Undo', () => swapScript(job.book, job.chapter)]};
   }, {steps: [uncast && 'Finding your characters', !redo && !chapter.words && STEPS[0], redo !== 'performance' && STEPS[1], redo !== 'performance' && voiceChoices().length && (uncast || voiceless(book).length) && VOICES, STEPS[2], secondPass()], resume: {kind: 'direct', redo: redo || '', who}});
 };
 // What the chosen voice model can do with a script. Every request that directs or tags lines goes by this.
@@ -2010,7 +2016,7 @@ const recorded = r => recordedIn(book, r);
 const redoNote = (who = '') => { const n = lines().filter(r => (!who || r.role === who) && recorded(r)).length; return n ? ` ${count(n, 'recorded line')} would need recording again. You can go back to the script you have now, and to its recordings.` : ' You can go back to the script you have now.'; };
 const chapterMenu = () => menu(chapter.name, [
   ['Read the original text', count(wordsIn(chapter.source), 'word'), () => sheet(chapter.name, h('div', {className: 'full'}, chapter.source))],
-  C.tellers(chapter.rows).length > 0 && isCast(chapter) && ['Who tells the story', `${nameList(C.tellers(chapter.rows))} now`, () => tellSheet()],
+  isCast(chapter) && C.narration(chapter.rows).length > 0 && ['Who tells the story', tellersOf(book, chapter).length ? `${nameList(tellersOf(book, chapter))} now` : '', () => tellSheet()],
   isCast(chapter) && ['Look for characters again', 'Keeps the cast you have', briefCast],
   isCast(chapter) && ['Direct the script again', 'Your words stay the same', () => menu('Direct the script again', [
     ['Only the performance', KEEPS_WHO, () => brief('direct', 'Direct again', 'Replaces directions, pauses and tags. Who says what stays.' + redoNote(), () => autoDirect('performance'))],
@@ -2082,7 +2088,7 @@ const nameList = list => list.map(x => x[0]).join(', ').replace(/, ([^,]*)$/, ' 
 // Gives the narration to one person: in a scene, the chapter or the whole book. Started from a line, it begins with the scene that line is in.
 function tellSheet(row = null) {
   if (locked()) return;
-  const b = book, c = chapter, parts = scenes(c).filter(x => C.narration(x).length), others = b.chapters.filter(x => x !== c && isCast(x) && C.narration(x.rows).length);
+  const b = book, c = chapter, parts = scenes(c).filter(x => C.narration(c.rows, x).length), others = b.chapters.filter(x => x !== c && isCast(x) && C.narration(x.rows).length);
   const opening = x => { const s = C.unquote(x.find(r => !r.cut).source); return s.length > 32 ? s.slice(0, 30).trimEnd() + '…' : s; };
   const where = h('select', {onchange: () => { pick = null; paint(); }}, [['chapter', 'This whole chapter'], ...others.length ? [['book', 'Every chapter that has a cast']] : [], ...parts.length > 1 ? parts.map((x, i) => [i, `Scene ${i + 1}: ${opening(x)}`]) : []].map(([k, name]) => h('option', {value: k}, name)));
   if (row && parts.length > 1) where.value = String(parts.findIndex(x => x.includes(row)));
@@ -2092,9 +2098,9 @@ function tellSheet(row = null) {
   // Every chapter this touches, with the lines that change hands.
   const moves = name => {
     const at = where.value;
-    return (at === 'book' ? [c, ...others] : [c]).map(x => [x, C.retold(x.rows, at === 'book' || at === 'chapter' ? x.rows : parts[at], name)]).filter(([, rows]) => rows.length);
+    return (at === 'book' ? [c, ...others] : [c]).map(x => [x, C.retold(x.rows, at === 'book' || at === 'chapter' ? x.rows : parts[at], name, toldBy(b, x))]).filter(([, rows]) => rows.length);
   };
-  const now = () => { const at = where.value, n = new Map(); for (const x of at === 'book' ? [c, ...others].map(y => y.rows) : [at === 'chapter' ? c.rows : parts[at]]) for (const [name, k] of C.tellers(x)) n.set(name, (n.get(name) || 0) + k); return n; };
+  const now = () => { const at = where.value, n = new Map(); for (const x of at === 'book' ? [c, ...others] : [c]) for (const [name, k] of tellersOf(b, x, parts[at] || x.rows)) n.set(name, (n.get(name) || 0) + k); return n; };
   function paint() {
     const has = now();
     pick ||= [...has].sort((x, y) => y[1] - x[1])[0]?.[0] || 'Narrator';
@@ -2105,7 +2111,7 @@ function tellSheet(row = null) {
       return e;
     }));
     const list = moves(pick), rows = list.flatMap(x => x[1]), paid = list.reduce((n, [, some]) => n + some.filter(r => recordedIn(b, r)).length, 0), aimed = rows.some(r => r.instructions);
-    info.textContent = !rows.length ? `${pick} already reads all the narration here.` : `${count(rows.length, 'line')} will go to ${pick}.${paid ? ` ${count(paid, 'recorded line')} would need recording again.` : ''}`;
+    info.textContent = !rows.length ? has.has(pick) ? `${pick} already reads all the narration here.` : 'This text has no quotation marks, so the app cannot tell narration from speech here. Change the lines one by one on the Script tab.' : `${count(rows.length, 'line')} will go to ${pick}.${paid ? ` ${count(paid, 'recorded line')} would need recording again.` : ''}`;
     go.hidden = !rows.length || !aimed || where.value === 'book'; only.hidden = !rows.length;
     only.textContent = aimed ? 'Change and keep the directions' : 'Change';
     only.className = go.hidden ? 'main' : 'wide';
@@ -2119,17 +2125,17 @@ function tellSheet(row = null) {
       keeping(b, rows, () => C.retell(rows, name, keep));
     }
     // Remembered for the next time AI works out who says what. After a change to one scene, several people may tell the chapter.
-    for (const x of where.value === 'book' ? [c, ...others] : [c]) x.told = whole ? [name] : C.tellers(x.rows).map(y => y[0]);
+    for (const x of where.value === 'book' ? [c, ...others] : [c]) x.told = whole ? [name] : C.tellers(x.rows, x.rows, [...toldBy(b, x), name]).map(y => y[0]);
     await S.put('books', b.id, b); d.shut(); draw();
-    if (!keep) return autoDirect();
-    say(`${name} now reads ${count(n, 'more line')}.`, false, ['Undo', async () => { for (const [x] of list) await swapScript(b, x); }]);
+    if (!keep) return autoDirect('', '', true);
+    say(`${name} now reads ${count(n, 'more line')}.`, false, ['Undo', () => swapScript(b, ...list.map(x => x[0]))]);
   }
   const d = sheet('Who tells the story?', h('p', {className: 'soft'}, 'If a character tells it as “I”, choose them. They then read the narration as well as their own lines. What others say stays theirs, and you can go back to the script you have now.'),
     where.options.length > 1 && field('Where', where), people, btn('Add someone else', () => { d.shut(); editRole(); }, 'quiet wide', 'plus'), h('div', {className: 'foot'}, info, go, only));
   paint();
 }
 function castView() {
-  const silent = voiceless(book).length, tell = C.tellers(chapter.rows), said = new Map();
+  const silent = voiceless(book).length, tell = tellersOf(book, chapter), said = new Map();
   for (const r of lines()) said.set(r.role, (said.get(r.role) || 0) + 1);
   return {action: silent && voiceChoices().length ? ['Choose missing voices with AI', briefCast, 'spark'] : ['See the script', () => go('script')], body: [
     h('div', {className: 'head'}, h('h1', {}, 'Meet your cast'), h('p', {className: 'soft'}, silent ? jobIn(book, j => j.casting || j.chapter === chapter && ['prepare', 'cast', 'direct'].includes(j.kind)) ? 'Voices are chosen once it is clear who says what.' : `${silent} still need${silent > 1 ? '' : 's'} a voice.` : 'Tap a face to hear them, a voice to change it, or the frame to picture them.'), checkChip() && h('div', {className: 'tools'}, checkChip())),

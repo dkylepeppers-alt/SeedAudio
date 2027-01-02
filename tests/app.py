@@ -131,6 +131,17 @@ CORE_CHECKS = r"""Promise.all([import('./core.js'), import('./providers.js'), im
   const rant = C.speeches(C.split('“' + 'I went on and on about it. '.repeat(60).trim() + '” Then I slept.')).map((r, i, all) => ({...r, role: i < all.length - 1 ? 'Bo' : 'Narrator'}));
   same(rant.length > 2 && C.narration(rant).map(r => r.source).join('|'), 'Then I slept.');
   same(C.retold(rant, rant, 'Ann').length, 1);
+  // Another quotation inside does not end the speech, and neither does deleting its first piece. Half a speech is still speech.
+  const inner = [{role: 'Bo', source: '“' + 'a'.repeat(880) + ' ‘never.’'}, {role: 'Bo', source: 'b'.repeat(60) + '”'}, {role: 'Narrator', source: 'He left.'}];
+  for (const rows of [inner, [{...inner[0], cut: true}, ...inner.slice(1)]]) same(C.narration(rows).map(r => r.source).join('|'), 'He left.');
+  same(C.narration(inner, [inner[1]]).length, 0);
+  // Without marks, whoever talks most is not taken for the teller, unless they are known to be.
+  const plain = [['Bo', 'Go now.'], ['Bo', 'Go.'], ['Narrator', 'It rained.']].map(([role, source]) => ({role, source}));
+  same(C.retold(plain, plain, 'Ann').map(r => r.source).join('|'), 'It rained.');
+  same(C.retold(plain, plain, 'Ann', ['Bo']).length, 3);
+  // A Narrator who speaks aloud is the “I” of the story, so their words go to the name they get.
+  const me = [['Narrator', 'I waited.'], ['Narrator', '“Come in,”'], ['Bo', '“No.”']].map(([role, source]) => ({role, source}));
+  same(C.retold(me, me, 'Ann').length, 2);
   const dashes = [['Narrator', 'It rained.'], ['Narrator', 'Hard.'], ['Bo', '— Go.']].map(([role, source]) => ({role, source}));
   same(C.retold(dashes, dashes, 'Ann').map(r => r.source).join('|'), 'It rained.|Hard.');
   same(C.readCast('{"told_by":["Ann"],"roles":[{"name":"Ann","notes":""}]}').told.join(), 'Ann');
