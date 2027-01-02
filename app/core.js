@@ -712,11 +712,11 @@ const JOBS = {
   scenes: ['choose the moments of this chapter that should become pictures', 'which events, places and characters matter most, how many pictures there should be, and what should stay a surprise'],
 };
 export function guidePrompt(book, chapter, kind, note, name) {
-  const [job, about] = JOBS[kind], here = ['cover', 'person'].includes(kind) ? 'book' : 'chapter', cast = book.roles.filter(r => r.notes).map(r => `- ${r.name}: ${r.notes}`).join('\n');
+  const [job, all] = JOBS[kind], styled = ['cover', 'person', 'scene'].includes(kind) && styleOf(book), about = styled ? all.replace(/,( and)? the art style/, '') : all, here = ['cover', 'person'].includes(kind) ? 'book' : 'chapter', cast = book.roles.filter(r => r.notes).map(r => `- ${r.name}: ${r.notes}`).join('\n');
   return `You help someone produce an audiobook. Another AI is about to ${job}. Write the guidance it should follow in this ${here}.
 
 ${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep everything it asks for and add no wishes that go against it. Make it clearer, more specific to this ${here} and easier to act on.` : `The user has written nothing yet. Suggest what would serve this ${here} best.`}${name ? `\nIt is only about this character: ${JSON.stringify(name)}.` : ''}
-Useful things to cover: ${about}.
+Useful things to cover: ${about}.${styled ? ' The art style is settled already, so say nothing about it.' : ''}
 ${cast ? `\nThe characters so far:\n${cast}\n` : ''}
 Write two to four plain sentences under 500 characters, as requests to the AI. Name real characters, places and moments from the ${here}. Never ask for changes to the text. Do not use square brackets.
 
@@ -734,10 +734,10 @@ export function digest(book, size = 48000) {
   return all.map(c => { const s = c.source.trim(); return `# ${c.name}\n${whole || s.length <= share ? s : `${s.slice(0, Math.floor(share * .7))}\n[…]\n${s.slice(-Math.floor(share * .3))}`}`; }).join('\n\n').slice(0, size + 2000);
 }
 // Characters whose pictures go to the painter. The writer gives each one its part, by number, and the app sends them in the same order.
-const roleCall = refs => refs.length ? `
+const roleCall = (book, refs) => refs.length ? `
 The user chose ${refs.length > 1 ? 'these characters' : 'this character'} for the picture. The painter gets a reference image of each, in this order:
 ${refs.map((r, i) => `- Image ${i + 1}: ${r.name}${lookOf(r) || r.notes ? `, ${JSON.stringify(lookOf(r) || r.notes)}` : ''}`).join('\n')}
-Give every reference image its role. Say which one you mean by its number, written exactly like "Image 1", together with a few words the painter can see, such as "the old woman from Image 1". For each one say how prominent they are, where they are, what they do and what their face shows. Use every number, and no others. The images already show faces, hair and build, so do not describe those again. Say what they wear only if it differs from their image. If the description has no wish for an art style, use the one of the reference images.
+Give every reference image its role. Say which one you mean by its number, written exactly like "Image 1", together with a few words the painter can see, such as "the old woman from Image 1". For each one say how prominent they are, where they are, what they do and what their face shows. Use every number, and no others. The images already show faces, hair and build, so do not describe those again. Say what they wear only if it differs from their image.${styleOf(book) ? '' : ' If the description has no wish for an art style, use the one of the reference images.'}
 ` : '';
 const unnumbered = (note, refs) => !refs.length && /\bImage \d/.test(note || '') ? ' There are no reference images any more, so describe everyone in words and never write "Image 1".' : '';
 // Whether the words already give each of `n` reference pictures a part, and mention no others.
@@ -752,12 +752,12 @@ export function coverPrompt(book, note, tried = [], most = 900, refs = []) {
   return `You are the art director of a publishing house. Describe the cover picture of an audiobook, for an AI that paints pictures from words.
 
 Title: ${JSON.stringify(book.title)}
-${cast ? `\nHow the characters sound, which may hint at who they are:\n${cast}\n` : ''}${looks ? `\nHow some characters look, as the user has pictured them. If one of them is on the cover, describe them the same way:\n${looks}\n` : ''}${roleCall(refs)}
+${cast ? `\nHow the characters sound, which may hint at who they are:\n${cast}\n` : ''}${looks ? `\nHow some characters look, as the user has pictured them. If one of them is on the cover, describe them the same way:\n${looks}\n` : ''}${roleCall(book, refs)}
 ${note ? `The user's description: ${JSON.stringify(note)}\nKeep the picture they ask for. Make it clearer, more vivid and easier to paint.${unnumbered(note, refs)}` : `Choose the one image that captures the story and makes someone want to hear it. Keep to what the text says about people, places and time. Never give away the ending.${tried.length ? `\nThese were tried already. Find a clearly different idea:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
 
 - One strong focal point with a simple composition, still clear when it is as small as a thumbnail.
 - Square, filling the whole frame. Keep the top third calm and fairly dark, because the title is placed over it.
-- Name the art style, the light, the palette and the mood, and choose them to suit the genre.
+${styleRule(book, '- Name the art style, the light, the palette and the mood, and choose them to suit the genre.')}
 - The painter has not read the book. Describe people and places by how they look, never by name.
 - No names of living artists, brands or other books.
 - End with: No text, letters, logos, frames or borders.
@@ -786,12 +786,12 @@ export function scenePrompt(book, chapter, scene, note, tried = [], most = 900, 
 
 Book: ${JSON.stringify(book.title)}
 Chapter: ${JSON.stringify(chapter.name)}${scene.name ? `\nThe moment: ${JSON.stringify(scene.name)}` : ''}
-${looks ? `\nHow some characters look, as the user has pictured them. If one of them is there, describe them the same way:\n${looks}\n` : ''}${style ? `\nOther pictures of this book were described like this. Use the same art style:\n${style}\n` : ''}${roleCall(refs)}
+${looks ? `\nHow some characters look, as the user has pictured them. If one of them is there, describe them the same way:\n${looks}\n` : ''}${style ? `\nOther pictures of this book were described like this. ${styleOf(book) ? 'Keep to the same palette and mood' : 'Use the same art style'}:\n${style}\n` : ''}${roleCall(book, refs)}
 ${note ? `The user's description: ${JSON.stringify(note)}\nKeep the picture they ask for. Make it clearer, more vivid and easier to paint.${unnumbered(note, refs)}` : `Show the moment of the line between >>> and <<<, exactly as the text tells it: who is there, what happens, the place, the time of day and the weather. Where the text is silent, choose what fits. Show nothing that only happens later.${tried.length ? `\nThese were tried already. Show the same moment in a clearly different way:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
 
 - One instant, with one clear focal point. Say how near we are and from where we look.
 - Square, filling the whole frame.
-- Name the art style, the light, the palette and the mood, and choose them to suit the story.
+${styleRule(book, '- Name the art style, the light, the palette and the mood, and choose them to suit the story.')}
 - The painter has not read the book. Describe people and places by how they look, never by name.
 - No names of living artists, brands or other books.
 - End with: No text, letters, logos, frames or borders.
@@ -861,6 +861,68 @@ export function passages(book, name, size = 48000) {
   }
   return out.join('\n\n') || digest(book, size);
 }
+// How every picture of a book is rendered. The user chooses one per book, and the app adds the same words to each request, so covers, characters and scenes match.
+// [name, what it looks like, what the painter is told]. Kept short, as some models take only 800 characters in all.
+export const STYLES = {
+  digital: ['Highly detailed digital illustration', 'Fine lines, rich painted light', 'Highly detailed digital illustration in the manner of fantasy concept art. Fine dark line art under layered painted color, visible brush strokes, stylized faces, painted highlights in the hair, luminous rim light, atmospheric depth and intricate detail. Hand-drawn artwork, never a photograph or a 3D render.'],
+  photo: ['Ultra-detailed photorealistic', 'Like a photograph from a film set', 'Ultra-detailed photorealistic photograph. Real skin with pores and fine hairs, true fabric and material textures, natural light and shadow, lifelike color, sharp focus on the subject and shallow depth of field, as from a full-frame camera. Never painted, drawn, airbrushed or computer-rendered.'],
+  pixar: ['Pixar-inspired 3D', 'A modern animated film', 'Pixar-inspired 3D animated film render. Appealing stylized characters with rounded shapes, large expressive eyes and exaggerated features that still show their true age, soft subsurface skin, groomed hair, tactile cloth, warm cinematic light and clean saturated color. Never a photograph or a flat drawing.'],
+  anime: ['Hand-painted anime', 'Clean lines over painted backgrounds', 'Hand-painted anime film still. Clean thin ink outlines, flat cel shading in two tones, expressive eyes, faces that still show their true age, and lush gouache backgrounds with soft skies and clear natural color. Hand-drawn 2D throughout, never a photograph or a 3D render.'],
+  comic: ['Graphic novel', 'Bold ink and dramatic shadow', 'Graphic novel artwork. Bold confident ink outlines of varying weight, heavy black shadows, fine hatching, and a limited palette of flat muted colors with one strong accent. One single full picture, without panels or speech balloons. Hand-inked 2D, never a photograph or a 3D render.'],
+  oil: ['Classical oil painting', 'Visible brushwork on canvas', 'Classical oil painting. Visible layered brushstrokes, thick paint in the highlights, soft edges lost in shadow, strong contrast of light and dark, warm earthy glazes and a faint canvas weave. Traditional paint throughout, never a photograph or smooth digital art.'],
+  watercolor: ['Watercolor and ink', 'Loose washes on paper', 'Watercolor and ink with visible paper grain. Loose delicate pen lines, transparent washes that bleed and pool, soft color blooms, white paper left showing in the lights, and a light airy palette. Traditional watercolor throughout, never a photograph, thick paint or a 3D render.'],
+  storybook: ['Storybook gouache', 'Cozy, like a picture book', 'Storybook painting in gouache and colored pencil. Simple soft shapes, gentle faces that still show their true age, matte opaque paint with visible pencil grain, a warm limited palette and cozy light. Handmade 2D throughout, never a photograph, glossy digital art or a 3D render.'],
+  engraving: ['Vintage engraving', 'Black lines, like an old book plate', 'Vintage book engraving printed in black ink on a cream ground. Everything, clothes and light included, is built from fine parallel black lines and cross-hatching, with crisp contours and deep blacks. Two tones, black and cream, with no colored ink anywhere. Never a photograph or a painting.'],
+  noir: ['Black-and-white film noir', 'Hard light, deep shadow, film grain', 'Black-and-white film noir photograph from the 1940s, shot on monochrome film. Everything, clothes and light included, is only black, white and gray, with no color anywhere. Hard low-key light, deep black shadows, bright rim light, drifting haze and visible film grain. A real photograph, never painted or drawn.'],
+};
+export const STYLE_WORDS = 300;
+const plainWish = x => { const t = String(x || '').replace(/\s+/g, ' ').trim().slice(0, STYLE_WORDS); return t && !/[.!?]$/.test(t) ? t + '.' : t; };
+// A book keeps its style as {key, text}: a preset, the user's own words, or both. `free` is the user's choice to leave it to AI.
+export const styleChosen = book => !!(book.style?.key || plainWish(book.style?.text));
+export const styleName = book => { const {key, text} = book.style || {}; return STYLES[key]?.[0] || (key === 'free' ? 'AI chooses for each picture' : plainWish(text) ? 'Your own style' : ''); };
+// What the painter is told about it, or nothing where AI chooses for each picture.
+export function styleOf(book) {
+  const {key, text} = book.style || {};
+  return key === 'free' ? '' : [STYLES[key]?.[2], plainWish(text)].filter(Boolean).join(' ');
+}
+// The words as they are sent. The style stands around them, as painters go most by what comes first and last. `n` is how many reference pictures go along.
+export function rendered(book, words, n = 0) {
+  const style = styleOf(book), name = STYLES[book.style?.key]?.[0];
+  return !style ? words : [name && name + '.', words, 'Rendering style: ' + style, 'Full-bleed picture cropped to the artwork itself, which runs off all four edges.', n && 'Render the characters in this style too, whatever style their reference images have.'].filter(Boolean).join(' ');
+}
+// AI often writes more than it is asked for. Whole sentences go until the rest `fits`, then words, but never the last sentence, which says what to leave out.
+export function fitted(text, fits) {
+  if (fits(text)) return text;
+  const all = text.split(/(?<=[.!?]["”’)]*)\s+/).filter(Boolean), last = all.length > 1 ? all.pop() : '', whole = list => [...list, last].filter(Boolean).join(' ');
+  while (all.length > 1) { if (fits(whole(all))) return whole(all); all.pop(); }
+  for (const words = all[0].split(/\s+/); words.length; words.pop()) { const t = whole([words.join(' ').replace(/[\s,;:.!?–—-]+$/, '') + '.']); if (fits(t)) return t; }
+  return '';
+}
+// What the AI that writes the description is told about the style. `free` is the wording for when it may choose one.
+const styleRule = (book, free) => !styleOf(book) ? free : `- The rendering style is settled for every picture of this book, and the app adds it to your description: ${JSON.stringify(styleOf(book))} Do not name a style, medium, camera or lens yourself, and ignore any that is named in this message. Describe shapes, faces, light and colors the way they look in that style, and keep everyone's true age plain to see. If the style has no colors, name none at all, not even for clothes, hair or light: say pale, dark, gleaming or shadowed instead.`;
+// The box for a style in the user's own words: a new one, or something to add to a preset.
+export function stylePrompt(book, key, note) {
+  const preset = STYLES[key];
+  return `You are the art director of a book. ${preset ? 'Every picture of it is rendered in the style below. Write what should be added to that style' : 'Write the rendering style that every picture of it will share'}, as instructions for an AI that paints pictures from words.
+
+Book: ${JSON.stringify(book.title)}
+${preset ? `The style: ${JSON.stringify(preset[2])}\n` : ''}
+${note ? `What the user wrote: ${JSON.stringify(note)}\nKeep everything it asks for. Make it clearer and easier to paint.` : `The user has written nothing yet. Suggest what suits the genre, time and mood of this book.`}
+
+- Only how pictures are rendered: ${preset ? 'palette, light, texture and mood that go with the style and never against it' : 'medium, line, texture, shapes, palette, light and level of detail'}.
+- It has to fit every picture of the book, so name no people, places, objects or events.
+- No names of living artists.
+
+Write one or two plain sentences under ${STYLE_WORDS - 20} characters. No square brackets.
+
+Reply with only this JSON:
+{"id":"style","instructions":"..."}
+
+${DATA}
+<book>
+${digest(book, 12000) || 'There is no text yet. Go by the title.'}
+</book>`;
+}
 // How much of a character a picture shows. The app adds this to the description, so another choice keeps the same look.
 export const FRAMES = {
   chest: ['Chest up', 'Shown from the chest up, facing the viewer. The head is in the middle of the upper half, with a little space above it.'],
@@ -873,13 +935,13 @@ export function personPrompt(book, role, note, tried = [], most = 900) {
 
 Book: ${JSON.stringify(book.title)}
 Character: ${JSON.stringify(role.name)}${role.notes ? `\nHow they sound, which may hint at who they are: ${role.notes}` : ''}${role.name === 'Narrator' ? '\nIf the narrator is a person in the story, show that person. If not, show a storyteller who fits this book.' : ''}
-${others ? `\nOther characters of this book were described like this. Use the same art style, light and background, and make this one easy to tell apart:\n${others}\n` : ''}
+${others ? `\nOther characters of this book were described like this. Use the same ${styleOf(book) ? '' : 'art style, '}light and background, and make this one easy to tell apart:\n${others}\n` : ''}
 ${note ? `The user's description: ${JSON.stringify(note)}\nKeep the character they ask for. Make it clearer, more vivid and easier to paint.` : `Everything the text says about their looks counts: age, build, face, hair, skin, clothes. Where it is silent, choose what fits their part in the story, its time and its place, and be specific. Show them as they are when we first meet them, and never give away what happens later.${tried.length ? `\nThese were tried already. Keep to the text, and find a clearly different look for the rest:\n${tried.slice(-5).map(x => '- ' + JSON.stringify(x)).join('\n')}` : ''}`}
 
 - Only this character. Do not say how close they are or how much of them is in the picture: that is added to your description.
 - A plain, quiet background and even light, so the face and clothes are easy to see.
 - Start with the age and kind of person or creature. Then the face, hair, build, clothes down to the knees, and one detail that gives them away.
-- Name the art style, and choose it to suit the genre${others ? ' and the other characters' : ''}.
+${styleRule(book, `- Name the art style, and choose it to suit the genre${others ? ' and the other characters' : ''}.`)}
 - The painter has not read the book. Describe everyone by how they look, never by name.
 - No names of living artists, actors, brands or other books.
 - End with: One figure only. No text, letters, logos, frames or borders.

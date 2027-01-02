@@ -263,7 +263,7 @@ class Fake:
         self.hold, self.held, self.drop, self.fail = False, [], 0, True
         self.stall, self.retagged, self.lists, self.prompts = None, [], 0, []
         self.covers, self.people, self.painted, self.cut, self.stuck = [], [], [], False, None
-        self.scenes, self.moments, self.noimages = [], [], 0
+        self.scenes, self.moments, self.noimages, self.room = [], [], 0, 0
 
     def __call__(self, route):
         req = route.request
@@ -452,7 +452,7 @@ class Fake:
         if route.request.headers.get("authorization") != "Bearer " + NANO_KEY:
             return route.fulfill(status=401, headers=HEADERS, json={"error": {"message": "Malformed API key."}})
         if path.startswith("/image-models"):
-            one = lambda id, price, **more: {"id": id, "name": id.split("/")[1].title(), "architecture": {"input_modalities": ["text"]}, "tags": ["text-to-image"], "pricing": {"per_image": price}, "supported_parameters": {"resolutions": list(price)}, **more}
+            one = lambda id, price, **more: {"id": id, "name": id.split("/")[1].title(), "architecture": {"input_modalities": ["text"]}, "tags": ["text-to-image"], "pricing": {"per_image": price}, "supported_parameters": {"resolutions": list(price), **({"max_prompt_characters": self.room} if self.room else {})}, **more}
             return route.fulfill(headers=HEADERS, json={"data": [one("x/brush", {"512x512": .01, "1024x1024": .03, "2048x2048": .2}), one("x/fixer", {"auto": .04}, tags=["image-edit"]), one("x/crayon", {"1024x1024": .01}),
                 one("x/brush/edit", {"1024x1024": .05}, tags=["image-edit"], architecture={"input_modalities": ["text", "image"]}, supported_parameters={"resolutions": ["1024x1024"], "max_input_images": 2})]})
         if path == "/images/generations":
