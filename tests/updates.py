@@ -179,7 +179,9 @@ def main():
         shutil.copy(draft / "sw.js", site / "sw.js")
         pg.evaluate("navigator.serviceWorker.getRegistration().then(r => r.update()).then(() => 1)")
         pg.wait_for_timeout(1500)
-        assert not pg.evaluate("navigator.serviceWorker.getRegistration().then(r => !!(r.waiting || r.installing))")
+        # A busy computer may still be downloading it.
+        pg.wait_for_function("navigator.serviceWorker.getRegistration().then(r => !r.installing)")
+        assert not pg.evaluate("navigator.serviceWorker.getRegistration().then(r => !!r.waiting)")
         (site / "app.js").write_bytes(whole + b"\n// new")
         pg.reload()
         became("5")

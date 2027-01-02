@@ -62,25 +62,32 @@ const SCENES = [
 ];
 export const SCENE_COUNT = SCENES.length;
 const hash = t => [...t].reduce((n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261);
-// A picture of your own: cropped square, small enough to travel inside a backup. Its main color tints the app.
-export async function ownPicture(file) {
+// A picture cut square, as a canvas.
+async function squared(file, size) {
   const url = URL.createObjectURL(file);
   try {
-    const img = await loadImage(url), size = 640, side = Math.min(img.naturalWidth, img.naturalHeight), c = Object.assign(document.createElement('canvas'), {width: size, height: size}), g = c.getContext('2d');
+    const img = await loadImage(url), side = Math.min(img.naturalWidth, img.naturalHeight), c = Object.assign(document.createElement('canvas'), {width: size, height: size}), g = c.getContext('2d');
     if (!side) throw Error();
     // Book covers are tall, and their titles sit near the top.
     g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 4, side, side, 0, 0, size, size);
-    const picture = c.toDataURL('image/jpeg', .85);
-    g.drawImage(c, 0, 0, size, size, 0, 0, 24, 24);
-    const px = g.getImageData(0, 0, 24, 24).data;
-    let a = 0, b = 0;
-    for (let i = 0; i < px.length; i += 4) {
-      const [r, gr, bl] = [0, 1, 2].map(k => (px[i + k] / 255) ** 2.2);
-      const l = Math.cbrt(.4122 * r + .5363 * gr + .0515 * bl), m = Math.cbrt(.2119 * r + .6807 * gr + .1074 * bl), n = Math.cbrt(.0883 * r + .2817 * gr + .63 * bl);
-      a += 1.978 * l - 2.4286 * m + .4506 * n; b += .026 * l + .7828 * m - .8087 * n;
-    }
-    return {picture, hue: Math.round((Math.atan2(b, a) * 180 / Math.PI + 360) % 360)};
+    return c;
   } catch { throw Error('That picture could not be opened.'); } finally { URL.revokeObjectURL(url); }
+}
+// A made cover as it is kept: square, and large enough to save or share.
+export const keptPicture = async file => { const c = await squared(file, 1024); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(Error('That picture could not be saved.')), 'image/jpeg', .9)); };
+// A picture of your own: cropped square, small enough to travel inside a backup. Its main color tints the app.
+export async function ownPicture(file) {
+  const size = 640, c = await squared(file, size), g = c.getContext('2d');
+  const picture = c.toDataURL('image/jpeg', .85);
+  g.drawImage(c, 0, 0, size, size, 0, 0, 24, 24);
+  const px = g.getImageData(0, 0, 24, 24).data;
+  let a = 0, b = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const [r, gr, bl] = [0, 1, 2].map(k => (px[i + k] / 255) ** 2.2);
+    const l = Math.cbrt(.4122 * r + .5363 * gr + .0515 * bl), m = Math.cbrt(.2119 * r + .6807 * gr + .1074 * bl), n = Math.cbrt(.0883 * r + .2817 * gr + .63 * bl);
+    a += 1.978 * l - 2.4286 * m + .4506 * n; b += .026 * l + .7828 * m - .8087 * n;
+  }
+  return {picture, hue: Math.round((Math.atan2(b, a) * 180 / Math.PI + 360) % 360)};
 }
 const loadImage = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(Error('Picture')); i.src = src; });
 // The cover as a JPEG, for the lock screen and for finished files.
@@ -92,8 +99,10 @@ export async function coverFile(b, size = 600) {
     e.setAttribute('width', size); e.setAttribute('height', size);
     const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(e)], {type: 'image/svg+xml'}));
     try { g.drawImage(await loadImage(url), 0, 0, size, size); } finally { URL.revokeObjectURL(url); }
+  }
+  if (!b.picture || b.titled) {
     const shade = g.createLinearGradient(0, 0, 0, size * .62);
-    shade.addColorStop(0, '#0006'); shade.addColorStop(1, '#0000');
+    shade.addColorStop(0, b.picture ? '#000b' : '#0006'); shade.addColorStop(1, '#0000');
     g.fillStyle = shade; g.fillRect(0, 0, size, size);
     await document.fonts.load('600 60px Newsreader').catch(() => {});
     const rows = [];
@@ -134,8 +143,9 @@ export function art(b) {
       return s('rect', {x: 5 + i * 13.4, y: 300 - tall, width: 7.5, height: tall + 10, rx: 3.750, fill: bars});
     }));
 }
+// `titled` covers are pictures that get their title from the app, like the scenes.
 export function cover(b, className = '') {
-  return h('span', {className: `cover ${className}${b.title.length > 22 ? ' long' : ''}${b.picture ? ' own' : ''}`}, art(b), !b.picture && h('span', {className: 'cover-title'}, b.title));
+  return h('span', {className: `cover ${className}${b.title.length > 22 ? ' long' : ''}${b.picture ? b.titled ? ' titled' : ' own' : ''}`}, art(b), (!b.picture || b.titled) && h('span', {className: 'cover-title'}, b.title));
 }
 
 // ---------- bottom sheets. They stack, and the phone's back button closes the top one ----------

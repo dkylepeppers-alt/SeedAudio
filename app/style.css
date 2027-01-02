@@ -189,3 +189,10 @@ header:has(#job:not([hidden])) #title{display:none}
 .chip.note{color:var(--soft)}.soft .link{color:var(--act)}.even2:empty{display:none}
 .item small.why{display:flex;gap:6px;align-items:baseline;color:var(--act);margin-top:3px}.why svg{width:14px;height:14px;flex:none;align-self:flex-start;margin-top:3px}
 .item small.brief{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+
+/* making a cover */
+.cover.titled::before{background:linear-gradient(#000b,#0000 62%)}
+.canvas{display:grid;justify-items:center}.canvas .cover{width:min(72vw,300px,46dvh)}.canvas.busy .cover::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,#0006 35%,#fff6 50%,#0006 65%) 100%/300%}
+.strip{display:flex;overflow-x:auto;scrollbar-width:none}.strip button{flex:none;width:64px;min-height:0}
+@media(prefers-reduced-motion:no-preference){.canvas.busy .cover::after{animation:slide 2.4s linear infinite}}
+.pair{align-items:stretch}

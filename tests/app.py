@@ -1,5 +1,5 @@
 """Phone app end to end in Chromium. Every provider is simulated. Run: python tests/app.py [screenshot folder]"""
-import array, functools, http.server, io, json, math, os, re, sys, tempfile, threading, time, wave
+import array, base64, functools, http.server, io, json, math, os, re, struct, sys, tempfile, threading, time, wave, zlib
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -192,6 +192,14 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def painting(shade=0, size=64):
+    """A small PNG: a sky that gets lighter toward the sea, in a color that depends on `shade`."""
+    pixel = lambda x, y: (40 + y * 3, (60 + shade * 50 + y) % 200, (120 - shade * 40) % 200) if (x - 40) ** 2 + (y - 30) ** 2 > 90 else (255, 240, 200)
+    rows = b"".join(b"\0" + bytes(v for x in range(size) for v in pixel(x, y)) for y in range(size))
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+
+
 class Fake:
     """SpicyAPI chat, catalog and jobs. Loses the first createTask reply to prove a retry reuses the same purchase."""
 
@@ -200,12 +208,16 @@ class Fake:
         self.chapter, self.asked, self.cast_prompt, self.voices_prompt = False, [], "", ""
         self.hold, self.held, self.drop, self.fail = False, [], 0, True
         self.stall, self.retagged, self.lists, self.prompts = None, [], 0, []
+        self.covers, self.painted, self.cut, self.stuck = [], [], False, None
 
     def __call__(self, route):
         req = route.request
         url = req.url
         if req.method == "OPTIONS":
             return route.fulfill(status=204, headers=HEADERS)
+        if url.startswith("https://media.example/picture"):
+            assert "authorization" not in req.headers
+            return route.fulfill(status=200, headers=HEADERS, body=painting(len(self.tasks)), content_type="image/png")
         if url.startswith("https://media.example/"):
             assert "authorization" not in req.headers
             return route.fulfill(status=200, headers=HEADERS, body=tone(), content_type="audio/wav")
@@ -231,6 +243,12 @@ class Fake:
             price = {"unit": "per_1k_tokens", "price": "0.0031875"}
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/writer/chat", "familyDisplayName": "Writer", "available": True, "startingPrice": price},
                                                                                         {"model": "x/soon/chat", "available": False, "startingPrice": price}]}})
+        if "/api/v1/models?task=text-to-image" in path:
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/paint/text-to-image", "familyDisplayName": "Paint", "provider": "x", "startingPrice": {"unit": "per_image", "price": "0.02"}},
+                                                                                        {"model": "x/paint-lora/text-to-image", "familyDisplayName": "Paint LoRA", "startingPrice": {"unit": "per_image", "price": "0.02"}}]}})
+        if path.endswith("/models/x/paint/text-to-image"):
+            props = {"prompt": {"maxLength": 5000}, "aspect_ratio": {"enum": ["16:9", "1:1"]}, "resolution": {"enum": ["4k", "1k", "2k"], "default": "2k"}}
+            return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"model": "x/paint/text-to-image", "familyDisplayName": "Paint", "inputSchema": {"required": ["prompt"], "properties": props}, "pricing": [{"variant": "1k", "price": "0.002"}]}})
         if "/api/v1/models?task=text-to-audio" in path:
             return route.fulfill(headers=HEADERS, json={"code": 200, "data": {"items": [{"model": "x/music/text-to-audio", "familyDisplayName": "Some Music", "startingPrice": {"unit": "per_request", "price": "0.12"}}, *[
                 {"model": f"bytedance/seed-audio-{n}/text-to-audio", "startingPrice": {"unit": "per_second", "price": "0.004"}} for n in ("1.0", "1.5")],
@@ -270,6 +288,9 @@ class Fake:
                                      for i, n in enumerate(want)))
             if self.chapter:
                 return self.long(ids, prompt, say)
+            if "art director of a publishing house" in prompt:
+                self.covers.append(prompt)
+                return say(json.dumps({"id": "cover", "instructions": f"A lone lighthouse at dusk, idea {len(self.covers)}. No text."}))
             if "Describe how one character sounds" in prompt:
                 self.polish = prompt
                 return say('{"id":"role","instructions":"Low, weathered and unhurried."}')
@@ -327,7 +348,7 @@ class Fake:
             data = {"taskId": "job_" + idem}
         else:
             assert path.split("job_")[1] in self.tasks
-            data = {"state": "processing"} if SHOTS and time.time() < self.slow else {"state": "succeeded", "settled": True, "cost": "0.002", "output": {"assets": [{"url": "https://media.example/a"}]}}
+            data = {"state": "processing"} if SHOTS and time.time() < self.slow else {"state": "succeeded", "settled": True, "cost": "0.002", "output": {"assets": [{"url": "https://media.example/" + ("picture" if "text-to-image" in self.tasks[path.split("job_")[1]]["model"] else "a")}]}}
         route.fulfill(headers=HEADERS, json={"code": 200, "data": data})
 
 
@@ -366,6 +387,15 @@ class Fake:
         self.calls.append("nano" + path)
         if route.request.headers.get("authorization") != "Bearer " + NANO_KEY:
             return route.fulfill(status=401, headers=HEADERS, json={"error": {"message": "Malformed API key."}})
+        if path.startswith("/image-models"):
+            one = lambda id, price, **more: {"id": id, "name": id.split("/")[1].title(), "architecture": {"input_modalities": ["text"]}, "tags": ["text-to-image"], "pricing": {"per_image": price}, "supported_parameters": {"resolutions": list(price)}, **more}
+            return route.fulfill(headers=HEADERS, json={"data": [one("x/brush", {"512x512": .01, "1024x1024": .03, "2048x2048": .2}), one("x/fixer", {"auto": .04}, tags=["image-edit"])]})
+        if path == "/images/generations":
+            self.painted.append(route.request.post_data_json)
+            if self.cut:
+                self.cut = False
+                return route.abort()
+            return route.fulfill(headers=HEADERS, json={"data": [{"b64_json": base64.b64encode(painting(len(self.painted))).decode()}]})
         if path.startswith("/audio-models"):
             return route.fulfill(headers=HEADERS, json={"data": [
                 {"id": "bytedance/seed-tts-3.0", "created": int(time.time()), "pricing": {"per_thousand_chars": 0.02},
@@ -381,6 +411,8 @@ class Fake:
                                                        "pricing": {"prompt": price, "completion": price and 20}, "created": i, "owned_by": "openai" if i % 2 else "gemini", "capabilities": {"reasoning": i > 5}}
             return route.fulfill(headers=HEADERS, json={"data": [model(0, True), model(1, True, 2), model(2, False), model(3, False, 1, None), *[model(i, False) for i in range(4, 12)], {**model(12, False), "available": False}]})
         assert path == "/audio/speech", path
+        if self.stuck is not None:
+            return self.stuck.append(route)
         self.nano_takes.append(route.request.post_data_json)
         route.fulfill(headers=HEADERS, body=tone(), content_type="audio/wav")
 
@@ -443,7 +475,7 @@ def main():
         # Nothing is chosen for you. A service comes first, then its key, then a tap on a model.
         row = lambda text: pg.get_by_role("button", name=re.compile(text)).last.click()
         tap("Settings")
-        assert pg.get_by_role("button", name=re.compile("Not chosen yet")).count() == 3
+        assert pg.get_by_role("button", name=re.compile("Not chosen yet")).count() == 4
         snap("first-settings")
         row("^Writer")
         heading("Which service do you use?")
@@ -534,12 +566,6 @@ def main():
         pg.get_by_role("button", name=re.compile("^H ?Harriet")).click()
         tap("Star Harriet")
         snap("voices")
-        # A voice with a free preview can read the character's line too, once its price is agreed.
-        bought = len(fake.tasks)
-        tap("Hear Harriet read the line")
-        pg.get_by_text(re.compile("Reading this line costs")).wait_for()
-        assert len(fake.tasks) == bought
-        tap("Cancel")
         tap("Use Harriet")
         pg.get_by_role("button", name="Harriet", exact=True).click()
         tap("Star Joanne")
@@ -658,25 +684,16 @@ def main():
         pg.get_by_label("How to say it").fill("Read this calmly.")
         tap("Close")
 
-        # Nothing is bought until the price is accepted.
-        tap("Record the chapter")
-        heading("Ready to record?")
-        pg.get_by_text("$0.01", exact=True).wait_for()
-        snap("price")
-        assert not any("createTask" in c for c in fake.calls)
-        tap("Cancel")
-        message("Nothing was bought")
+        # Nothing is bought until you tap it, and then it starts without asking about a price.
         assert not any("createTask" in c for c in fake.calls)
         tab("listen")
         heading("Ready for the recording")
         snap("ready")
         tap("Record the chapter")
-        tap("Record")
         message("1 had a problem. Tap record to try again. 1 thing to check.")
         snap("problem")
-        tap("Record the rest")
         fake.slow = time.time() + 2
-        tap("Record")
+        tap("Record the rest")
         if SHOTS:
             pg.get_by_role("heading", name=re.compile("^Recording")).wait_for()
             snap("recording")
@@ -773,15 +790,11 @@ def main():
         pg.locator("dialog [role=status]", has_text="already working in another tab").wait_for()
         pg.evaluate("window.letGo()")
         assert len(fake.tasks) == bought
-        # A voice without a ready-made preview reads a line of the character's from the story. It costs once, after you agree, and is kept.
+        # A voice without a ready-made preview reads a line of the character's from the story. It costs once and is kept.
         line = pg.locator("dialog .item", has_text="Audition line, from your story").locator("b").text_content()
         snap("audition")
         before = len(fake.tasks)
         tap("Hear Anneliese")
-        pg.get_by_text(re.compile("Reading this line costs")).wait_for()
-        assert len(fake.tasks) == before
-        snap("hear")
-        tap("Hear the line")
         pg.locator("dialog .playing").wait_for()
         assert len(fake.tasks) == before + 1
         said = list(fake.tasks.values())[-1]["input"]["text"]
@@ -901,10 +914,6 @@ def main():
         pg.locator(".playing").wait_for()
         tab("script")
         tap("Record the chapter")
-        pg.get_by_text("About what 5 lines cost").wait_for()
-        snap("nano-price")
-        assert not fake.nano_takes
-        tap("Record")
         pg.locator(".wave").wait_for()
         assert len(fake.nano_takes) == 5
         assert {"model": "bytedance/seed-tts-3.0", "voice": "joanne_en", "input": "Do you see the light?", "instructions": "Read this calmly."} in fake.nano_takes
@@ -1076,14 +1085,20 @@ def main():
             await new Promise(r => { s.put(b, b.id).onsuccess = r; }); }""")
         pg.reload()
         tab("listen")
+        fake.stuck, before = [], len(fake.nano_takes)
         tap("Record a short sample")
-        pg.get_by_text("About what 7 lines cost").wait_for()
+        until(lambda: fake.stuck)
         pg.reload()
+        fake.stuck = None
         heading("Pick up where you left off?")
         tap("Continue")
-        pg.get_by_text("About what 7 lines cost").wait_for()
+        # Lines that were on their way may have been paid for.
+        pg.get_by_role("heading", name="Record these lines again?").wait_for()
+        pg.get_by_text("may have charged").wait_for()
+        snap("sent-before")
         tap("Cancel")
         message("Nothing was bought.")
+        assert len(fake.nano_takes) == before
         tab("cast")
 
         # OpenRouter's voices work too. Bare samples from a model become a file that plays, and a model that takes no directions gets none.
@@ -1103,7 +1118,6 @@ def main():
         tab("cast")
         pg.get_by_role("button", name="Choose a voice").first.click()
         tap("Hear Mara")
-        tap("Hear the line")
         pg.locator("dialog .playing").wait_for()
         assert list(fake.router_takes[0]) == ["model", "voice", "input", "response_format"] and fake.router_takes[0]["response_format"] == "pcm"
         snap("open-voices")

@@ -191,7 +191,6 @@ def main():
             if not i:
                 pg.get_by_label("Your SpicyAPI key").fill(KEY)
                 tap("Save")
-            tap("Record")
             pg.locator(".wave").wait_for()
             tap("Back")
             heading("The Lamp Room")
@@ -327,14 +326,14 @@ def main():
         pg.get_by_role("button", name=re.compile("^ElevenLabs.*0.22 a minute")).wait_for() if pg.get_by_role("button", name=re.compile("^ElevenLabs.*0.22 a minute")).count() else pg.locator("dialog .cost").first.wait_for(state="attached")
         snap("sound-models")
         pg.locator("dialog").last.locator(".item", has_text=re.compile("Sound Effects|lab", re.I)).click()
-        pg.get_by_role("button", name="Make it for $0.11").wait_for()
+        until(lambda: pg.get_by_role("button", name="Make it", exact=True).is_enabled(), "The model is not ready")
         assert pg.get_by_label("Length").input_value() == "30"
         snap("describe-eleven")
         pg.locator("dialog").last.get_by_role("button", name=re.compile("^ElevenLabs Sound Effects|^Sound Effects V?3|Makes new sounds")).last.click()
         pg.locator("dialog").last.locator(".item", has_text=re.compile("seed.audio.1.5", re.I)).click()
-        pg.get_by_role("button", name="Make it for about $0.12").wait_for()
+        until(lambda: pg.get_by_role("button", name="Make it", exact=True).is_enabled(), "The model is not ready")
         pg.get_by_label("Length").select_option("15")
-        pg.get_by_role("button", name="Make it for about $0.06").wait_for()
+        until(lambda: pg.get_by_role("button", name="Make it", exact=True).is_enabled(), "The model is not ready")
         # The wand suggests a sound that fits the scene, or sharpens yours.
         tap("Improve this description")
         pg.get_by_text("Improved.").wait_for()
@@ -349,7 +348,7 @@ def main():
         until(lambda: pg.get_by_label("What it sounds like").input_value() == "Wind in an old lighthouse")
         until(lambda: pg.get_by_label("Length").input_value() == "15")
         fake.lose, before = True, len(fake.tasks)
-        tap("Make it for about $0.06")
+        tap("Make it")
         # The new sound is picked and plays at once.
         pg.get_by_role("button", name="Wind in an old lighthouse", pressed=True).wait_for()
         assert len(fake.tasks) == before + 1
@@ -372,7 +371,7 @@ def main():
         snap("music-only")
         pg.locator("dialog").last.get_by_role("button", name=re.compile("^Some Music")).click()
         pg.locator("dialog").last.locator(".item", has_text=re.compile("Sound Effects|lab", re.I)).click()
-        pg.get_by_role("button", name="Make it for $0.02").wait_for()
+        until(lambda: pg.get_by_role("button", name="Make it", exact=True).is_enabled(), "The model is not ready")
         tap("Close")
 
         # AI suggests sounds for the whole chapter, and only the ticked ones are made.
@@ -383,7 +382,7 @@ def main():
         heading("Suggested sounds")
         assert 'my1: "Wind in an old lighthouse"' in fake.prompts[-1] and "- Effects: " in fake.prompts[-1]
         assert pg.locator("dialog .item").all_inner_texts() == ["Wind in an old lighthouse\nScene 1 · One of your sounds"]
-        pg.get_by_text("You already have these, so they cost nothing.").wait_for()
+        pg.get_by_text("You already have these.").wait_for()
         snap("own-idea")
         before = len(fake.tasks)
         tap("Add 1 sound")
@@ -418,10 +417,10 @@ def main():
         heading("Suggested sounds")
         assert pg.locator("dialog label.item").count() == 4
         pg.locator("dialog .item", has_text="Slow steps").click()
-        pg.get_by_role("button", name="Add 3 sounds for about $0.12").wait_for()
+        pg.get_by_role("button", name="Add 3 sounds").wait_for()
         snap("ideas")
         before = len(fake.tasks)
-        tap("Add 3 sounds for about $0.12")
+        tap("Add 3 sounds")
         message("3 sounds added.")
         assert len(fake.tasks) == before + 2
         assert [(x["model"], x["input"]["duration_seconds"], x["input"]["loop"]) for x in list(fake.tasks.values())[-2:]] == [("elevenlabs/sound-effects-v3/text-to-audio", 30, True), ("elevenlabs/sound-effects-v3/text-to-audio", 2, False)]
@@ -455,7 +454,6 @@ def main():
         # Recording a line again keeps the first take, so the two can be compared.
         pg.locator(".line", has_text="Night came.").click()
         tap("Record again")
-        tap("Record")
         heading("Compare takes")
         assert pg.locator(".take").count() == 2
         pg.get_by_role("heading", name="Compare takes").scroll_into_view_if_needed()
@@ -469,7 +467,9 @@ def main():
         tap("Delete")
         pg.get_by_role("heading", name="Compare takes").wait_for(state="detached")
         assert len(state()["audio"]) == audio - 1
-        # Saying no to the price leaves the line as it was.
+        # Saying no to paying twice leaves the line as it was.
+        pg.evaluate("""async () => { const S = await import('./store.js'), P = await import('./providers.js'), v = (await S.get('kv', 'settings')).voice;
+            for (const b of await S.all('books')) for (const r of b.chapters.flatMap(c => c.rows)) if (r.source === 'Night came.') for (const version of [2, 3, 4]) { const k = P.takeKey(v, b, {...r, version}); if ((await S.get('jobs', k))?.state !== 'succeeded') await S.put('jobs', k, {sent: Date.now()}); } }""")
         tap("Record again")
         tap("Cancel")
         message("Nothing was bought.")
@@ -827,7 +827,7 @@ def main():
             pg.get_by_label("Your SpicyAPI key").fill(KEY)
             tap("Save")
             pg.locator("dialog").last.locator(".item", has_text=re.compile("Sound Effects|lab", re.I)).click()
-            pg.get_by_role("button", name=re.compile("^Make it for ")).wait_for()
+            until(lambda: pg.get_by_role("button", name="Make it", exact=True).is_enabled(), "The model is not ready")
             tap("Improve this description")
             row("^SpicyAPI")
             pg.locator("dialog").last.locator(".item", has_text="Writer").click()
@@ -835,7 +835,7 @@ def main():
             assert "Steady rain on a tin roof" in fake.polish and "<scene>" not in fake.polish
             snap("make-sound")
             before = len(fake.tasks)
-            pg.get_by_role("button", name=re.compile("^Make it for ")).click()
+            tap("Make it")
             message("is ready.")
             assert len(fake.tasks) == before + 1 and not state()["books"]
             assert pg.locator("#view .item").count() == 1
