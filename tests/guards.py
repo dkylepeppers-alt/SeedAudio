@@ -172,7 +172,6 @@ def two_tabs_buy_a_line_once():
         x.locator(".line").first.click()
     p.bring_to_front()
     tap(p, "Record this line")
-    tap(p, "Record")
     until(p, lambda: len(a.fake.nano_takes) == 1 and p.locator("#stage").is_hidden())
     q.bring_to_front()
     press(q, "^Record (this line|again)$")
@@ -351,7 +350,7 @@ def stop_is_always_within_reach():
 
 
 class Dear(Fake):
-    """A service whose quote is higher than its listed price."""
+    """A service that sets aside more than its listed price, and returns what it does not use."""
     def __call__(self, route):
         if route.request.url.endswith("/quote") and route.request.method == "POST":
             self.quotes = getattr(self, "quotes", 0) + 1
@@ -360,22 +359,16 @@ class Dear(Fake):
 
 
 @check
-def a_sound_never_costs_more_than_you_agreed_to():
+def a_sound_is_made_without_asking_about_the_price():
     a = App(sound={"type": "spicy", "base": "https://api.spicyapi.ai/api/v1", "model": "bytedance/seed-audio-1.5/text-to-audio"}, fake=Dear)
     p = a.p
     tap(p, "Sounds")
     press(p, "^Make a")
     p.get_by_label("What it sounds like").fill("Rain")
-    press(p, "^Make it for about ")
-    p.get_by_role("heading", name="This one can cost more").wait_for()
-    snap(p, "sound-costs-more")
-    p.get_by_text("may charge up to $0.50").wait_for()
-    assert not a.fake.tasks
-    tap(p, "Cancel")
-    p.get_by_text("Nothing was bought.").first.wait_for()
-    assert not a.fake.tasks
-    press(p, "^Make it for about ")
-    tap(p, "Make it for up to $0.50")
+    until(p, lambda: p.get_by_role("button", name="Make it", exact=True).is_enabled())
+    assert "$" not in p.locator("dialog").last.inner_text()
+    snap(p, "sound-make")
+    tap(p, "Make it")
     message(p, "is ready.")
     assert len(a.fake.tasks) == 1
     # What is shown afterwards is the receipt, not the most it could have been.
@@ -384,7 +377,7 @@ def a_sound_never_costs_more_than_you_agreed_to():
 
 
 @check
-def an_audition_asks_in_every_book():
+def an_audition_starts_without_a_question():
     line = ", this is quite a long line for reading aloud."
     a = App([book("b1", "Alpha", [chap("c1", "One", [row(1, "Hello one" + line)])]), book("b2", "Beta", [chap("c2", "One", [row(1, "Hello two" + line)])])])
     p = a.p
@@ -396,15 +389,28 @@ def an_audition_asks_in_every_book():
         p.locator("dialog").last.locator(".pair .item").nth(1).click()
         p.get_by_text("The preview is free. The line: ").wait_for()
         press(p, "read the line$")
-        p.get_by_role("heading", name="Hear this voice?").wait_for()
-        if i == 1:
-            snap(p, "audition-price")
-            p.get_by_label("Do not ask again for now").check()
-        tap(p, "Hear the line")
         until(p, lambda: len(a.fake.nano_takes) == i)
         tap(p, "Close")
         tap(p, "Back")
         tap(p, "Back")
+
+
+@check
+def a_lost_line_is_asked_about_after_a_day():
+    a = App([simple(voice="joanne")], voice=SPICY)
+    p = a.p
+    a.db("const P = await import('./providers.js'), b = (await get('books'))[0], s = await get('kv', 'settings'); await put('jobs', P.takeKey(s.voice, b, b.chapters[0].rows[0]), {pending: true, at: Date.now() - 25 * 3600e3, max: 1});")
+    a.reload()
+    enter(p, tab="script")
+    press(p, "^Record")
+    p.get_by_text("SpicyAPI may have charged").wait_for()
+    snap(p, "lost-line")
+    tap(p, "Cancel")
+    message(p, "Nothing was bought.")
+    assert not a.fake.tasks
+    press(p, "^Record")
+    tap(p, "Record")
+    until(p, lambda: len(a.fake.tasks) == 1 and a.db("return (await keys('audio')).length") > 0)
 
 
 @check
@@ -428,14 +434,12 @@ def a_failed_purchase_can_be_tried_again():
     assert got == [.1, ["quote", "quote"], None, .1, True], got
     # Being refused for a moment does not forget what was paid for.
     assert p.evaluate("""async () => { const P = await import('./providers.js'), real = fetch, job = {taskId: 'z', max: .1}; window.fetch = async () => new Response('{}', {status: 403});
-        try { await P.render({type: 'spicy', base: 'https://x.test'}, 'k', {}, job, async () => {}, 1); } catch {} window.fetch = real; return job.taskId; }""") == "z"
+        try { await P.render({type: 'spicy', base: 'https://x.test'}, 'k', {}, job, async () => {}); } catch {} window.fetch = real; return job.taskId; }""") == "z"
     # Every route to a paid take gets past a request that failed, and no message names a button that is not there.
     a.db("const P = await import('./providers.js'), b = (await get('books'))[0], s = await get('kv', 'settings'); await put('jobs', P.takeKey(s.voice, b, b.chapters[0].rows[0]), {taskId: 'gone', state: 'failed', max: .002});")
     a.reload()
     enter(p, tab="script")
     press(p, "^Record")
-    p.get_by_text(re.compile(r"\$0\.01")).last.wait_for()
-    p.locator("dialog").last.get_by_role("button", name=re.compile("^Record")).last.click()
     until(p, lambda: len(a.fake.tasks) == 1 and a.db("return (await keys('audio')).length") > 0)
     assert "Record again" not in (Path(__file__).resolve().parents[1] / "app/providers.js").read_text()
 

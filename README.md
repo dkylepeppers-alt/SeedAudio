@@ -12,14 +12,14 @@ Turn your writing into a full-cast audiobook from your phone.
 2. **Prepare with AI:** one tap finds the characters, respells tricky words, works out who says each line, chooses a voice for everyone and directs the performance. Your words never change. You can add a wish in your own words, such as “Mara is Scottish and dry”.
 3. **Cast and Script:** hear any voice, change it, and tap a line to change who says it and how. Play single lines, show only one character or what still needs work, and compare takes of a line.
 4. **Sounds:** add a background or an effect, if you like.
-5. **Cover:** in the book menu, **Change the cover > Make one with AI** reads your book, describes a cover and paints it. Add a wish of your own, edit the description, re-roll the same one or ask for a new idea. Covers start without a price, like AI writing, and the book menu shows what they cost. Every cover you make is kept, and the app can set the title on it.
-6. **Listen:** record a short sample, about a minute with as many of your voices as it can hold, then the whole chapter. You see the price first. The finished chapter opens in the player and is put together again by itself after a change. The player keeps your place and speed, carries on into the next chapter, has a sleep timer, and shows the text as it is read. Save or share a chapter, or the whole book as one MP3 with its cover and chapter marks.
+5. **Cover:** in the book menu, **Change the cover > Make one with AI** reads your book, describes a cover and paints it. Add a wish of your own, edit the description, re-roll the same one or ask for a new idea. Every cover you make is kept, and the app can set the title on it.
+6. **Listen:** record a short sample, about a minute with as many of your voices as it can hold, then the whole chapter. The finished chapter opens in the player and is put together again by itself after a change. The player keeps your place and speed, carries on into the next chapter, has a sleep timer, and shows the text as it is read. Save or share a chapter, or the whole book as one MP3 with its cover and chapter marks.
 
 If a recording is interrupted, record again. Finished lines are kept. With SpicyAPI, lines already sent are picked up without paying twice. The other services cannot say what became of a line whose answer never arrived, so the app tells you and asks before it sends one again.
 
 ## More about preparing
 
-- **While it works** you can browse the app or switch to another. It reconnects after a dropped connection, asks again for parts of a reply that are missing, and offers to continue if the phone closes it. AI writing starts without a price. The book menu shows what it cost.
+- **While it works** you can browse the app or switch to another. It reconnects after a dropped connection, asks again for parts of a reply that are missing, and offers to continue if the phone closes it. Nothing stops to ask about a price. The book menu shows what everything cost.
 - **Dividers and figures:** “* * *” and “-----” become pauses, and “$1,000” is read as “one thousand dollars”. Every reading can be changed under **Tools > Pronunciation**.
 - **Made for your voices:** directions and tags are written for the voice model you chose. Each voice gets tags from its own maker’s list. ElevenLabs, Fish Audio and Inworld take tags in plain language, ElevenLabs can make a sound as it speaks, such as “[door slams]”, and Eleven v4 reads exact sounds in IPA.
 - **Words in brackets** in your manuscript, such as a sign that says “[keep out]”, are read aloud. Only cues that voices know, such as “[sighs]”, are performed.
@@ -34,7 +34,7 @@ If a recording is interrupted, record again. Finished lines are kept. With Spicy
 
 Everything besides the voices is on the **Sounds** tab: a background for the whole chapter or for one scene, and effects after a line. Tap a circle to hear a sound under your recording, or a row to change it. Rain, sea, thunder, footsteps and others come with the app and cost nothing.
 
-**Make a new one** turns your words into a sound with a SpicyAPI or NanoGPT model you choose, and shows the price on the button. **Suggest sounds with AI** reads the chapter and proposes a list, with your guidance if you like. It looks through the sounds you already have before suggesting new ones. Untick what you do not want and add the rest. You can also make sounds without a book: open **Sounds** on the home screen, describe one, let the wand sharpen it, and it is ready for every chapter. That is also where you listen to, rename, save or delete your sounds. With automatic saving, they are also in a “Your sounds” folder under their own names.
+**Make a new one** turns your words into a sound with a SpicyAPI or NanoGPT model you choose. **Suggest sounds with AI** reads the chapter and proposes a list, with your guidance if you like. It looks through the sounds you already have before suggesting new ones. Untick what you do not want and add the rest. You can also make sounds without a book: open **Sounds** on the home screen, describe one, let the wand sharpen it, and it is ready for every chapter. That is also where you listen to, rename, save or delete your sounds. With automatic saving, they are also in a “Your sounds” folder under their own names.
 
 ## Services and models
 

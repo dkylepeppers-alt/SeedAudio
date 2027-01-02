@@ -215,7 +215,6 @@ def main():
         fake.lose = 1
         bought = len(fake.nano_takes)
         tap("Record this line")
-        tap("Record")
         message("0 recorded, 1 had a problem")
         assert len(fake.nano_takes) == bought + 1 and fake.nano_takes[-1]["input"] == "The sign read keep out in red."
         pg.reload()
@@ -231,13 +230,13 @@ def main():
         tap("Record")
         until(lambda: len(db("return await keys('audio');")) == 1, "The line was not recorded")
         assert db("return await keys('jobs');") == []
+        pg.get_by_role("button", name="Record again").wait_for()
         pg.keyboard.press("Escape")
 
         # Audio that was made and paid for is only downloaded again.
         fake.link, fake.broken = True, 1
         pg.locator(".line", has_text="Stay back").click()
         tap("Record this line")
-        tap("Record")
         message("0 recorded, 1 had a problem")
         bought = len(fake.nano_takes)
         # A busy server does not mean that the audio is gone.
@@ -258,6 +257,7 @@ def main():
         until(lambda: len(db("return await keys('audio');")) == 2, "The finished audio was not fetched")
         assert len(fake.nano_takes) == bought, "Nothing is bought twice"
         fake.link = False
+        pg.get_by_role("button", name="Record again").wait_for()
         pg.keyboard.press("Escape")
 
         # A change by hand is not in Downloads yet, and the app does not say that it is.

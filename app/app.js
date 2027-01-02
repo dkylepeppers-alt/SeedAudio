@@ -348,13 +348,11 @@ async function askKey(base) {
   if (key) {
     await S.vault.save({...S.vault.keys, [P.hostOf(base)]: key});
     // Another key may see other models and prices, and may be someone else's money.
-    rates = {}; allowed.clear();
+    rates = {};
     for (const k of await S.keysOf('kv')) if (String(k).startsWith('models ') && P.hostOf(k.split(' ')[2]) === P.hostOf(base)) await S.del('kv', k);
   }
   return key;
 }
-// What you agreed to for auditions, until the app is closed: [book, service and model] to the most for one line, or null where no price is listed.
-const allowed = new Map();
 async function needKey(base) {
   if (S.vault.locked) await S.vault.unlock();
   if (!keyFor(base) && !await askKey(base)) throw Error(`${/^[AEIO]/.test(serviceName(base)) ? 'An' : 'A'} ${serviceName(base)} key is needed for this step.`);
@@ -452,24 +450,18 @@ async function hearing(id, button, tell = text => say(text, !!text && !/^Making/
         // Another tab may have made it in the meantime.
         if (b) await catchUp(b);
         if (blob = await S.get(shelf, k)) { if (part) have.add(k); else samples.add(k); return true; }
-        const key = await needKey(v.base), job = await S.get('jobs', k) || {}, save = j => S.put('jobs', k, j), pact = [b?.id, v.base, v.model].join(' '), agreed = allowed.get(pact);
+        const key = await needKey(v.base), job = await S.get('jobs', k) || {}, save = j => S.put('jobs', k, j);
         const req = part ? part.req : P.takeRequest(v, {roles: [{name: 'x', voice_id: id}], pronunciation: {}}, {role: 'x', source: SAMPLE, text: SAMPLE, instructions: 'Read naturally.', version: 1});
-        const most = v.type === 'spicy' ? await steady(() => P.quote(v, key, req, job, save)) : v.free ? 0 : v.rate || v.flat ? P.estimate(v, req) : null;
         const again = unsure([job], v);
-        if (!job.link && most !== 0 && (again || !(most == null ? agreed === null : agreed != null && most <= agreed))) {
-          const limit = most == null ? null : cents(most), box = h('input', {type: 'checkbox'});
-          const more = h('label', {className: 'item switch card'}, box, h('span', {className: 'grow'}, 'Do not ask again for now', h('small', {}, `For ${modelName(v.model)}${b ? ' in this book' : ''}, until you close the app${limit == null ? '' : `, up to ${usd(limit)} each`}`)));
-          if (!await ask('Hear this voice?', part ? 'Hear the line' : 'Make a preview', `${most == null ? `${serviceName(v.base)} lists no price for ${part ? 'reading this line' : 'a short preview'}.` : `${part ? 'Reading this line' : 'A short preview'} costs ${most < .01 ? 'less than $0.01' : 'about ' + usd(most)}.`} You pay once${part?.counts ? `, and if ${role.name} gets this voice, the line is already recorded` : ' and it is kept on your phone'}.`, [again, more])) return false;
-          if (box.checked) allowed.set(pact, limit);
-        }
+        if (again && !await ask('Hear this voice again?', part ? 'Hear the line' : 'Make a preview', '', [again])) return false;
         tell(part ? `Making ${voiceName(id)}’s audition` : `Making a preview of ${voiceName(id)}`);
-        const buf = await P.render(v, key, req, job, save, most);
+        const get = () => P.render(v, key, req, job, save), buf = await (v.type === 'spicy' ? steady(get, null) : get());
         await A.decode(buf.slice(0));
         await S.put(shelf, k, blob = new Blob([buf]));
         if (part) await settle(k, job);
         // The receipt of a take stays with it, like that of any recording.
         if (part) have.add(k); else { await S.del('jobs', k); samples.add(k); }
-        await addCost(b, c, {voice: v.type === 'spicy' ? paidFor(job) : most, ...part && {takes: 1}});
+        await addCost(b, c, {voice: voiceCost(v, job, req), ...part && {takes: 1}});
         if (part) unsaved = true;
         return true;
       });
@@ -698,16 +690,14 @@ async function coverBuying(b, job, terms) {
     }
     const text = idea.text.trim();
     if (text.length > s.chars) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, and the description has ${text.length.toLocaleString()}. Shorten it, or choose another model.`);
-    // After a day SpicyAPI can no longer say what became of it, so it counts as lost.
-    const again = unsure([deal.pending ? {lost: deal.at} : deal], order?.s || s);
+    const again = unsure([deal], order?.s || s);
     if (again && !await ask('Make a cover again?', 'Make it again', '', [again])) throw Error('Nothing was bought.');
     order = {s, text, req: P.pictureRequest(s, text), file: 'cover ' + crypto.randomUUID()}; deal = {};
   }
   const {s, req, text, file} = order, save = j => S.put('jobs', slot, {order, job: j});
   job.note = resumed ? 'Picking up your cover' : 'Painting your cover';
   try {
-    // Covers start without a price, like AI writing. What they cost is in the book's total.
-    const get = () => P.render(s, key, req, deal, save, Infinity), blob = await keptPicture(new Blob([await (s.type === 'spicy' ? steady(get, null) : get())]));
+    const get = () => P.render(s, key, req, deal, save), blob = await keptPicture(new Blob([await (s.type === 'spicy' ? steady(get, null) : get())]));
     const had = b.covers, cost = {picture: s.type === 'spicy' ? paidFor(deal) : deal.cost ?? s.price};
     // The picture and what it cost are stored in one step, so neither can be there without the other.
     b.covers = [...had || [], {file, text, model: s.name}];
@@ -1927,11 +1917,7 @@ async function pickVoice(role) {
   };
   // Voices with a free preview can read the line too. The others always do.
   const tell = text => { note.textContent = text; }, read = btn('', () => hearVoice(pick, read, tell, role, true), 'even');
-  // What a tap on a voice without a preview of its own costs, before you tap.
-  const toHear = id => {
-    const v = settings.voice, x = audition(role, id), n = x && (v.rate || v.flat) ? P.estimate(v, x.req) : null;
-    return heard(id) ? 'Kept on your phone, free to play' : v.free ? 'Free to hear' : n == null ? 'Costs a little to hear. You see the price first.' : `${n < .01 ? 'Less than $0.01' : 'About ' + usd(n)} to hear`;
-  };
+  const toHear = id => heard(id) ? 'Kept on your phone, free to play' : settings.voice.free ? 'Free to hear' : 'Costs a little to hear, once';
   const label = () => { yes.disabled = !pick; yes.textContent = pick ? `Use ${voiceName(pick)}` : 'Choose a voice'; read.hidden = !pick || !demo(pick) || !auditionLine(role); read.replaceChildren(icon('play'), `Hear ${pick ? voiceName(pick) : ''} read the line`); note.textContent = read.hidden ? '' : `The preview is free. The line: ${toHear(pick).replace(/^./, x => x.toLowerCase())}`; };
   const heard = id => { const x = audition(role, id); return x ? have.has(x.key) : samples.has(sampleKey(id)); };
   label();
@@ -2232,14 +2218,17 @@ async function each(list, n, fn) {
   await Promise.all(Array.from({length: n}, async () => { while (queue.length) await fn(queue.shift()); }));
 }
 // Requests that left the phone with no answer. Only SpicyAPI can say what became of one, and only for a day.
+const lost = j => j.sent || j.lost || j.pending && !j.taskId && Date.now() - j.at > 23 * 3600e3;
 const unsure = (jobs, v) => {
-  const n = jobs.filter(j => (j.sent || j.lost) && !j.link).length, name = serviceName(v.base);
+  const n = jobs.filter(j => lost(j) && !j.link).length, name = serviceName(v.base);
   return n > 0 && h('p', {className: 'bad'}, `${n > 1 || jobs.length > 1 ? `${count(n, 'line')} of these ${n > 1 ? 'were' : 'was'}` : 'This was'} sent before and the answer never arrived. ${name} may have charged for ${n > 1 ? 'them' : 'it'} then, and would charge again.`);
 };
 const settle = async (k, job) => { if (job.sent || job.link) await S.del('jobs', k); };
+// What a recording or an audition cost: the receipt, or the listed price.
+const voiceCost = (v, job, req) => v.type === 'spicy' ? paidFor(job) : v.free ? 0 : v.rate || v.flat ? P.estimate(v, req) : null;
+// Nothing waits for a price. The only question is about lines that may have been paid for already.
 // `after` runs on the same working screen, so recording flows straight into the finished chapter.
-const record = async (rows, after, sample) => await ready('voice') && work('Getting the price', async job => {
-  const stopWith = text => { job.stopped = true; return text; };
+const record = async (rows, after, sample) => await ready('voice') && work('Recording', async job => {
   await freshVoice();
   const v = settings.voice, b = job.book, bad = C.problems(b, rows);
   if (bad.length) throw Object.assign(Error(bad.length > 1 ? 'Some things are needed before recording.' : bad[0].text + ' before recording.'), {notes: bad});
@@ -2252,32 +2241,15 @@ const record = async (rows, after, sample) => await ready('voice') && work('Gett
   }
   if (!todo.length) { if (settled(b)) await S.put('books', b.id, b); return after ? await after(job) : 'These lines are already recorded.'; }
   const store = t => j => S.put('jobs', t.k, j);
-  const due = todo.filter(t => !t.job.link);
-  let again = unsure(todo.map(t => t.job), v);
-  if (v.type === 'spicy') {
-    let n = 0;
-    await each(todo, 3, async t => {
-      if (job.stopped) return;
-      t.max = await steady(() => P.quote(v, key, t.req, t.job, store(t)));
-      stage('Getting the price', 'Nothing is bought until you say so.', ++n, todo.length);
-    });
-    if (job.stopped) return stopWith('Stopped. Nothing was bought.');
-    again = unsure(todo.map(t => t.job), v);
-    notify('Ready to record', 'The price is in. Tap to check it.');
-    const total = todo.reduce((s, t) => s + t.max, 0);
-    if (total && !await ask(todo.length > 1 ? 'Ready to record?' : 'Record this line?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `The most ${serviceName(v.base)} will charge for ${count(todo.length, 'line')}. It keeps going while you do other things.`), again])) return stopWith('Nothing was bought.');
-  } else if (!due.length) { // Made and paid for, but the download was cut off.
-  } else if (v.rate || v.flat) {
-    const total = due.reduce((s, t) => s + P.estimate(v, t.req), 0);
-    if (!await ask('Ready to record?', 'Record', '', [h('p', {className: 'price'}, usd(total)), h('p', {className: 'soft'}, `About what ${count(due.length, 'line')} cost at ${serviceName(v.base)}’s listed price. It keeps going while you do other things.`), again])) return stopWith('Nothing was bought.');
-  } else if (!await ask(`Record ${count(due.length, 'line')}?`, 'Record', `${v.free ? `${chosenName('voice')} is free at ${serviceName(v.base)}.` : `${serviceName(v.base)} bills you at its own rates and gives no price here.`} It keeps going while you do other things.`, [again])) return stopWith('Nothing was bought.');
+  const again = unsure(todo.map(t => t.job), v);
+  if (again && !await ask(todo.length > 1 ? 'Record these lines again?' : 'Record this line again?', 'Record', '', [again])) { job.stopped = true; return 'Nothing was bought.'; }
   let done = 0, failed = 0, fatal = null;
-  const cost = t => addCost(b, job.chapter, {voice: v.type === 'spicy' ? paidFor(t.job) : v.free || v.rate || v.flat ? P.estimate(v, t.req) : null, takes: 1});
+  const cost = t => addCost(b, job.chapter, {voice: voiceCost(v, t.job, t.req), takes: 1});
   stage('Recording', `${todo[0].r.role}: ${todo[0].r.source}`, 0, todo.length);
   await each(todo, 3, async t => {
     if (job.stopped || fatal) return;
     try {
-      const get = () => P.render(v, key, t.req, t.job, store(t), t.max);
+      const get = () => P.render(v, key, t.req, t.job, store(t));
       // SpicyAPI picks a dropped line up again without a second charge. Others might bill it twice, so you are asked first.
       const buf = await (v.type === 'spicy' ? steady(get) : get());
       await A.decode(buf.slice(0));
@@ -2298,7 +2270,7 @@ const record = async (rows, after, sample) => await ready('voice') && work('Gett
   if (job.stopped) return `Stopped with ${done} recorded. Tap record to continue.`;
   if (failed) throw Error(`${done} recorded, ${failed} had a problem. Tap record to try again.`);
   return after ? await after(job) : '';
-}, {steps: ['Getting the price', 'Recording', after && 'Putting it together'], resume: after ? {kind: 'record', sample: !!sample} : {kind: 'line', id: rows[0].id}});
+}, {steps: ['Recording', after && 'Putting it together'], resume: after ? {kind: 'record', sample: !!sample} : {kind: 'line', id: rows[0].id}});
 
 // ---------- background sound and effects ----------
 // A sound is {kind, db} or, for a file of your own, {file, name, db}. The chapter has one, and any scene can have its own.
@@ -2441,15 +2413,12 @@ function ownSounds() {
 }
 
 // ---------- sounds made from a description ----------
-// The chosen model with today's price and limits.
+// The chosen model and its limits.
 async function soundTerms() {
   const key = await needKey(settings.sound.base);
   return {key, s: await lookup(() => P.describeSound(settings.sound, key))};
 }
 const NO_EFFECTS = s => `${s.name} makes music only. Choose another model to make effects.`;
-const priceNote = s => { const by = serviceName(s.base); return s.each != null ? `${by} charges ${P.dollars(s.each)} for each sound, whatever its length.` : s.every ? `${by} charges ${P.dollars(s.second * s.every)} for each minute started.` : s.second == null ? `${by} lists no price for this model.` : P.soundExact(s) ? `${by} charges ${P.dollars(s.second)} for each second.` : `${by} charges ${P.dollars(s.second)} for each second it makes, usually close to the length you ask for. ${s.type === 'spicy' ? 'If it can cost more than shown, you are asked first.' : `It may set aside up to ${usd(P.soundMost(s))} and gives back what it does not use.`}`; };
-// What is shown for a sound, or null where no price is listed.
-const soundShown = (s, seconds) => { const n = P.soundCost(s, seconds); return n == null ? null : cents(n); };
 // A suggested effect gets the length the action takes, within what the model can do.
 const ideaLength = (s, x) => { const list = P.soundLengths(s, x.effect); return x.effect && x.seconds && list.length ? list.reduce((a, b) => Math.abs(b - x.seconds) < Math.abs(a - x.seconds) ? b : a) : P.usualLength(s, x.effect); };
 // The first words of a description, never cut in the middle of one.
@@ -2457,26 +2426,19 @@ const shortName = text => { const t = text.trim().replace(/\s+/g, ' '); return (
 // The job record stays until the sound is safely stored, so asking for the same one again picks it up and never pays twice.
 const makeSound = (...x) => held(() => soundMaking(...x));
 const soundAsk = ({s}, {text, effect, seconds, follow = .3}) => { const req = P.soundRequest(s, text, effect, seconds, follow === .3 ? 0 : follow); return {req, id: 'sound ' + JSON.stringify([s.base, req])}; };
-// `agreed` is the most you said yes to: what the button showed, or the total of a list. Null means no price was known.
-async function soundMaking(terms, x, b = book, c = chapter, on = null, agreed = soundShown(terms.s, x.seconds)) {
+async function soundMaking(terms, x, b = book, c = chapter, on = null) {
   if (x.effect && !terms.s.effects) throw Error(NO_EFFECTS(terms.s));
   // The same sound in two tabs would be paid for twice.
-  return navigator.locks.request('take ' + soundAsk(terms, x).id, {ifAvailable: true}, got => { if (!got) throw Error('This sound is being made already.'); return soundBuying(terms, x, b, c, on, agreed); });
+  return navigator.locks.request('take ' + soundAsk(terms, x).id, {ifAvailable: true}, got => { if (!got) throw Error('This sound is being made already.'); return soundBuying(terms, x, b, c, on); });
 }
-async function soundBuying({s, key}, {text, name, effect, seconds, follow = .3}, b, c, on, agreed) {
+async function soundBuying({s, key}, {text, name, effect, seconds, follow = .3}, b, c, on) {
   const {req, id} = soundAsk({s}, {text, effect, seconds, follow}), job = await S.get('jobs', id) || {}, save = j => S.put('jobs', id, j);
-  let buf, most = Infinity;
-  const called = name || text.trim().slice(0, 40);
+  let buf;
   startHum();
   try {
-    if (s.type === 'spicy') {
-      // The list shows where prices start. If this one can cost more than you saw, you hear it before anything is bought.
-      const real = most = await steady(() => P.quote(s, key, req, job, save), on), expects = Number(job.price);
-      if (real > (agreed ?? 0) + 1e-6 && !await ask(agreed == null ? 'Make this sound?' : 'This one can cost more', `Make it for up to ${usd(real)}`, `${serviceName(s.base)} may charge up to ${usd(real)} for “${called}”.${expects < real ? ` It expects ${usd(expects)}, and you pay for what it makes.` : ''}`)) throw Error('Nothing was bought.');
-    } else if (agreed == null && !job.link && !await ask('Make this sound?', 'Make it', `${serviceName(s.base)} lists no price for ${s.name}, so the app cannot say what “${called}” will cost.`)) throw Error('Nothing was bought.');
     const again = unsure([job], s);
     if (again && !await ask('Make this sound again?', 'Make it again', '', [again])) throw Error('Nothing was bought.');
-    const get = () => P.render(s, key, req, job, save, most);
+    const get = () => P.render(s, key, req, job, save);
     buf = await (s.type === 'spicy' ? steady(get, on) : get());
     await A.decode(buf.slice(0));
   } catch (e) {
@@ -2493,21 +2455,20 @@ const makerRow = then => listRow(icon('wand'), settings.sound.model ? chosenName
 // The panel for making a sound. What you typed is kept until the sound exists, so closing the app in between loses nothing.
 function makePanel(d, effect, near, use) {
   const slot = effect ? 'effect idea' : 'bed idea', b = book, c = chapter, area = h('textarea', {rows: 3, maxLength: 400, placeholder: effect ? 'An old iron gate slowly creaks open, then clangs shut' : 'Steady rain on a tin roof, heard from inside'});
-  const long = h('select'), longField = field('Length', long), msg = h('p', {className: 'soft', role: 'status'}), note = h('p', {className: 'soft'}), who = h('div', {className: 'group'});
+  const long = h('select'), longField = field('Length', long), msg = h('p', {className: 'soft', role: 'status'}), who = h('div', {className: 'group'});
   const follow = h('select', {}, [[.3, 'Freely'], [.6, 'Closely'], [.9, 'To the letter']].map(([n, name]) => h('option', {value: n}, name))), followField = field('Follows your words', follow);
   let terms = null, was = {}, turn = 0;
   const keepIdea = () => S.put('kv', slot, {text: area.value, seconds: +long.value, follow: +follow.value});
-  const show = () => { const n = terms && P.soundCost(terms.s, +long.value); go.disabled = !terms || effect && !terms.s.effects; go.textContent = n == null ? 'Make it' : `Make it for ${P.soundExact(terms.s) ? '' : 'about '}${usd(n)}`; };
-  // Prices and lengths depend on who makes it.
+  const show = () => { go.disabled = !terms || effect && !terms.s.effects; };
+  // Lengths depend on who makes it.
   async function load() {
     const now = ++turn;
     terms = null;
     who.replaceChildren(makerRow(load));
     longField.hidden = followField.hidden = true;
-    note.textContent = '';
     show();
     if (!settings.sound.model) { msg.textContent = ''; return; }
-    msg.textContent = 'Looking up the price';
+    msg.textContent = 'Looking up the model';
     try {
       const got = await soundTerms(), list = P.soundLengths(got.s, effect), want = +long.value || was.seconds;
       if (now !== turn) return;
@@ -2515,7 +2476,6 @@ function makePanel(d, effect, near, use) {
       long.replaceChildren(...list.map(n => h('option', {value: n}, n === .5 ? 'Half a second' : n >= 60 ? count(n / 60, 'minute') : count(n, 'second'))));
       long.value = list.includes(want) ? want : P.usualLength(got.s, effect);
       longField.hidden = !list.length; followField.hidden = !got.s.follow;
-      note.textContent = priceNote(got.s);
       msg.textContent = effect && !got.s.effects ? NO_EFFECTS(got.s) : '';
     } catch (e) { if (now === turn) msg.textContent = e.message; }
     show();
@@ -2539,13 +2499,12 @@ function makePanel(d, effect, near, use) {
     for (const x of fixed) x.disabled = false;
     area.readOnly = false;
   }, 'main');
-  area.oninput = follow.onchange = keepIdea;
-  long.onchange = () => { keepIdea(); show(); };
-  const el = h('div', {className: 'stack'}, magic('What it sounds like', area, 'Improve this description', was => C.soundIdeaPrompt(c?.rows, near, effect, was, allSounds(effect).map(x => x.text || x.name)), {read: plainText(400)}), who, h('div', {className: 'row even2'}, longField, followField), note, msg);
+  area.oninput = follow.onchange = long.onchange = keepIdea;
+  const el = h('div', {className: 'stack'}, magic('What it sounds like', area, 'Improve this description', was => C.soundIdeaPrompt(c?.rows, near, effect, was, allSounds(effect).map(x => x.text || x.name)), {read: plainText(400)}), who, h('div', {className: 'row even2'}, longField, followField), msg);
   return {el, go, area, start: async () => { was = await S.get('kv', slot) || {}; if (!area.value) area.value = was.text || ''; if (was.follow) follow.value = was.follow; if (!terms) await load(); }};
 }
 // AI reads the chapter and suggests sounds. The list is kept with the chapter until you add or dismiss it.
-const briefSounds = () => brief('sounds', 'Let AI choose', 'AI reads the chapter and suggests backgrounds and a few effects. It looks through the sounds you have before suggesting new ones. You pick which ones to add, and see the price first.', chooseSounds);
+const briefSounds = () => brief('sounds', 'Let AI choose', 'AI reads the chapter and suggests backgrounds and a few effects. It looks through the sounds you have before suggesting new ones. You pick which ones to add.', chooseSounds);
 const suggestSounds = () => chapter.ideas?.length ? !locked(true) && ideaSheet() : briefSounds();
 async function chooseSounds() {
   const job = await work('Choosing sounds', async ({book: b, chapter: c, guide}) => {
@@ -2566,15 +2525,15 @@ async function ideaSheet() {
     terms = null;
     who.replaceChildren(makerRow(load));
     if (!settings.sound.model) return paint();
-    sum.textContent = 'Looking up the price';
+    sum.textContent = 'Looking up the model';
     try { terms = await soundTerms(); paint(); } catch (e) { paint(); sum.textContent = e.message; }
   };
   const paint = () => {
-    const make = [...on].filter(x => x.make), wrong = terms && !terms.s.effects && make.some(x => x.effect), total = terms ? make.reduce((n, x) => n + (P.soundCost(terms.s, ideaLength(terms.s, x)) || 0), 0) : 0;
+    const make = [...on].filter(x => x.make), wrong = terms && !terms.s.effects && make.some(x => x.effect);
     who.hidden = !make.length;
     go.disabled = !on.size || make.length > 0 && !terms || wrong;
-    go.textContent = `Add ${count(on.size, 'sound')}` + (total ? ` for about ${usd(total)}` : '');
-    sum.textContent = !make.length ? 'You already have these, so they cost nothing.' : wrong ? NO_EFFECTS(terms.s) : terms ? `${count(make.length, 'new sound')}. ${priceNote(terms.s)}` : settings.sound.model ? '' : `${count(make.length, 'sound')} would be new. Choose a model to make ${make.length > 1 ? 'them' : 'it'}, or untick ${make.length > 1 ? 'them' : 'it'}.`;
+    go.textContent = `Add ${count(on.size, 'sound')}`;
+    sum.textContent = !make.length ? 'You already have these.' : wrong ? NO_EFFECTS(terms.s) : terms ? `${count(make.length, 'new sound')} will be made.` : settings.sound.model ? '' : `${count(make.length, 'sound')} would be new. Choose a model to make ${make.length > 1 ? 'them' : 'it'}, or untick ${make.length > 1 ? 'them' : 'it'}.`;
   };
   async function add() {
     const chosen = [...on];
@@ -2593,20 +2552,10 @@ const addIdeas = (chosen, terms) => work('Adding sounds', async job => {
   c.ideas = chosen;
   await S.put('books', b.id, b);
   let done = 0, bad = null;
-  // One price for the whole list, and one question if it is higher than what was shown, or not known.
-  const plans = chosen.filter(x => x.make).map(x => ({x, ask: {text: x.make, name: x.name, effect: x.effect, seconds: ideaLength(terms.s, x)}})), sum = f => plans.reduce((n, p) => { const v = f(p); return n == null || v == null ? null : n + v; }, 0);
-  if (plans.length) {
-    const {s, key} = terms, shown = sum(p => P.soundCost(s, p.ask.seconds));
-    if (s.type === 'spicy') await each(plans, 3, async p => { const {req, id} = soundAsk(terms, p.ask), had = await S.get('jobs', id) || {}; p.most = await steady(() => P.quote(s, key, req, had, j => S.put('jobs', id, j)), job); });
-    const real = s.type === 'spicy' ? sum(p => p.most) : shown;
-    if ((real == null || real > (shown == null ? 0 : cents(shown)) + 1e-6) && !await ask(real == null || shown == null ? `Make ${count(plans.length, 'sound')}?` : 'These can cost more', real == null ? 'Make them' : `Make them for up to ${usd(real)}`, real == null ? `${serviceName(s.base)} lists no price for ${s.name}, so the app cannot say what ${plans.length > 1 ? 'they' : 'it'} will cost.` : `${serviceName(s.base)} may charge up to ${usd(real)} for ${count(plans.length, 'new sound')}. You pay for what it makes.`)) return 'Nothing was bought. Your list is kept in the Sounds tab.';
-    for (const p of plans) p.most ??= Infinity;
-  }
-  if (job.stopped) return 'Stopped. Nothing was bought.';
   await each([...chosen].sort((x, y) => !!x.make - !!y.make), 3, async x => {
     if (job.stopped || bad?.fatal) return;
     try {
-      const row = c.rows.find(r => r.id === x.id), db = x.effect ? -6 : -20, got = x.file ? {file: x.file, name: x.name, db} : x.kind ? {kind: x.kind, db} : await (p => makeSound(terms, p.ask, b, c, job, p.most))(plans.find(p => p.x === x));
+      const row = c.rows.find(r => r.id === x.id), db = x.effect ? -6 : -20, got = x.file ? {file: x.file, name: x.name, db} : x.kind ? {kind: x.kind, db} : await makeSound(terms, {text: x.make, name: x.name, effect: x.effect, seconds: ideaLength(terms.s, x)}, b, c, job);
       if (x.effect) row.fx = got; else if (list.length < 2) c.bed = got; else setScene(c, list.find(s => s.includes(row)), got);
       c.ideas = c.ideas.filter(y => y !== x);
       if (!c.ideas.length) delete c.ideas;
@@ -3115,7 +3064,7 @@ function listenView() {
   ring.style.setProperty('--p', 100 * n / all.length);
   const [first] = recordAction();
   return {action: undirected ? ['Finish the script first', () => go('script')] : recordAction(), body: [h('div', {className: 'player'}, n ? ring : cover(book), h('div', {className: 'head'}, h('h1', {}, n ? 'Keep going' : 'Ready for the recording'),
-    h('p', {className: 'soft'}, n ? 'Lines you already have are never bought twice.' : `${count(all.length, 'line')}, ${length(words)} of audio. You see the price before anything is bought.`)), faces()),
+    h('p', {className: 'soft'}, n ? 'Lines you already have are never bought twice.' : `${count(all.length, 'line')}, ${length(words)} of audio.`)), faces()),
   !undirected && /sample/.test(first) && btn('Record the whole chapter', () => recordAndMix(all), 'wide'), older]};
 }
 
@@ -3146,7 +3095,7 @@ async function openSettings() {
         canLock && h('label', {className: 'item switch'}, lock, h('span', {className: 'grow'}, 'Ask for my fingerprint', h('small', {}, 'Or your screen lock, before keys are used')))),
       spare.length > 0 && h('details', {className: 'fold'}, h('summary', {}, used.length ? `Add another service · ${spare.length}` : 'Add a key'), spare.map(row)),
       h('p', {className: 'soft'}, 'Keys are encrypted on this phone and never included in backups.'),
-      Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (!locked(true) && await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); allowed.clear(); fill(); } }, 'quiet wide bad'),
+      Object.keys(S.vault.keys).length > 0 && btn('Remove saved keys', async () => { if (!locked(true) && await ask('Remove all saved keys?', 'Remove')) { await S.vault.forget(); fill(); } }, 'quiet wide bad'),
       h('h2', {}, 'Your books'), h('div', {className: 'group'}, listRow(icon('folder'), K.state.mode ? `Automatic saving is ${K.state.paused && K.state.asked ? 'paused' : 'on'}` : K.canFolder() ? 'Save to a folder automatically' : 'Save to Downloads automatically', keepLine(), () => { d.shut(); keepMenu(); }),
         listRow(icon('save'), 'Save a full backup', 'Everything in one file, recordings included', () => { d.shut(); backup(); }), listRow(icon('file'), 'Restore a backup', 'From a folder or a file', () => { d.shut(); restoreMenu(); }),
         listRow(icon('bin'), 'Storage', 'See what recordings take up, and clear old ones', () => { d.shut(); storageSheet(); })),

@@ -439,7 +439,7 @@ function wavOf(pcm, rate) {
   return new Blob([b, pcm]).arrayBuffer();
 }
 const gone = v => Error(`The finished ${v.picture ? 'picture' : 'audio'} is no longer there to download. Make it again to get a new one.`), missing = e => [403, 404, 410].includes(e.status) || e.code === 404;
-export async function render(v, key, req, job, save, allowed) {
+export async function render(v, key, req, job, save) {
   if (v.type !== 'spicy') {
     // Paid for already: only the download is left.
     if (job.link) try { return await (await request(job.link, {})).arrayBuffer(); } catch (e) {
@@ -466,8 +466,10 @@ export async function render(v, key, req, job, save, allowed) {
     try { return await (await request(url, {})).arrayBuffer(); }
     catch (e) { e.link = url; throw e; }
   }
+  // One that failed is over, and trying again is a new purchase.
+  if (OVER.includes(job.state)) startOver(job);
   if (!job.taskId) {
-    if (await quote(v, key, req, job, save) > allowed) throw Error('The price went up. Get a new price first.');
+    await quote(v, key, req, job, save);
     if (!job.pending) { Object.assign(job, {pending: true, at: Date.now()}); await save(job); }
     let x;
     try { x = await spicy(v, key, 'createTask', {...job.req || req, quoteId: job.quoteId, expectedCost: job.price}, job.idem); }
@@ -545,11 +547,8 @@ export async function describeSound({type, base, model}, key) {
 }
 export const soundLengths = (s, effect) => !s.max ? [] : [...new Set([...effect ? [.5, 1, 2, 3, 5, 10, 20] : [10, 15, 20, 30, 45, 60, 120], ...effect && s.min > 20 || !effect && s.max < 10 ? [s.min] : []])].filter(n => n >= s.min && n <= s.max);
 export const usualLength = (s, effect) => soundLengths(s, effect).reduce((a, b) => Math.abs(b - (effect ? 3 : 30)) < Math.abs(a - (effect ? 3 : 30)) ? b : a, 1e9) % 1e9;
-// Whether the price for a length is certain. Without a length to send, a model charges for whatever it makes.
-export const soundExact = s => s.each != null || !!s.field;
+// What a sound costs by the listed price, or null where there is none.
 export const soundCost = (s, seconds) => s.each ?? (s.second == null ? null : Math.max(s.least || 0, s.second * (s.every ? Math.ceil(seconds / s.every) * s.every : Math.max(1, Math.ceil(seconds)))));
-// The most a request may reserve. Models that go by the clock without a set length hold back six minutes and return the rest.
-export const soundMost = (s, seconds) => soundExact(s) ? soundCost(s, seconds) : s.second * 360;
 // `follow` is how closely a model keeps to the words, from 0 to 1, where it can be set.
 export function soundRequest(s, text, effect, seconds, follow) {
   const what = text.trim().replace(/[.\s]+$/, '');

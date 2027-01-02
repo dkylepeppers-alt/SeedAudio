@@ -208,7 +208,7 @@ class Fake:
         self.chapter, self.asked, self.cast_prompt, self.voices_prompt = False, [], "", ""
         self.hold, self.held, self.drop, self.fail = False, [], 0, True
         self.stall, self.retagged, self.lists, self.prompts = None, [], 0, []
-        self.covers, self.painted, self.cut = [], [], False
+        self.covers, self.painted, self.cut, self.stuck = [], [], False, None
 
     def __call__(self, route):
         req = route.request
@@ -411,6 +411,8 @@ class Fake:
                                                        "pricing": {"prompt": price, "completion": price and 20}, "created": i, "owned_by": "openai" if i % 2 else "gemini", "capabilities": {"reasoning": i > 5}}
             return route.fulfill(headers=HEADERS, json={"data": [model(0, True), model(1, True, 2), model(2, False), model(3, False, 1, None), *[model(i, False) for i in range(4, 12)], {**model(12, False), "available": False}]})
         assert path == "/audio/speech", path
+        if self.stuck is not None:
+            return self.stuck.append(route)
         self.nano_takes.append(route.request.post_data_json)
         route.fulfill(headers=HEADERS, body=tone(), content_type="audio/wav")
 
@@ -564,12 +566,6 @@ def main():
         pg.get_by_role("button", name=re.compile("^H ?Harriet")).click()
         tap("Star Harriet")
         snap("voices")
-        # A voice with a free preview can read the character's line too, once its price is agreed.
-        bought = len(fake.tasks)
-        tap("Hear Harriet read the line")
-        pg.get_by_text(re.compile("Reading this line costs")).wait_for()
-        assert len(fake.tasks) == bought
-        tap("Cancel")
         tap("Use Harriet")
         pg.get_by_role("button", name="Harriet", exact=True).click()
         tap("Star Joanne")
@@ -688,25 +684,16 @@ def main():
         pg.get_by_label("How to say it").fill("Read this calmly.")
         tap("Close")
 
-        # Nothing is bought until the price is accepted.
-        tap("Record the chapter")
-        heading("Ready to record?")
-        pg.get_by_text("$0.01", exact=True).wait_for()
-        snap("price")
-        assert not any("createTask" in c for c in fake.calls)
-        tap("Cancel")
-        message("Nothing was bought")
+        # Nothing is bought until you tap it, and then it starts without asking about a price.
         assert not any("createTask" in c for c in fake.calls)
         tab("listen")
         heading("Ready for the recording")
         snap("ready")
         tap("Record the chapter")
-        tap("Record")
         message("1 had a problem. Tap record to try again. 1 thing to check.")
         snap("problem")
-        tap("Record the rest")
         fake.slow = time.time() + 2
-        tap("Record")
+        tap("Record the rest")
         if SHOTS:
             pg.get_by_role("heading", name=re.compile("^Recording")).wait_for()
             snap("recording")
@@ -803,15 +790,11 @@ def main():
         pg.locator("dialog [role=status]", has_text="already working in another tab").wait_for()
         pg.evaluate("window.letGo()")
         assert len(fake.tasks) == bought
-        # A voice without a ready-made preview reads a line of the character's from the story. It costs once, after you agree, and is kept.
+        # A voice without a ready-made preview reads a line of the character's from the story. It costs once and is kept.
         line = pg.locator("dialog .item", has_text="Audition line, from your story").locator("b").text_content()
         snap("audition")
         before = len(fake.tasks)
         tap("Hear Anneliese")
-        pg.get_by_text(re.compile("Reading this line costs")).wait_for()
-        assert len(fake.tasks) == before
-        snap("hear")
-        tap("Hear the line")
         pg.locator("dialog .playing").wait_for()
         assert len(fake.tasks) == before + 1
         said = list(fake.tasks.values())[-1]["input"]["text"]
@@ -931,10 +914,6 @@ def main():
         pg.locator(".playing").wait_for()
         tab("script")
         tap("Record the chapter")
-        pg.get_by_text("About what 5 lines cost").wait_for()
-        snap("nano-price")
-        assert not fake.nano_takes
-        tap("Record")
         pg.locator(".wave").wait_for()
         assert len(fake.nano_takes) == 5
         assert {"model": "bytedance/seed-tts-3.0", "voice": "joanne_en", "input": "Do you see the light?", "instructions": "Read this calmly."} in fake.nano_takes
@@ -1106,14 +1085,20 @@ def main():
             await new Promise(r => { s.put(b, b.id).onsuccess = r; }); }""")
         pg.reload()
         tab("listen")
+        fake.stuck, before = [], len(fake.nano_takes)
         tap("Record a short sample")
-        pg.get_by_text("About what 7 lines cost").wait_for()
+        until(lambda: fake.stuck)
         pg.reload()
+        fake.stuck = None
         heading("Pick up where you left off?")
         tap("Continue")
-        pg.get_by_text("About what 7 lines cost").wait_for()
+        # Lines that were on their way may have been paid for.
+        pg.get_by_role("heading", name="Record these lines again?").wait_for()
+        pg.get_by_text("may have charged").wait_for()
+        snap("sent-before")
         tap("Cancel")
         message("Nothing was bought.")
+        assert len(fake.nano_takes) == before
         tab("cast")
 
         # OpenRouter's voices work too. Bare samples from a model become a file that plays, and a model that takes no directions gets none.
@@ -1133,7 +1118,6 @@ def main():
         tab("cast")
         pg.get_by_role("button", name="Choose a voice").first.click()
         tap("Hear Mara")
-        tap("Hear the line")
         pg.locator("dialog .playing").wait_for()
         assert list(fake.router_takes[0]) == ["model", "voice", "input", "response_format"] and fake.router_takes[0]["response_format"] == "pcm"
         snap("open-voices")
