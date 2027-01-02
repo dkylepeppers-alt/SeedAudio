@@ -28,6 +28,7 @@ This repository is a phone app, Audiobook Studio, in `app/`. Everything else sup
 | `import.js`, `figures.js` | Opening books, prices and phone numbers in words |
 | `store.js`, `ui.js`, `update.js`, `sw.js` | Storage and keys, building blocks, updates, offline use |
 | `voices.json`, `voices/` | Seed voice previews |
+| `styles/` | A sample picture of each rendering style |
 | `tags-seed.md` | The tags Seed voices perform. Their names are also the shared names in every script |
 | `tags-elevenlabs.md`, `tags-fish-audio.md`, `tags-inworld.md` | What the AI is told about tags for that maker's voices, sent word for word, with examples |
 
@@ -49,6 +50,7 @@ Most oversights here were a change made in one place and missed in its twin.
 | Tags or voice models | `DIALECTS` in `providers.js`, the maker's `tags-` file, and how tags show in the script, the line editor, Tags and the player. Go by the maker's own documentation, never by another maker's list, and look for the model under every name the services give it |
 | How a book's cover looks | `cover` on screen and `coverFile` for the lock screen and finished files, both with and without `titled` |
 | The picture maker (`studio`) | Covers, characters and scenes share it: `coverOf`, `personOfBook` and `sceneOfBook` say what differs, and `makersOf` lists them all. A character's pictures are in `look`, whose `id` stays when the name changes |
+| The rendering style of a book (`style`) | `STYLES` holds what the painter is told, and `rendered` puts it around the words of every cover, character and scene. `styleRule` tells the AI that writes the description, because a color or medium named there beats the style. Try new wording live on several models, and make a new `styles/` picture for it |
 | Characters as references (`refs`) | The prompt gives each picture its part as “Image 1”, in the order tapped (`roleCall`, `refNote`). `describePicture` says for every service how many a model takes, and `pictureRequest` sends them the way that service asks |
 | Scene pictures (`views` in a chapter) | `scenes` in a chapter is background sound. A picture follows its line by number and words (`rowOf`), and shows in the script, the player and while reading along |
 | How a character looks | `face` and `looks`, used in the cast, the line editor, the book and the player |

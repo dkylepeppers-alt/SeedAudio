@@ -1190,6 +1190,7 @@ PAINT = {"type": "spicy", "base": "https://api.spicyapi.ai/api/v1", "model": "x/
 def studio(a, picture):
     """Opens the cover maker of the only book."""
     a.db(f"const s = await get('kv', 'settings'); s.picture = {json.dumps(picture)}; await put('kv', 'settings', s);")
+    a.db("for (const b of await get('books')) { b.style ??= {key: 'free'}; await put('books', b.id, b); }")
     a.reload()
     if a.p.locator(".shelf button").count():
         a.p.locator(".shelf button").first.click()
@@ -1331,6 +1332,89 @@ def covers_show_characters_from_their_pictures():
     p.locator(".strip button").nth(3).wait_for()
     assert "There are no reference images any more" in a.fake.covers[2]
     assert set(a.fake.painted[3]) == {"model", "prompt", "n", "size", "response_format"} and a.fake.painted[3]["model"] == "x/crayon"
+
+
+@check
+def every_picture_of_a_book_shares_its_style():
+    a = App([posed("Mara", "Tom")])
+    p = a.p
+    portraits(a)
+    a.db(f"const s = await get('kv', 'settings'); s.picture = {json.dumps(BRUSH)}; await put('kv', 'settings', s);")
+    a.reload()
+    enter(p)
+    p.evaluate("history.back()")
+    tap(p, "More")
+    press(p, "^Change the cover")
+    press(p, "^Make (one|another) with AI")
+    # Nothing is painted before a style is chosen, and none is chosen for you.
+    tap(p, "Make a cover")
+    tiles = p.locator(".styles button")
+    tiles.first.wait_for()
+    snap(p, "style-start")
+    assert tiles.count() >= 10 and p.locator("dialog[open] [aria-pressed=true]", has=p.locator("b")).count() == 0 and not a.fake.covers
+    tap(p, "Use this style")
+    p.get_by_text("Choose a style, or describe your own.").wait_for()
+    p.get_by_role("button", name="Pixar-inspired 3D").click()
+    p.get_by_label("In your own words").fill("Teal and amber")
+    snap(p, "style-chosen")
+    # Once it is chosen, the cover goes on by itself.
+    tap(p, "Use this style")
+    p.get_by_role("button", name="Use this cover").wait_for()
+    assert a.books()[0]["style"] == {"key": "pixar", "text": "Teal and amber"}
+    sent, asked = a.fake.painted[0]["prompt"], a.fake.covers[0]
+    assert sent.startswith("Pixar-inspired 3D. A lone lighthouse at dusk, idea 1.") and "Rendering style: Pixar-inspired 3D animated film render." in sent and "Teal and amber. Full-bleed picture cropped to the artwork itself, which runs off all four edges." in sent
+    assert "settled for every picture" in asked and "Teal and amber." in asked and "Name the art style" not in asked
+    snap(p, "style-cover")
+    # Another style gives AI's description new words for the same picture. Yours are only rendered differently.
+    press(p, "^Pixar-inspired 3D")
+    p.get_by_role("button", name="Black-and-white film noir").click()
+    p.get_by_label("In your own words").fill("")
+    tap(p, "Use this style")
+    p.get_by_role("button", name=re.compile("^Black-and-white film noir")).wait_for()
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(1).wait_for()
+    assert "The user's description" in a.fake.covers[1] and "idea 1" in a.fake.covers[1] and "idea 2" in a.fake.painted[1]["prompt"] and "Pixar" not in a.fake.painted[1]["prompt"]
+    p.get_by_label("Description", exact=True).fill("A red door.")
+    press(p, "^Black-and-white film noir")
+    p.get_by_role("button", name="Black-and-white film noir").last.click()
+    p.get_by_label("In your own words").fill("Cut-paper collage")
+    tap(p, "Use this style")
+    p.get_by_role("button", name=re.compile("^Your own style")).wait_for()
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(2).wait_for()
+    assert len(a.fake.covers) == 2 and a.fake.painted[2]["prompt"] == "A red door. Rendering style: Cut-paper collage. Full-bleed picture cropped to the artwork itself, which runs off all four edges."
+    # Characters that go along are rendered in it too, and so is a character's own picture.
+    p.locator("dialog[open]").last.get_by_role("button", name=re.compile("^Tom")).click()
+    tap(p, "Re-roll")
+    p.locator(".strip button").nth(3).wait_for()
+    assert a.fake.painted[3]["prompt"].endswith("Rendering style: Cut-paper collage. Full-bleed picture cropped to the artwork itself, which runs off all four edges. Render the characters in this style too, whatever style their reference images have.")
+    tap(p, "Close")
+    a.reload()
+    assert a.books()[0]["style"] == {"text": "Cut-paper collage"}
+    tap(p, "More")
+    press(p, "^Rendering style")
+    assert p.get_by_label("In your own words").input_value() == "Cut-paper collage"
+    tap(p, "Let AI choose for each picture")
+    tap(p, "Use this style")
+    p.get_by_text("will use this style").wait_for()
+    assert a.books()[0]["style"]["key"] == "free"
+
+
+@check
+def what_ai_writes_fits_beside_the_style():
+    """The live models write more than they are asked for, and a service refuses what is one character too long."""
+    a = App([simple()])
+    p = a.p
+    got = p.evaluate("""async () => {
+        const C = await import('./core.js'), book = key => ({title: 'x', roles: [], chapters: [], style: {key}}), text = 'One is 3.5 m tall. Two “runs!” Three waits. No text or borders.';
+        return {cut: C.fitted(text, 54), same: C.fitted(text, 500), most: Math.max(...Object.keys(C.STYLES).map(k => C.rendered(book(k), '', 2).length)),
+            plain: C.rendered(book('free'), 'A door.'), none: C.rendered({}, 'A door.'), asks: [C.coverPrompt(book('free')), C.coverPrompt(book('noir'))].map(x => x.includes('Name the art style'))};
+    }""")
+    assert got["cut"] == "One is 3.5 m tall. Two “runs!” No text or borders." and got["same"].endswith("Three waits. No text or borders.")
+    # The smallest models take 800 characters, and the description needs room too.
+    assert got["most"] < 560 and got["plain"] == got["none"] == "A door." and got["asks"] == [True, False]
+    # Every style has its picture.
+    assert p.evaluate("async () => { const C = await import('./core.js'); return (await Promise.all(Object.keys(C.STYLES).map(k => fetch(`styles/${k}.jpg`)))).every(r => r.ok); }")
 
 
 @check
@@ -1776,6 +1860,7 @@ CHEST = "Shown from the chest up, facing the viewer. The head is in the middle o
 
 def brushed(a, picture=BRUSH):
     a.db(f"const s = await get('kv', 'settings'); s.picture = {json.dumps(picture)}; await put('kv', 'settings', s);")
+    a.db("for (const b of await get('books')) { b.style ??= {key: 'free'}; await put('books', b.id, b); }")
     a.reload()
 
 

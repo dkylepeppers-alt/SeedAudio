@@ -776,7 +776,7 @@ const still = list => (list || []).filter(x => have.has(x.file)), coversOf = b =
 // The three things that get a picture: a book, a character and a scene. `slot` is the lock and the receipt, `idea` what was typed.
 const coverOf = b => ({
   b, slot: 'cover ' + b.id, idea: 'cover idea ' + b.id, file: 'cover ', kind: 'cover', one: 'cover', it: 'the cover', cast: true, title: 'Make a cover', here: 'for this book', name: `“${b.title}”`, paints: 'Paints the cover', save: `${b.title} cover`,
-  hint: 'For example: A moody oil painting of the lighthouse, no people.', empty: 'Leave this empty and AI describes one from your book',
+  hint: 'For example: The lighthouse in a storm, no people.', empty: 'Leave this empty and AI describes one from your book',
   list: () => b.covers || [], put: list => { if (list.length) b.covers = list; else delete b.covers; }, worn: () => b.made, there: () => true,
   prompt: (...x) => C.coverPrompt(b, ...x), about: () => C.digest(b),
 });
@@ -785,7 +785,7 @@ function personOfBook(b, r) {
   const {id} = r.look, now = () => b.roles.find(x => x.look?.id === id) || r;
   return {
     b, slot: `person ${b.id} ${id}`, idea: 'person idea ' + id, file: 'person ', kind: 'person', one: 'picture', it: 'them', title: `Picture of ${now().name}`, here: `of ${now().name}`, name: now().name, paints: 'Paints the picture', save: now().name, person: now,
-    hint: 'For example: In her sixties, weathered, a yellow raincoat. Watercolor.', empty: 'Leave this empty and AI describes them from your book',
+    hint: 'For example: In her sixties, weathered, a yellow raincoat.', empty: 'Leave this empty and AI describes them from your book',
     list: () => now().look.made || [], put: list => { const l = now().look; if (list.length) l.made = list; else delete l.made; }, worn: () => now().look.file, there: () => b.roles.some(x => x.look?.id === id),
     prompt: (...x) => C.personPrompt(b, now(), ...x), about: () => C.passages(b, now().name),
   };
@@ -795,7 +795,7 @@ function sceneOfBook(b, c, v) {
   const {id} = v, where = () => b.chapters.find(x => x.id === c.id), now = () => where()?.views?.find(x => x.id === id) || v, line = () => rowOf(c, now())?.id;
   return {
     b, slot: `scene ${b.id} ${id}`, idea: 'scene idea ' + id, file: 'scene ', kind: 'scene', one: 'picture', it: 'the scene', cast: true, chapter: c, scene: now, title: 'Paint a scene', here: 'for this scene', name: `“${sceneName(c, v)}”`, paints: 'Paints the scene', save: `${b.title} ${sceneName(c, v)}`,
-    hint: 'For example: Seen from the boat, in heavy rain. Ink and wash.', empty: 'Leave this empty and AI describes the moment from your chapter',
+    hint: 'For example: Seen from the boat, in heavy rain.', empty: 'Leave this empty and AI describes the moment from your chapter',
     list: () => now().made || [], put: list => { const v = now(); if (list.length) v.made = list; else delete v.made; }, worn: () => now().file, there: () => !!where()?.views?.some(x => x.id === id),
     prompt: (...x) => C.scenePrompt(b, c, {...now(), line: line()}, ...x), about: () => C.sceneText(c, line()),
     // Until you choose, it starts with whoever is there.
@@ -809,7 +809,8 @@ const refsOf = (x, idea) => x.cast ? (idea.refs || []).map(id => pictured(x.b).f
 const castKey = refs => refs.map(r => r.look.id).join();
 // Whether AI has a description to write. A change in who is in the picture means everyone's part has to be given out again.
 const ownWords = idea => !!idea.text.trim() && !idea.fresh && !(idea.text === idea.wrote && idea.guide !== idea.from);
-const needsWords = (idea, refs) => !ownWords(idea) || castKey(refs) !== (idea.cast || '');
+// The same goes for a description AI wrote with another rendering style in mind.
+const needsWords = ({b}, idea, refs) => !ownWords(idea) || castKey(refs) !== (idea.cast || '') || idea.text === idea.wrote && C.styleOf(b) !== (idea.styled || '');
 const takesOnly = (s, n) => !s.refs ? `${s.name} paints from words only. Choose a model that takes pictures, or leave the characters out.` : n > s.refs.most ? `${s.name} takes up to ${count(s.refs.most, 'character')}. Leave out ${n - s.refs.most}, or choose another model.` : '';
 const shown = new Map();
 async function madePicture(file) {
@@ -857,20 +858,24 @@ async function pictureBuying(x, job, terms) {
     const refs = refsOf(x, idea), wrong = refs.length && takesOnly(s, refs.length);
     if (wrong) throw Error(wrong);
     if (refs.length) s = P.withRefs(s);
-    const room = s.chars - frame.length - C.refNote('', refs.length).length;
+    const room = s.chars - C.rendered(b, [frame, C.refNote('', refs.length)].join(' '), refs.length).length - 2;
     // New guidance calls for a new description, unless you wrote this one yourself.
-    if (needsWords(idea, refs)) {
+    if (needsWords(x, idea, refs)) {
+      const styled = C.styleOf(b);
+      if (styled && room < 120) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, which leaves no room for a description beside the rendering style. Shorten your own words for the style, or choose another model.`);
       job.note = refs.length ? 'Giving everyone their part' : 'Writing the description';
       const note = ownWords(idea) ? idea.text.trim() : '';
       const tried = [...new Set([...x.list().map(y => y.text), idea.text])].filter(Boolean);
       const got = plainText(1500)(C.readLines(await askWriter(C.guided(x.prompt(note, note ? [] : tried, Math.min(900 + 70 * refs.length, 1500, room), refs), idea.guide.trim()), null, b, x.chapter || null)));
-      if (!got) throw Error('No description came back. Try again, or describe ' + x.it + ' yourself.');
-      Object.assign(idea, {text: got, wrote: got, from: idea.guide, cast: castKey(refs)});
+      // Cut to size here, as nobody should have to shorten what AI wrote.
+      const fits = C.fitted(got, room);
+      if (!fits) throw Error('No description came back. Try again, or describe ' + x.it + ' yourself.');
+      Object.assign(idea, {text: fits, wrote: fits, from: idea.guide, cast: castKey(refs), styled});
       await S.put('kv', x.idea, {...idea, fresh: false});
       job.wrote?.();
     }
-    const text = idea.text.trim(), words = [text, frame, C.refNote(text, refs.length)].filter(Boolean).join(' ');
-    if (words.length > s.chars) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, and the description has ${words.length.toLocaleString()}. Shorten it, or choose another model.`);
+    const text = idea.text.trim(), words = C.rendered(b, [text, frame, C.refNote(text, refs.length)].filter(Boolean).join(' '), refs.length);
+    if (words.length > s.chars) throw Error(`${s.name} takes up to ${count(s.chars, 'character')}, and the description${C.styleOf(b) ? ' with the rendering style' : ''} has ${words.length.toLocaleString()}. Shorten it, or choose another model.`);
     const again = unsure([deal], order?.s || s);
     if (again && !await ask(`Make a ${x.one} again?`, 'Make it again', '', [again])) throw Error('Nothing was bought.');
     // Small enough for every service, however many go along.
@@ -911,6 +916,33 @@ async function personStudio(r, pick = '', then) {
   if (!there) { draw(); return say(`${r.name} is no longer in the cast.`, true); }
   return studio(personOfBook(b, r), pick, then);
 }
+// How every picture of a book is rendered: a preset, your own words, or both.
+const styleShot = key => h('img', {src: `styles/${key}.jpg`, alt: '', className: 'art'});
+const styleRow = (b, open) => listRow(h('span', {className: 'thumb'}, C.STYLES[b.style?.key] ? styleShot(b.style.key) : icon('image')), C.styleName(b) || 'Choose a rendering style', C.STYLES[b.style?.key] && !b.style.text ? 'Rendering style of this book' : b.style?.key !== 'free' && b.style?.text || (b.style?.key ? 'Rendering style of this book' : 'Every picture of this book shares it'), open);
+function styleSheet(b, then) {
+  let key = b.style?.key || '';
+  const text = h('textarea', {rows: 2, maxLength: C.STYLE_WORDS, value: b.style?.text || ''}), msg = h('p', {className: 'soft', role: 'status'});
+  const typed = keepTyping(['style', b.id].join(' '), 'Rendering style', text), box = magic('In your own words', text, 'Improve this style', was => C.stylePrompt(b, key, was), {read: plainText(C.STYLE_WORDS)});
+  const tile = (k, name, small) => h('button', {type: 'button', value: k, ariaLabel: `${name}. ${small}`, onclick: () => { key = key === k ? '' : k; msg.textContent = ''; show(); }}, h('span', {}, styleShot(k)), h('b', {}, name), h('small', {}, small));
+  const tiles = h('div', {className: 'styles', role: 'group', ariaLabel: 'Rendering styles'}, Object.entries(C.STYLES).map(([k, [name, small]]) => tile(k, name, small)));
+  const free = h('button', {type: 'button', value: 'free', className: 'button wide', onclick: () => { key = key === 'free' ? '' : 'free'; msg.textContent = ''; show(); }}, icon('spark'), 'Let AI choose for each picture');
+  const about = h('p', {className: 'soft'});
+  const show = () => {
+    for (const y of [...tiles.children, free]) y.setAttribute('aria-pressed', y.value === key);
+    about.textContent = key === 'free' ? 'Each picture may look different. Your own words are not used.' : key ? 'Added to the style you chose below. You can leave this empty.' : 'Describe a style of your own, or choose one below and add to it.';
+    text.placeholder = key && key !== 'free' ? 'For example: Cold blues and greys, one warm light.' : 'For example: Cut-paper collage with torn edges, in teal and orange.';
+  };
+  const use = async () => {
+    const own = text.value.trim();
+    if (!key && !own) { msg.textContent = 'Choose a style, or describe your own.'; return; }
+    b.style = {...key && {key}, ...own && {text: own}};
+    try { await S.put('books', b.id, b); } catch (e) { msg.textContent = whyNot(e); return; }
+    typed.done(); d.shut(); then ? then() : say(`Pictures of “${b.title}” will use this style.`);
+  };
+  const d = sheet('Rendering style', h('p', {className: 'soft'}, `Every cover, character and scene of this book is painted this way, so they look like they belong together.${makersOf(b).some(x => still(x.list()).length) ? ' Pictures you already made stay as they are.' : ''}`),
+    typed.card, h('div', {className: 'party'}, box, about), tiles, free, h('div', {className: 'foot'}, msg, btn('Use this style', use, 'main')));
+  show();
+}
 // Describe a picture, make it, look at it, make another, and use the one you like.
 async function studio(x, pick = '', then) {
   const {b} = x, slot = x.idea, idea = {guide: '', text: '', wrote: '', from: '', view: settings.framing || 'chest', auto: true, ...await S.get('kv', slot), fresh: false};
@@ -932,6 +964,8 @@ async function studio(x, pick = '', then) {
   const titled = h('input', {type: 'checkbox', checked: b.made ? !!b.titled : true, onchange: () => paint()}), title = h('label', {className: 'switch'}, titled, h('span', {className: 'grow'}, 'Title on the cover', h('small', {}, 'Set by the app, always spelled right')));
   let terms = null, most = 900, turn = 0, bad = '';
   const keep = () => S.put('kv', slot, {...idea, fresh: false});
+  const look = h('div', {className: 'group styled'}), showStyle = () => look.replaceChildren(styleRow(b, () => styleSheet(b, showStyle)));
+  showStyle();
   guide.oninput = () => { idea.guide = guide.value; keep(); };
   text.oninput = () => {
     idea.text = text.value;
@@ -1000,7 +1034,7 @@ async function studio(x, pick = '', then) {
     fresh.hidden = !idea.text.trim();
     guide.readOnly = text.readOnly = !!job;
     const go = btn(at < 0 ? `Make a ${x.one}` : 'Re-roll', () => make(false), at < 0 ? 'main' : 'even', at < 0 ? 'wand' : 'refresh'), worn = pick === x.worn() && (x.kind !== 'cover' || titled.checked === !!b.titled);
-    for (const y of [go, fresh, ...frames.children, ...who.children]) y.disabled = !!job;
+    for (const y of [go, fresh, ...frames.children, ...who.children, ...look.children]) y.disabled = !!job;
     if (own) own.hidden = !!job;
     foot.replaceChildren(msg, at < 0 ? go : h('div', {className: 'row pair'}, go, btn(worn ? 'In use' : `Use this ${x.one}`, worn ? () => d.shut() : use, 'even strong', worn ? 'check' : undefined)));
   }
@@ -1038,7 +1072,9 @@ async function studio(x, pick = '', then) {
     bad = ''; msg.textContent = '';
     if (!resume) {
       if (!settings.picture.model) { if (await chooseModel('picture')) load(); return; }
-      if ((anew || needsWords(idea, refsOf(x, idea))) && !await ready('writer')) { msg.textContent = `Choose a writer model, or describe ${x.it} yourself${refsOf(x, idea).length ? ' and say who is who, as in “the woman from Image 1”' : ''}.`; return; }
+      // Every picture of a book shares one style, so it is chosen before the first one.
+      if (!C.styleChosen(b)) return styleSheet(b, () => { showStyle(); make(anew); });
+      if ((anew || needsWords(x, idea, refsOf(x, idea))) && !await ready('writer')) { msg.textContent = `Choose a writer model, or describe ${x.it} yourself${refsOf(x, idea).length ? ' and say who is who, as in “the woman from Image 1”' : ''}.`; return; }
     }
     if (painting.has(x.slot)) return;
     idea.fresh = anew;
@@ -1062,7 +1098,7 @@ async function studio(x, pick = '', then) {
   }
   if (then) d.done = then;
   const wand = (label, box, name, request, max) => magic(label, box, name, request, {read: plainText(max)});
-  d.fill(x.title, x.scene && place, view, strip, title, frames, party,
+  d.fill(x.title, x.scene && place, view, strip, title, look, frames, party,
     wand('Guidance for the AI (optional)', guide, 'Improve this guidance', was => C.guidePrompt(b, {source: x.about()}, x.kind, was, x.person?.().name), 1000),
     wand('Description', text, 'Improve this description', was => C.guided(x.prompt(was, was ? [] : x.list().map(y => y.text).filter(Boolean), Math.min(1500, most + 70 * refsOf(x, idea).length), refsOf(x, idea)), idea.guide.trim()), 1500), fresh, who, note, own, save, plain, gone, foot);
   const now = painting.get(x.slot);
@@ -1181,6 +1217,7 @@ const faces = () => h('div', {className: 'faces'}, book.roles.slice(0, 7).map(r 
 const bookMenu = () => menu(book.title, [
   ['Title and author', '', titleSheet],
   ['Change the cover', 'Make one with AI, with your characters in it if you like, use your own picture or pick a ready-made one', coverSheet],
+  ['Rendering style', C.styleName(book) || 'One look for covers, characters and scenes', () => styleSheet(book)],
   book.chapters.length > 1 && ['Arrange chapters', 'Change their order', arrange],
   ['Save the whole book', 'One file with the cover and chapters', exportBook],
   ['What it cost', book.spent ? usd(spentOf(book.spent)) + ' so far' : 'Recordings and AI writing', costSheet],

@@ -33,6 +33,10 @@ If a recording is interrupted, record again. Finished lines are kept. With Spicy
 - **Your own voices:** in a character’s voice list, tap **Add a voice by its ID** to keep a voice the list does not have, such as one from ElevenLabs’ Voice Library or a clone your service made. Give it a name and say how it sounds. It stays in the list, and AI can suggest it. The service decides which IDs it accepts.
 - **Going back:** lines you delete can be brought back, and a script that was directed again can be switched to the version before. After directing one character, only their lines switch.
 
+## Rendering style
+
+Every picture of a book shares one rendering style, so covers, characters and scenes look like they belong together. The app asks for it before the first picture, and **Rendering style** in the book menu changes it. Choose from highly detailed digital illustration, ultra-detailed photorealistic, Pixar-inspired 3D, hand-painted anime, graphic novel, classical oil painting, watercolor and ink, storybook gouache, vintage engraving and black-and-white film noir, each shown with a sample. Add your own words to one, describe a style of your own, or let AI choose for each picture. Pictures you already made stay as they are.
+
 ## Scene pictures
 
 **Scene pictures** in the chapter menu or under **Tools** on the Script tab paints moments of a chapter. AI reads the chapter and suggests the ones worth seeing, or you pick a line yourself. AI then describes the moment as your text tells it, and whoever is there can look like their own picture. Each one shows from its line on, in the player until the scene changes, while reading along and in the script. They stay in the app and in your backups, and are not part of the finished MP3.
